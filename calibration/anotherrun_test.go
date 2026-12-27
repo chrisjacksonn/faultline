@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -138,4 +139,69 @@ func TestDamagedStartGetsNoOtherRun(t *testing.T) {
 	if out, err := again.CombinedOutput(); err == nil {
 		t.Errorf("the log of a whole run was damaged, and the kill tests carry on as if it had never started:\n%s", out)
 	}
+}
+
+// hangsOnce is an honest server, but just after its first crash one connection hangs. On
+// a busy computer Docker's port forwarding can do that.
+type hangsOnce struct {
+	core.Target
+	core.Injector
+	mu            sync.Mutex
+	crashed, hung bool
+}
+
+func (h *hangsOnce) Fire(ctx context.Context) error {
+	h.mu.Lock()
+	h.crashed = true
+	h.mu.Unlock()
+	return h.Injector.Fire(ctx)
+}
+
+func (h *hangsOnce) Open(ctx context.Context) (core.Session, error) {
+	h.mu.Lock()
+	crashed := h.crashed
+	h.mu.Unlock()
+	s, err := h.Target.Open(ctx)
+	if err != nil || !crashed {
+		return s, err
+	}
+	return &hangingSession{Session: s, h: h}, nil
+}
+
+type hangingSession struct {
+	core.Session
+	h      *hangsOnce
+	writes int
+}
+
+func (s *hangingSession) Write(ctx context.Context, key, value string) error {
+	s.writes++
+	s.h.mu.Lock()
+	hang := s.writes == 2 && !s.h.hung // so its writer has just been told that it's back
+	s.h.hung = s.h.hung || hang
+	s.h.mu.Unlock()
+	if hang {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	return s.Session.Write(ctx, key, value)
+}
+
+// TestKillsCarryOnAfterALostConnection loses one connection, just after the server is
+// back. The README says that a busy computer can do that, and that the kill tests then
+// make another run. The write only times out after the run has ended, so the reason is
+// that the last write of that writer is unknown.
+func TestKillsCarryOnAfterALostConnection(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		db := fake.NewDB(fake.Faults{}, 1)
+		server := &hangsOnce{Target: db, Injector: db.Injector()}
+		batch := core.Batch{Target: "fake", Setup: "default", Crash: core.Failover, Count: 1, Settings: killSettings()}
+		_, lost := crashOnce(t, batch.Run(1, "test"), func() (core.Target, core.Injector) { return server, server })
+		if !server.hung {
+			t.Error("no connection hung, so this tested nothing")
+		}
+		if len(lost) != 0 {
+			t.Errorf("an honest database lost %d writes", len(lost))
+		}
+	})
 }

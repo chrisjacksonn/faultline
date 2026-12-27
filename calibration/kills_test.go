@@ -38,6 +38,10 @@ import (
 // make a write unknown before the crash, which would spoil the run. The writers
 // are few and patient, because Docker's port forwarding on a Mac falls over when
 // hundreds of connection attempts a second hit a server that is starting.
+//
+// Settle is shorter than a write may take, which the faultline command refuses,
+// to save seconds in each of 40 kills. So a write that hangs just after the server
+// is back can still be on its way when the run ends, which gets another run.
 func killSettings() core.Settings {
 	s := core.Defaults()
 	s.Writers, s.Rate = 4, 200
@@ -207,6 +211,7 @@ func busyComputer(reason string) bool {
 		"a write failed before the crash",
 		"a write was unknown before the crash command",
 		"sending the crash command",
+		"so nobody knows when it was back", // a connection hung, see killSettings
 	}, func(sign string) bool { return strings.Contains(reason, sign) })
 }
 
