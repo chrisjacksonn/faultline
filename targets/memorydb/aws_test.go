@@ -129,7 +129,7 @@ func TestHealthyOnAWS(t *testing.T) {
 }
 
 func TestDescribePrice(t *testing.T) {
-	tg := &Target{}
+	tg := newTarget(core.Config{}, nil)
 	f := newFakeAWS("one", "two")
 	info, err := tg.cloudInfo(f.cluster)
 	if err != nil {

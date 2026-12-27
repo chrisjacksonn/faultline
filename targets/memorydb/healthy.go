@@ -26,10 +26,10 @@ func (t *Target) Healthy(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if len(nodes) != 2 {
-		return fmt.Errorf("expected a primary and a replica, got %d nodes", len(nodes))
-	}
 	if t.aws != nil {
+		if len(nodes) != 2 {
+			return fmt.Errorf("expected a primary and a replica, got %d nodes", len(nodes))
+		}
 		for _, n := range nodes {
 			if n.status != available {
 				return fmt.Errorf("%s is %q", n.name, n.status)
@@ -39,7 +39,9 @@ func (t *Target) Healthy(ctx context.Context) error {
 			return fmt.Errorf("both nodes are in %s", nodes[0].zone)
 		}
 	}
-	primaries := 0
+	// The nodes are asked before they're counted, so a server that doesn't
+	// answer is reported as that.
+	primaries, replicas := 0, 0
 	for _, n := range nodes {
 		r, err := t.ask(ctx, n.addr)
 		switch {
@@ -49,9 +51,11 @@ func (t *Target) Healthy(ctx context.Context) error {
 			primaries++
 		case !r.linked:
 			return fmt.Errorf("%s hasn't caught up with its primary", n.name)
+		default:
+			replicas++
 		}
 	}
-	if primaries != 1 {
+	if primaries != 1 || replicas != 1 {
 		return errors.New("expected one primary and one replica")
 	}
 	return nil

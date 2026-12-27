@@ -8,17 +8,18 @@ MemoryDB with Valkey 7.3, one shard, and a primary and a replica on two `db.t4g.
 
 Setups: `default`.
 
-`cfg`: `Endpoint` is the cluster endpoint and port, and `IDs["cluster"]` is the cluster name. Off AWS, `IDs["nodes"]` lists the address of every node, separated by commas.
+`cfg`: `Endpoint` is the cluster endpoint and port, and `IDs["cluster"]` is the cluster name. Off AWS, `IDs["nodes"]` lists the address of every node, separated by commas, and no crash type is offered.
 
 ## What it must do
 
-- **Write, open and read back** the way `targets/elasticache` does: plain connections, one try, `ROLE` to find the primary, and a pipeline of `GET`s. The two folders don't share code, so that each can be read by itself.
-- **`SetUp`** empties it and refuses to run unless `maxmemory_policy` is `noeviction`.
-- **The limit:** count with `internal/limit` and refuse a sixth crash before asking AWS. Also look in CloudTrail for `FailoverShard` in the last 24 hours, because the file disappears with the server. The error says when the next one is allowed.
+- **Write, open and read back** the way `targets/elasticache` does: plain connections, one dial and one try, `ROLE` to find the primary, one search that all the writers share, and a pipeline of `GET`s. The two folders don't share code, so that each can be read by itself. Reading back and `SetUp` go ahead only if exactly one node says it's the primary.
+- **`SetUp`** empties it and refuses to run unless `maxmemory_policy` is `noeviction` on both nodes.
+- **The limit:** count with `internal/limit` and refuse a sixth crash before asking AWS. Also look in CloudTrail for `FailoverShard` in the last 24 hours, because the file disappears with the server. The error says when the next one is allowed. A failover is counted as soon as it's sent, even if AWS then refuses it.
 - **Proof:** the other node now says that it's the primary. AWS's events go in the note. Its documentation has two different wordings for them, so accept both.
 - **Healthy:** the cluster and both nodes are `available`, both answer, one is the primary and the other a replica whose link is up, and they're in different zones.
-- **Terraform:** no snapshots, TLS on, and our own parameter group. Destroying it takes at least 5 minutes.
-- **Price:** $0.067 an hour for both nodes. Writes are free up to 10 TB a month.
+- **Describe:** the version and most settings come from AWS's description of the running cluster, and `maxmemory_policy` comes from the database.
+- **Terraform:** no snapshots, TLS on, and our own parameter group. No password, because only the runner can reach the port. Maintenance is on Sundays from 08:00 to 09:00 UTC, the snapshot window is 06:00 to 07:00 UTC, and there are no automatic upgrades. Destroying it takes at least 5 minutes.
+- **Price:** $0.067 an hour for both nodes and $0.024 for the runner. Writes are free up to 10 TB a month.
 
 ## How we'll know it works
 
@@ -27,3 +28,13 @@ Setups: `default`.
 - The number of commands that the server counts matches what was sent, so nothing retries in secret.
 - With a pretend AWS: a failover that works, one that never happens, and calls that fail now and then.
 - One whole run with `campaign.RunOnce` against the containers is valid.
+
+## What only a real account can show
+
+- That the runner's permissions are enough, that `terraform destroy` works first time, and that MemoryDB accepts subnets in all three of the runner's zones.
+- That a node answers `ROLE` and `INFO` as open source Valkey does, including `maxmemory_policy` and the replica's link state.
+- That the certificate matches the node names that AWS returns.
+- Which error the sixth `FailoverShard` in 24 hours gets, and whether the limit is per region or per account.
+- How long CloudTrail takes to list a failover. Until it does, only the file knows about it.
+- How long a failover takes, how long until the next one is possible, and the wording of its events.
+- Whether a failover ever leaves two nodes calling themselves the primary.

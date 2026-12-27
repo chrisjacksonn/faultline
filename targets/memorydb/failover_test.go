@@ -137,7 +137,7 @@ func TestFireSendsOnce(t *testing.T) {
 			})
 			cfg := awsConfig
 			cfg.StateDir = t.TempDir()
-			in := newFailover(&Target{cfg: cfg, aws: client}, &fakeTrail{})
+			in := newFailover(newTarget(cfg, client), &fakeTrail{})
 
 			err := in.Fire(t.Context())
 			if (err != nil) != c.refused || errors.Is(err, core.ErrLimit) != c.limit {

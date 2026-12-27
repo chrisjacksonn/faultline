@@ -10,7 +10,11 @@ import (
 // ReadBack sends one GET per key in a single pipeline. MGET isn't allowed here,
 // because in cluster mode its keys would all have to be in one hash slot.
 func (t *Target) ReadBack(ctx context.Context, keys []string) (map[string]string, error) {
-	c, err := t.openPrimary(ctx)
+	addr, err := t.onlyPrimary(ctx)
+	if err != nil {
+		return nil, err
+	}
+	c, err := t.connect(ctx, addr)
 	if err != nil {
 		return nil, err
 	}

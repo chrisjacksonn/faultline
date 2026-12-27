@@ -103,8 +103,8 @@ func (s *shard) waitHealthy(t *testing.T) {
 
 // target makes a Target that reaches the servers at these addresses.
 func target(addrs ...string) *Target {
-	t := &Target{cfg: core.Config{Target: "memorydb", Setup: "default"}, addrs: addrs}
-	t.ask = t.askRole
+	t := newTarget(core.Config{Target: "memorydb", Setup: "default"}, nil)
+	t.addrs = addrs
 	return t
 }
 
@@ -125,7 +125,7 @@ func TestOpenFindsThePrimary(t *testing.T) {
 	if got := cli(s.nodes[0], "get", "k"); got != "v" {
 		t.Errorf("the primary holds %q", got)
 	}
-	if _, err := target(s.nodes[1].Addr()).Open(ctx); !errors.Is(err, errNotPrimary) {
+	if _, err := target(s.nodes[1].Addr()).Open(ctx); !errors.Is(err, errNoPrimary) {
 		t.Errorf("Open on a replica: %v", err)
 	}
 }
@@ -172,7 +172,8 @@ func TestSetUp(t *testing.T) {
 	}
 
 	cli(s.nodes[0], "set", "kept", "x")
-	cli(s.nodes[0], "config", "set", "maxmemory-policy", "allkeys-lru")
+	// Only the replica evicts, and it's the next primary.
+	cli(s.nodes[1], "config", "set", "maxmemory-policy", "allkeys-lru")
 	if err := tg.SetUp(ctx); err == nil || !strings.Contains(err.Error(), "allkeys-lru") {
 		t.Errorf("SetUp on a cache that evicts: %v", err)
 	}

@@ -4,8 +4,8 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
-	"fmt"
 	"net"
+	"sync/atomic"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -27,6 +27,7 @@ type conn struct {
 func (t *Target) dial(addr string) *conn {
 	opt := &redis.Options{
 		Addr:          addr,
+		Dialer:        t.once(),
 		Username:      t.cfg.User,
 		Password:      t.cfg.Password,
 		PoolSize:      1,
@@ -41,12 +42,27 @@ func (t *Target) dial(addr string) *conn {
 			Mode: maintnotifications.ModeDisabled,
 		},
 	}
-	if t.cfg.TLS {
-		host, _, _ := net.SplitHostPort(addr)
-		opt.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12, ServerName: host}
-	}
 	client := redis.NewClient(opt)
 	return &conn{client, client.Conn()}
+}
+
+// once returns a dialer that works a single time. DialerRetries isn't enough:
+// after a failed dial go-redis starts dialling again in the background until the
+// client is closed. With a dialer of our own it ignores its TLSConfig, so TLS
+// happens here.
+func (t *Target) once() func(context.Context, string, string) (net.Conn, error) {
+	var used atomic.Bool
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if used.Swap(true) {
+			return nil, errors.New("a connection is only dialled once")
+		}
+		if !t.cfg.TLS {
+			return new(net.Dialer).DialContext(ctx, network, addr)
+		}
+		// The certificate is checked against the host in addr.
+		d := tls.Dialer{Config: &tls.Config{MinVersion: tls.VersionTLS12}}
+		return d.DialContext(ctx, network, addr)
+	}
 }
 
 // call runs one exchange with the server. go-redis only looks at a context's
@@ -94,50 +110,17 @@ func (c *conn) role(ctx context.Context) (role, error) {
 
 var errNotPrimary = errors.New("the node is a replica")
 
-// openPrimary asks every node at once, so that a silent one can't use up the
-// time, and keeps the connection to the node that says it's the primary.
-func (t *Target) openPrimary(ctx context.Context) (*conn, error) {
-	if err := ctx.Err(); err != nil {
+// connect opens a connection to a node that was the primary a moment ago, and
+// asks it again, so a writer never starts on a node that has just been demoted.
+func (t *Target) connect(ctx context.Context, addr string) (*conn, error) {
+	c := t.dial(addr)
+	r, err := c.role(ctx)
+	if err == nil && !r.primary {
+		err = errNotPrimary
+	}
+	if err != nil {
+		c.Close()
 		return nil, err
 	}
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel() // gives up on the nodes that haven't answered
-
-	type answer struct {
-		c   *conn
-		err error
-	}
-	addrs := t.addresses()
-	answers := make(chan answer, len(addrs))
-	for _, addr := range addrs {
-		go func() {
-			c := t.dial(addr)
-			r, err := c.role(ctx)
-			if err == nil && !r.primary {
-				err = errNotPrimary
-			}
-			if err != nil {
-				c.Close()
-				c = nil
-			}
-			answers <- answer{c, err}
-		}()
-	}
-	var errs []error
-	for left := len(addrs); left > 0; left-- {
-		a := <-answers
-		if a.err != nil {
-			errs = append(errs, a.err)
-			continue
-		}
-		go func() {
-			for range left - 1 {
-				if other := <-answers; other.c != nil {
-					other.c.Close()
-				}
-			}
-		}()
-		return a.c, nil
-	}
-	return nil, fmt.Errorf("no node takes writes: %w", errors.Join(errs...))
+	return c, nil
 }

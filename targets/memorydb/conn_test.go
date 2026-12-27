@@ -36,7 +36,7 @@ func listen(t *testing.T, handle func(net.Conn)) (addr string) {
 // A context that's cancelled has no deadline, which is all go-redis looks at.
 func TestCancelledWriteComesBack(t *testing.T) {
 	addr := listen(t, func(net.Conn) {}) // never answers
-	tg := &Target{}
+	tg := newTarget(core.Config{}, nil)
 	c := tg.dial(addr)
 	defer c.Close()
 	ctx, cancel := context.WithCancel(t.Context())
@@ -56,7 +56,8 @@ func TestOpenConnectsOnce(t *testing.T) {
 		connections.Add(1)
 		c.Close()
 	})
-	tg := &Target{addrs: []string{addr}}
+	tg := newTarget(core.Config{}, nil)
+	tg.addrs = []string{addr}
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
 	if _, err := tg.Open(ctx); err == nil {
@@ -78,7 +79,8 @@ func TestTLSChecksTheNodeName(t *testing.T) {
 		}}).Handshake()
 	})
 	_, port, _ := net.SplitHostPort(addr)
-	tg := &Target{cfg: core.Config{TLS: true}, addrs: []string{net.JoinHostPort("localhost", port)}}
+	tg := newTarget(core.Config{TLS: true}, nil)
+	tg.addrs = []string{net.JoinHostPort("localhost", port)}
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
 	if _, err := tg.Open(ctx); err == nil {
@@ -91,5 +93,20 @@ func TestTLSChecksTheNodeName(t *testing.T) {
 		}
 	default:
 		t.Error("no TLS handshake arrived")
+	}
+}
+
+// go-redis would otherwise dial again in the background after a failed dial.
+func TestDialerWorksOnce(t *testing.T) {
+	addr := listen(t, func(net.Conn) {})
+	dial := newTarget(core.Config{}, nil).once()
+	c, err := dial(t.Context(), "tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Close()
+	if c, err := dial(t.Context(), "tcp", addr); err == nil {
+		c.Close()
+		t.Error("it dialled a second time")
 	}
 }

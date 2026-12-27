@@ -131,12 +131,25 @@ func TestSilentPrimary(t *testing.T) {
 	if err := takeover(t.Context(), s.nodes[1].Addr()); err != nil {
 		t.Fatal(err)
 	}
-	start := time.Now()
-	findsNewPrimary(t, tg, old)
+	eventually(t, "promoting the replica", func(context.Context) error {
+		if !strings.HasPrefix(cli(s.nodes[1], "role"), "master") {
+			return errNotPrimary
+		}
+		return nil
+	})
+	// An answer from before the silence is shared for a moment longer.
+	time.Sleep(reuse)
 	// The silent node must not use up the time that Open has.
-	if took := time.Since(start); took > 3*time.Second {
-		t.Errorf("took %s to get past the silent node", took)
+	start := time.Now()
+	sess, err := open(t, tg)
+	if err != nil {
+		t.Fatal(err)
 	}
+	sess.Close()
+	if took := time.Since(start); took > 500*time.Millisecond {
+		t.Errorf("Open took %s with a silent node", took)
+	}
+	findsNewPrimary(t, tg, old)
 }
 
 // sets is how many SET commands the server has run or refused.

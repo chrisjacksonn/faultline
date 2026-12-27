@@ -24,8 +24,15 @@ type Target struct {
 	// ask finds out a node's role. Tests that have no server replace it.
 	ask func(ctx context.Context, addr string) (role, error)
 
-	mu    sync.Mutex
-	addrs []string // of every node
+	mu      sync.Mutex
+	addrs   []string          // of every node
+	replies map[string]*reply // to the last question each node was asked
+}
+
+func newTarget(cfg core.Config, api memoryDB) *Target {
+	t := &Target{cfg: cfg, aws: api, replies: map[string]*reply{}}
+	t.ask = t.askRole
+	return t
 }
 
 // New is this target's core.NewFunc.
@@ -55,8 +62,7 @@ func New(ctx context.Context, cfg core.Config) (core.Target, map[core.CrashType]
 // connect finds the nodes. On AWS it asks for them, and off AWS they're listed
 // in the config.
 func connect(ctx context.Context, cfg core.Config, api memoryDB) (*Target, error) {
-	t := &Target{cfg: cfg, aws: api}
-	t.ask = t.askRole
+	t := newTarget(cfg, api)
 	if api == nil {
 		if cfg.IDs["nodes"] == "" {
 			return nil, errors.New(`off AWS, IDs["nodes"] has to list the address of every node`)
@@ -87,7 +93,14 @@ func (t *Target) setAddresses(addrs []string) {
 
 // Open makes one writer's connection to whichever node is the primary now.
 func (t *Target) Open(ctx context.Context) (core.Session, error) {
-	c, err := t.openPrimary(ctx)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	addr, err := t.findPrimary(ctx)
+	if err != nil {
+		return nil, err
+	}
+	c, err := t.connect(ctx, addr)
 	if err != nil {
 		return nil, err
 	}

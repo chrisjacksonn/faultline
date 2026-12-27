@@ -25,7 +25,11 @@ const runnerPerHour = 0.024
 // version and most settings come from AWS's description of the running cluster,
 // because the database can't tell you them.
 func (t *Target) Describe(ctx context.Context) (core.Info, error) {
-	c, err := t.openPrimary(ctx)
+	addr, err := t.onlyPrimary(ctx)
+	if err != nil {
+		return core.Info{}, err
+	}
+	c, err := t.connect(ctx, addr)
 	if err != nil {
 		return core.Info{}, err
 	}
