@@ -4,11 +4,10 @@ package checker
 
 import (
 	"bytes"
-	"compress/gzip"
 	"errors"
-	"fmt"
 	"io"
 	"math"
+	"slices"
 
 	"github.com/chrisjacksonn/faultline/internal/core"
 )
@@ -35,30 +34,13 @@ type Verdict struct {
 func Check(r io.Reader) (core.Result, []Verdict) {
 	data, failed := io.ReadAll(r)
 	recs, err := core.ReadLog(bytes.NewReader(data))
-	// core.ReadLog blames a line for whatever stops it, so look for other causes
-	// first. The error from the disk isn't quoted, because it can hold a path and
-	// the reason gets published.
-	switch {
-	case failed != nil:
+	// A disk that fails leaves a log that looks cut off, so say what really
+	// happened. Its error isn't quoted, because it can hold a path and the reason
+	// gets published.
+	if failed != nil {
 		err = errors.New("the file couldn't be read to its end")
-	case err != nil && !unzips(data):
-		err = fmt.Errorf("%w: its compression is broken", core.ErrCut)
 	}
 	return checkLines(recs, err)
-}
-
-// unzips reports whether a compressed log can be unpacked to its end. A log that
-// isn't compressed has nothing to unpack.
-func unzips(data []byte) bool {
-	if !bytes.HasPrefix(data, []byte{0x1f, 0x8b}) {
-		return true
-	}
-	zr, err := gzip.NewReader(bytes.NewReader(data))
-	if err != nil {
-		return false
-	}
-	_, err = io.Copy(io.Discard, zr)
-	return err == nil
 }
 
 // checkLines judges the lines of a log. err says what stopped the reading, if
@@ -75,6 +57,8 @@ func checkLines(recs []core.Record, err error) (core.Result, []Verdict) {
 	c.res.Run = *recs[0].Run
 	c.began, c.end = recs[0].T, recs[len(recs)-1]
 	switch {
+	case c.end.E != core.EvEnd && slices.ContainsFunc(recs, isEnd):
+		c.damaged("there's a line after the end line")
 	case c.end.E != core.EvEnd:
 		c.damaged("the log doesn't stop at an end line, so the tool was killed or its disk was full")
 	case c.end.S != core.EndDone && c.end.S != core.EndStuck && c.end.S != core.EndFailed:
@@ -85,6 +69,8 @@ func checkLines(recs []core.Record, err error) (core.Result, []Verdict) {
 	}
 	return c.finish()
 }
+
+func isEnd(r core.Record) bool { return r.E == core.EvEnd }
 
 type check struct {
 	res     core.Result

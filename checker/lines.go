@@ -98,6 +98,10 @@ func (c *check) send(r core.Record) {
 
 func (c *check) result(r core.Record) {
 	w := c.writers[r.W]
+	if w != nil && w.result == "" && w.last.N == r.N && w.last.K != r.K {
+		c.damaged("write %d of writer %d was sent to key %d, but its result is for key %d", r.N, r.W, w.last.K, r.K)
+		return
+	}
 	if w == nil || w.result != "" || w.last != r.ID() {
 		c.damaged("write %d of writer %d has a result, but it wasn't sent or already has one", r.N, r.W)
 		return

@@ -10,6 +10,7 @@ func Check(r io.Reader) (core.Result, []Verdict) // compressed or not
 
 - Sort every write into `confirmed`, `late`, `lost` or `unknown`, and work out each writer's downtime.
 - Call the run `invalid` for every reason DESIGN.md lists, and say which one in words a person understands.
+- Count every write that wasn't confirmed as unknown, even one with no `unknown` line, so that sent is always confirmed plus unknown.
 - Never report a lost write from an invalid or stuck run, or from a log that is damaged in any way.
 - Count what's missing in a run that nobody can judge. An invalid or stuck run may still have been read back. If the log itself is fine (reasons 1 and 2 don't apply), count the confirmed writes that are gone on its last read, on the keys it did read. That isn't a result. It's a sign that a person has to look at the log.
 - Never panic, whatever the file holds.
@@ -26,7 +27,7 @@ func Check(r io.Reader) (core.Result, []Verdict) // compressed or not
 - On the pretend database, it names exactly the writes that `fake.DB.Lost` says are gone. Every fault gets several random seeds, numbers of writers, rates and writes per key.
 - Cutting a small valid log at any byte, plain or compressed, gives an invalid run.
 - Removing, repeating or swapping lines of a valid log gives either an invalid run or exactly the same answer. The small log has every pair of lines swapped, and the golden logs only neighbors.
-- Lines of different writers can come in any order without changing the answer, in logs that are valid and in logs that aren't. With two things wrong, the reason is for the first one in the file.
+- Lines of different writers can come in any order without changing the answer, in logs that are valid and in logs that aren't. With two things wrong, the reason is the one with the lower number in DESIGN.md's list, wherever the lines are.
 - Whatever the file holds, it doesn't panic and its answer adds up. `go test -fuzz=FuzzCheck ./checker` looks for new broken files.
 
 The speed isn't a test, because it depends on the computer. `go test -run '^$' -bench . ./checker` times a log of a million lines. Most of that time is spent reading the JSON.

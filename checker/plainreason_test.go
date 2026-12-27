@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"strings"
@@ -83,7 +84,8 @@ func TestReasonWhenEveryLineIsWhole(t *testing.T) {
 	}
 	defer folder.Close()
 
-	const broken = "the log is cut off or damaged: its compression is broken"
+	// Every line came out of these two, so the reason says how far it got.
+	broken := fmt.Sprintf("the log is cut off or damaged: its compression is broken after line %d", bytes.Count(log, []byte("\n")))
 	const unread = "the file couldn't be read to its end"
 	for name, c := range map[string]struct {
 		file io.Reader
@@ -179,5 +181,51 @@ func TestReasonNamesTheRightRule(t *testing.T) {
 		if res, _ := Check(bytes.NewReader(logs[name])); !strings.Contains(res.Reason, want) {
 			t.Errorf("%s: got %q, want %q", name, res.Reason, want)
 		}
+	}
+}
+
+// Each of these logs has two things wrong, and the reason is for the one that
+// comes first in DESIGN.md's list, even where the other is higher up in the file.
+func TestReasonFollowsTheList(t *testing.T) {
+	clean := string(golden.Cases()[0].Log)
+	const (
+		beat    = `{"t":12000000000,"e":"beat"}` + "\n"
+		oneRead = `{"t":20000000000,"e":"read","w":1,"k":1,"p":1,`
+		again   = `{"t":20000000000,"e":"read","w":1,"k":1,"p":1}` + "\n"
+	)
+	for name, c := range map[string]struct{ log, want string }{
+		"the tool froze, then a key was read twice": {
+			strings.NewReplacer(beat, "", oneRead, again+oneRead).Replace(clean),
+			"read 1 has key 1 of writer 1 twice"},
+		"the tool froze, and then gave up": {
+			strings.NewReplacer(beat, "", `"s":"done"`, `"s":"failed"`).Replace(clean),
+			"without a beat"},
+	} {
+		if res, _ := Check(strings.NewReader(c.log)); !strings.Contains(res.Reason, c.want) {
+			t.Errorf("%s: got %q, want %q", name, res.Reason, c.want)
+		}
+	}
+}
+
+// A reason that isn't true sends a person looking in the wrong place. The first
+// two logs have an end line, and in the third the write was sent, to another key.
+func TestReasonIsTrue(t *testing.T) {
+	want := map[string]string{
+		"after-end":      "there's a line after the end line",
+		"note-after-end": "there's a line after the end line",
+		"ok-other-key":   "write 6 of writer 1 was sent to key 3, but its result is for key 2",
+	}
+	seen := 0
+	for _, c := range golden.Cases() {
+		if want[c.Name] == "" {
+			continue
+		}
+		seen++
+		if res, _ := Check(bytes.NewReader(c.Log)); res.Reason != want[c.Name] {
+			t.Errorf("%s: got %q, want %q", c.Name, res.Reason, want[c.Name])
+		}
+	}
+	if seen != len(want) {
+		t.Fatalf("found %d of the %d logs", seen, len(want))
 	}
 }

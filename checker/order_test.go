@@ -96,7 +96,7 @@ func TestWholeLogOutOfOrder(t *testing.T) {
 				}
 				got, gotVerdicts := checkLines(mixed, nil)
 				why := got.Reason
-				got.Reason = want.Reason // with two things wrong, it's the first one in the file
+				got.Reason = want.Reason // two things wrong with the same number can be found in either order
 				if !reflect.DeepEqual(got, want) || !reflect.DeepEqual(gotVerdicts, wantVerdicts) {
 					t.Fatalf("the order of the lines changed the answer from %s, %d missing, %+v to %s, %d missing, %+v (%s)",
 						want.Outcome, want.Missing, want.Judged, got.Outcome, got.Missing, got.Judged, why)

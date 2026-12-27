@@ -56,10 +56,10 @@ func (c *check) count() {
 		if len(k.ok) > 0 {
 			c.res.Keys++
 		}
-		if k.closed {
-			c.res.Unknown++ // a key never has more than one
-		}
 	}
+	// Not the number of unknown lines: a tool that was killed leaves writes that
+	// never got one, and the database never said yes to those either.
+	c.res.Unknown = c.res.Sent - c.res.Confirmed
 }
 
 // contradictions is what's left of reason 2 once every line has been seen, except

@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/chrisjacksonn/faultline/internal/core"
+	"github.com/chrisjacksonn/faultline/internal/golden"
 )
 
 // TestCutAtAnyByte cuts a valid log short at every possible place, plain and
@@ -33,5 +34,18 @@ func TestCutAtAnyByte(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A killed tool leaves a write on its way, with no line about what became of it.
+// Its run is saved like any other, so its counts have to add up too.
+func TestKilledRunAddsUp(t *testing.T) {
+	log := golden.Cases()[0].Log
+	size := 0
+	for line := range bytes.Lines(log) {
+		size += len(line)
+		if res, _ := Check(bytes.NewReader(log[:size])); res.Sent != res.Confirmed+res.Unknown {
+			t.Fatalf("killed after %s: %d sent, but %d confirmed and %d unknown", bytes.TrimSpace(line), res.Sent, res.Confirmed, res.Unknown)
+		}
 	}
 }
