@@ -1,4 +1,4 @@
-.PHONY: check docker-test tf-check build runner
+.PHONY: check docker-test tf-check build runner cleanup
 
 # Every Go file git knows about or would add. Agents work in folders that git
 # ignores, and this leaves those out.
@@ -46,3 +46,7 @@ build:
 # What the runner on AWS runs: its server is ARM Linux.
 runner:
 	GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o bin/faultline-linux-arm64 ./cmd/faultline
+
+# The Lambda that deletes what was forgotten. Its Terraform picks it up from here.
+cleanup:
+	GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -tags lambda.norpc -o bin/cleanup/bootstrap ./infra/cleanup/lambda

@@ -17,7 +17,7 @@ The rules for what may be deleted are in `deadline.go`, which has no AWS in it. 
 Once per account and region:
 
 ```
-GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -tags lambda.norpc -o bin/cleanup/bootstrap ./infra/cleanup/lambda
+make cleanup
 terraform -chdir=infra/cleanup/terraform init
 terraform -chdir=infra/cleanup/terraform apply
 ```
