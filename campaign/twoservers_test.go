@@ -248,6 +248,7 @@ func TestPair(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				p := newPair()
+				p.rate = 25
 				p.crash = func() { c.crash(p) }
 				res, _, took := p.run(t.Context(), t)
 				if res.Outcome != core.Valid {

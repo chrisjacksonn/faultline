@@ -31,8 +31,8 @@ func (l *stalling) Append(r core.Record) error {
 	return json.NewEncoder(&l.buf).Encode(r)
 }
 
-// TestStalledLog has a database that never goes down and answers every write in a
-// millisecond. Only the tool's own disk is in trouble, and that stops every
+// TestStalledLog has a database that is only away for 0.2 seconds, just after the
+// crash command, and answers every write in a millisecond. Only the tool's own disk is in trouble, and that stops every
 // writer. DESIGN.md says a tool that freezes for more than 3 seconds makes the
 // run invalid, so this must not come out as the database's downtime.
 func TestStalledLog(t *testing.T) {
@@ -44,7 +44,7 @@ func TestStalledLog(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				s := newScripted()
+				s := newScripted().downFor(200 * time.Millisecond)
 				settings := core.Defaults()
 				settings.Rate = 200
 				batch := core.Batch{Target: "fake", Setup: "scripted", Crash: core.Failover, Count: 1, Settings: settings}
@@ -61,7 +61,7 @@ func TestStalledLog(t *testing.T) {
 
 				res, _ := checker.Check(&log.buf)
 				if res.Outcome == core.Valid && res.Judged.Downtime > int64(time.Second) {
-					t.Errorf("the database never went down, but the run is valid and says it was down for %s", time.Duration(res.Judged.Downtime))
+					t.Errorf("the database was only down for 0.2 seconds, but the run is valid and says %s", time.Duration(res.Judged.Downtime))
 				}
 			})
 		})
