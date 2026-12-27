@@ -2,15 +2,12 @@ package campaign
 
 import (
 	"context"
-	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
-	"os"
 	"path/filepath"
 	"time"
 
-	"github.com/chrisjacksonn/faultline/checker"
 	"github.com/chrisjacksonn/faultline/internal/core"
 )
 
@@ -108,35 +105,4 @@ func waitHealthy(ctx context.Context, t core.Target, limit time.Duration) error 
 			return err
 		}
 	}
-}
-
-// check is the faultline check command.
-func check(_ context.Context, args []string, stdout io.Writer) error {
-	f := flag.NewFlagSet("faultline check", flag.ContinueOnError)
-	writes := f.Bool("writes", false, "print every write as: writer key number class")
-	asJSON := f.Bool("json", false, "print the whole result as one line of JSON")
-	if err := f.Parse(args); err != nil {
-		return err
-	}
-	for _, path := range f.Args() {
-		file, err := os.Open(path)
-		if err != nil {
-			return err
-		}
-		res, verdicts := checker.Check(file)
-		file.Close()
-		switch {
-		case *writes:
-			for _, v := range verdicts {
-				fmt.Fprintln(stdout, v.W, v.K, v.N, v.Class)
-			}
-		case *asJSON:
-			if err := json.NewEncoder(stdout).Encode(res); err != nil {
-				return err
-			}
-		default:
-			fmt.Fprintln(stdout, line(res))
-		}
-	}
-	return nil
 }
