@@ -41,9 +41,9 @@ type Result struct {
 	Run       RunInfo `json:"run"`
 	Outcome   Outcome `json:"outcome"`
 	Reason    string  `json:"reason,omitempty"` // why it's invalid or stuck
-	Sent      int     `json:"sent"`             // Confirmed + Unknown, and the writes on their way when the tool was killed
+	Sent      int     `json:"sent"`             // Confirmed + Unknown
 	Confirmed int     `json:"confirmed"`        // the database said yes, including any it then lost
-	Unknown   int     `json:"unknown"`
+	Unknown   int     `json:"unknown"`          // no yes, also if the tool was killed before there could be one
 	Keys      int     `json:"keys"`             // with a confirmed write; each is one check, because a newer write hides the older ones
 	Judged    *Judged `json:"judged,omitempty"` // only for a valid run
 

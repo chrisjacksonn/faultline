@@ -188,7 +188,7 @@ func judge(path string) (core.Result, error) {
 
 type run struct {
 	Job
-	claimed int // when, in nanoseconds since 1970
+	claimed int // the number that it signed the database with
 	clock   core.Clock
 	log     core.Log
 

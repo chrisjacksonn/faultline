@@ -20,7 +20,8 @@ import (
 // would be stuck for a whole WriteTimeout, with nobody left to notice the new server.
 // So while nobody knows, one writer goes first, and the others hold on to their
 // connections until they hear from it. Once a write is confirmed, connections that were
-// asked for since then are good too. Older ones may lead to a server that's gone.
+// asked for since then are good too, unless they got in long before that one did. Any
+// others may lead to a server that's gone.
 type lookout struct {
 	turn  chan struct{} // the writer that takes one may try to connect, and the one that has waited longest gets it
 	pause time.Duration // RetryPause
@@ -29,6 +30,7 @@ type lookout struct {
 	mu    sync.Mutex
 	good  time.Time     // connections that were asked for since then work. Zero if nobody knows of one
 	last  time.Time     // when the last one that has proved itself was asked for
+	came  time.Time     // and when it got in
 	news  chan struct{} // closed when another one does, and then replaced
 	first time.Time     // when somebody last went first
 	quick time.Time     // when the last one was asked for that went first right after that
@@ -56,15 +58,14 @@ func (g *Group) giveTurns(ctx context.Context) {
 	}
 }
 
-// proven tells everybody that a write was confirmed on a new connection, which was
-// asked for at this time.
-func (l *lookout) proven(asked time.Time) {
+// proven tells everybody that a write was confirmed on a new connection.
+func (l *lookout) proven(a *attempt) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.good.IsZero() || asked.Before(l.good) {
-		l.good = asked
+	if l.good.IsZero() || a.asked.Before(l.good) {
+		l.good = a.asked
 	}
-	l.last = asked
+	l.last, l.came = a.asked, a.came
 	close(l.news)
 	l.news = make(chan struct{})
 }
@@ -113,6 +114,16 @@ func (l *lookout) overtaken(asked time.Time) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.last.Sub(asked) > l.same
+}
+
+// newer says whether the last one that has proved itself got in well after this. Some
+// drivers look for the primary by themselves, and one that has been looking for seconds can
+// be the first to find the new one. So a connection that got in long before may lead to the
+// old one, even if it was asked for later.
+func (l *lookout) newer(came time.Time) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.came.Sub(came) > l.pause
 }
 
 // goFirst says whether a writer may try out a connection that nobody knows anything

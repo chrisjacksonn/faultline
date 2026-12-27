@@ -692,3 +692,18 @@ seconds longer, and at 60 milliseconds more than half a second. Letting them in 
 other would fix that, and make the first kind of server look 2 seconds slower. We found no
 number for what a login costs there. So the simpler code stays, and the first real session has
 to measure it.
+
+### Asked for later, but older
+
+Writers that wait for a crashed database tell each other when one of them is back. From then
+on, a connection counted as good if it was asked for no earlier than the one that worked.
+That's right if a server's address is looked up once, at the start. The search for the Redis
+primary is different: it goes on asking both nodes for up to 5 seconds, until one of them says
+yes. So the first to reach the new server can be a search that began seconds ago, while younger
+connections still lead to the old one. In made-up failovers with slow logins, about every tenth
+one had half of the writers stuck for another second, and the database would have got the
+blame.
+
+An older version didn't do that. It gave up a connection that it couldn't use right away, and
+holding on to those was meant to be an improvement. Now the time when a connection got in
+counts as well.

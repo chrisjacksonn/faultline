@@ -76,7 +76,7 @@ func TestNobodyIsRushed(t *testing.T) {
 		waiting.Go(func() { g.connect(t.Context(), &dialer{w: 1}) })
 		for range 200 {
 			time.Sleep(10 * time.Millisecond)
-			g.lookout.proven(time.Now())
+			g.lookout.proven(&attempt{asked: time.Now(), came: time.Now()})
 		}
 		g.halt()
 		waiting.Wait()
@@ -101,7 +101,7 @@ func TestNewsCannotRushAWriter(t *testing.T) {
 		g := start(t, 1, db, &memLog{})
 		time.Sleep(1500 * time.Millisecond)
 		for range 500 {
-			g.lookout.proven(time.Now())
+			g.lookout.proven(&attempt{asked: time.Now(), came: time.Now()})
 			time.Sleep(10 * time.Millisecond)
 		}
 		g.Stop()
@@ -144,6 +144,38 @@ func TestOldConnectionIsNoNews(t *testing.T) {
 		g.Stop()
 		if n := len(db.opens) - 20; n > 101 {
 			t.Errorf("%d attempts in 10 seconds, want one every 0.1s", n)
+		}
+	})
+}
+
+// TestNewsAboutAHeldConnection has a writer that holds on to a connection when a write is
+// confirmed on another one, which was asked for after a second and got in after three. Both
+// times say something about the server at the other end.
+func TestNewsAboutAHeldConnection(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		at := func(ms int) time.Time { return time.Now().Add(time.Duration(ms-10_000) * time.Millisecond) }
+		for name, c := range map[string]struct {
+			asked, came int // the held one, in milliseconds
+			good        bool
+		}{
+			"at the same time":                        {1000, 3000, true},
+			"asked for just before":                   {950, 3000, true},
+			"asked for before":                        {949, 3000, false},
+			"asked for later, got in later":           {2000, 3500, true},
+			"asked for later, got in just before":     {2000, 2900, true},
+			"asked for later, got in earlier":         {2000, 2899, false},
+			"asked for before, but got in long after": {500, 5000, false},
+		} {
+			g := start(t, 0, nil, &memLog{})
+			s := &search{Group: g, dialer: &dialer{w: 1}, held: &attempt{at(c.asked), at(c.came), &scriptedSession{&scripted{}}, nil}}
+			g.lookout.proven(&attempt{asked: at(1000), came: at(3000)})
+			if good := s.heardNews(); good != c.good || (s.held != nil) != c.good {
+				t.Errorf("%s: good is %v, and it's still held: %v", name, good, s.held != nil)
+			}
+			if again := s.next != nil; again == c.good {
+				t.Errorf("%s: another try is on its way: %v", name, again)
+			}
+			g.Stop()
 		}
 	})
 }

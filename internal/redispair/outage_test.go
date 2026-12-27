@@ -178,17 +178,27 @@ type split struct {
 	core.Target // a writer only ever calls Open
 
 	pair                *Pair
-	from, taken, notice time.Time // a is cut off, b takes over, and a stops calling itself the primary
+	from, taken, notice time.Time     // a is cut off, b takes over, and a stops calling itself the primary
+	thaw                time.Time     // until then a doesn't let anybody in either
+	login               time.Duration // how long one takes on both, on top of the way there
 }
 
-func (s *split) probe(_ context.Context, n Node) (State, error) {
-	now := time.Now()
-	primary := !now.Before(s.taken)
+func (s *split) probe(ctx context.Context, n Node) (State, error) {
+	way := 1200 * time.Microsecond
 	if n.Name == "a" {
-		primary = now.Before(s.notice)
-		time.Sleep(400 * time.Microsecond) // it's nearer to the writers
-	} else {
-		time.Sleep(1200 * time.Microsecond)
+		way = 400 * time.Microsecond // it's nearer to the writers
+		if !time.Now().Before(s.from) {
+			way += max(0, time.Until(s.thaw))
+		}
+	}
+	select {
+	case <-time.After(way + s.login):
+	case <-ctx.Done():
+		return State{}, ctx.Err()
+	}
+	primary := !time.Now().Before(s.taken)
+	if n.Name == "a" {
+		primary = time.Now().Before(s.notice)
 	}
 	return State{Primary: primary, LinkUp: !primary}, nil
 }
@@ -199,8 +209,10 @@ func (s *split) Open(ctx context.Context) (core.Session, error) {
 		return nil, err
 	}
 	asked := time.Now()
-	st, _ := s.probe(ctx, n)
-	_, err = s.pair.only(answer{node: n, asked: asked, state: st})
+	st, err := s.probe(ctx, n)
+	if err == nil {
+		_, err = s.pair.only(answer{node: n, asked: asked, state: st})
+	}
 	return &splitSession{s, n}, err
 }
 
@@ -235,4 +247,29 @@ func TestAnOldPrimaryDoesNotKeepTheWriters(t *testing.T) {
 			t.Errorf("the other node took over after %s, and the writers were down for %s", away, down.Round(time.Millisecond))
 		}
 	})
+}
+
+// The old primary is silent for a while, and wakes up half a second before the other node
+// takes over. It lets in some of the writers, and the rest go on searching. So the first one
+// that gets into the new primary can be one that has searched for seconds. Then somebody
+// who asked later isn't better off: those connections lead to the old one, and a write on
+// one is stuck for a second.
+func TestAnOldPrimaryThatWakesUpFirst(t *testing.T) {
+	const login = 100 * time.Millisecond
+	var worst time.Duration
+	for i := range 100 {
+		synctest.Test(t, func(t *testing.T) {
+			s := &split{from: time.Now().Add(time.Second), login: login}
+			s.thaw = s.from.Add(3*time.Second + time.Duration(i*17%1000)*time.Millisecond)
+			s.taken = s.thaw.Add(450*time.Millisecond + time.Duration(i*7%100)*time.Millisecond)
+			s.notice = s.taken.Add(time.Hour)
+			s.pair = pairWith(s.probe)
+			away := s.taken.Sub(s.from)
+			worst = max(worst, medianGap(t, s, away+6*time.Second)-away)
+		})
+	}
+	// Asking the nodes and logging in take 0.1 seconds each, and that's needed a few times.
+	if worst > 800*time.Millisecond {
+		t.Errorf("the median writer was only back %s after the new primary", worst.Round(time.Millisecond))
+	}
 }

@@ -22,6 +22,7 @@ type dialer struct {
 // attempt is one try to connect, and what came of it.
 type attempt struct {
 	asked time.Time // when it began
+	came  time.Time // when it was over
 	conn  core.Session
 	err   error
 }
@@ -131,7 +132,7 @@ func (c *search) arrived(a attempt) bool {
 // heardNews is called when another writer is back, and says whether the connection
 // that's held is good too.
 func (c *search) heardNews() bool {
-	if c.held != nil && c.lookout.about(c.held.asked) == works {
+	if c.held != nil && c.lookout.about(c.held.asked) == works && !c.lookout.newer(c.held.came) {
 		return true
 	}
 	c.drop()
@@ -158,7 +159,7 @@ func (g *Group) attempt(ctx context.Context, asked time.Time, done chan<- attemp
 	defer cancel()
 	conn, err := g.target.Open(octx)
 	select {
-	case done <- attempt{asked, conn, err}:
+	case done <- attempt{asked, time.Now(), conn, err}:
 	case <-ctx.Done():
 		if err == nil {
 			conn.Close()

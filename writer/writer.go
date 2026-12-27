@@ -145,7 +145,7 @@ func (g *Group) write(ctx context.Context, w int) {
 	var (
 		conn  core.Session
 		asked time.Time // when it was asked for, or when its last confirmed write was sent
-		isNew bool      // no write has been confirmed on it yet
+		isNew *attempt  // the one that got it, until a write has been confirmed on it
 		dial  = dialer{w: w}
 		id    = nextWrite{Write: core.Write{W: w}}
 		turn  = turns{
@@ -165,7 +165,7 @@ func (g *Group) write(ctx context.Context, w int) {
 			if got == nil {
 				return
 			}
-			conn, asked, isNew = got.conn, got.asked, true
+			conn, asked, isNew = got.conn, got.asked, got
 		}
 		wait := time.Until(turn.due(time.Now()))
 		if !g.pause(ctx, wait) {
@@ -184,9 +184,9 @@ func (g *Group) write(ctx context.Context, w int) {
 			id.leaveKey()
 			continue
 		}
-		if isNew {
-			isNew = false
-			g.lookout.proven(asked)
+		if isNew != nil {
+			g.lookout.proven(isNew)
+			isNew = nil
 		}
 		asked = sent
 	}
