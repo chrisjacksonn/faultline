@@ -66,6 +66,22 @@ var dirty = []struct{ in, want string }{
 	{"host 2001:db8:0:0:0:0:2:1: timed out", "host <address>: timed out"},
 	{"peer=::ffff:10.0.1.57, state down", "peer=<address>, state down"},
 	{"Addr:fd00::5", "Addr:<address>"},
+	// As Valkey 8 said it through go-redis, with a port and no brackets.
+	{"MOVED 4353 2600:1f18:abcd:1200:5c6d:7e8f:9a0b:1c2d:6379", "MOVED 4353 <address>"},
+	{"tried [10.0.1.57 2600:1f18:abcd:1200:5c6d:7e8f:9a0b:1c2d]", "tried [<address> <address>]"},
+	{"tried map[fd00:ec2::254]", "tried map<address>"},
+	// The end of a word can look like the start of an address.
+	{"node:2600:1f18:abcd:1200:5c6d:7e8f:9a0b:1c2d", "node:<address>"},
+
+	// Text that was escaped before it became part of an error.
+	{`Account \u0027123456789012\u0027 is suspended`, `Account \u0027<account>\u0027 is suspended`},
+	{`filter=%22123456789012%22`, `filter=%22<account>%22`},
+	{`for user \u0027admin\u0027@\u002710.0.3.7\u0027`, `for user \u0027admin\u0027@\u0027<address>\u0027`},
+	{`%3FAWSAccessKeyId%3DAKIAIOSFODNN7EXAMPLE`, `%3FAWSAccessKeyId%3D<key>`},
+	{`first line\nfd00:ec2::254 is down`, `first line\n<address> is down`},
+	{`read tcp 10.0.3.7:51544-\u003e[fd00:ec2::254]:6379: EOF`, `read tcp <address>-\u003e<address>: EOF`},
+	// This only looks like an escape.
+	{"100%10.0.0.1", "100%<address>"},
 
 	// ARNs and account numbers.
 	{
@@ -92,6 +108,10 @@ var dirty = []struct{ in, want string }{
 	},
 	{"X-Amz-Credential=ASIAIOSFODNN7EXAMPLE%2F20270102", "X-Amz-Credential=<key>%2F20270102"},
 	{"user id AROAIOSFODNN7EXAMPLE:i-0abc123", "user id <key>:i-0abc123"},
+	// Real IDs of users and roles have 21 characters. These two are from AWS's
+	// page on IAM identifiers.
+	{"user id AROADBQP57FF2AEXAMPLE:i-0abc123", "user id <key>:i-0abc123"},
+	{"the principal AIDAJQABLZS4A3QDU576Q is gone", "the principal <key> is gone"},
 }
 
 // Text that has to stay exactly as it is.
@@ -118,6 +138,7 @@ var harmless = []string{
 	"failover finished at 12:34:56",
 	"2027-01-02T15:04:05.999Z",
 	"std::out_of_range in Cache::add",
+	"Type::add and Map::add",
 	"ratio 1:2:3",
 	"key:: value",
 	"waited 30000000000 ns",

@@ -15,17 +15,24 @@ var (
 	// Takes the whole run of numbers and dots, to see that there are just four.
 	dotted = regexp.MustCompile(`\d+(\.\d+){3,}(:\d+)?`)
 	// Anything with two colons in it, which may or may not be an IPv6 address.
-	colons = regexp.MustCompile(`\[?[0-9a-fA-F.]*:[0-9a-fA-F.]*:[0-9a-fA-F:.]*(\](:\d+)?)?`)
+	colons = regexp.MustCompile(`[0-9a-fA-F.]*:[0-9a-fA-F.]*:[0-9a-fA-F:.]*`)
+	// What closes the brackets around an IPv6 address, with its port.
+	closing = regexp.MustCompile(`^\](:\d+)?`)
 	// The words that come before an engine's version number.
 	versionWord = regexp.MustCompile(`(?i)(version|postgresql|mysql|redis|valkey|mongodb|docdb|aurora)[ :=]*v?$`)
 
 	// An ARN runs to the next space or quote, less any punctuation after it.
-	arn     = regexp.MustCompile(`\barn:aws[a-z-]*:[^\s"']*[^\s"'.,:;()\[\]]`)
-	account = regexp.MustCompile(`\d+`)
+	arn = regexp.MustCompile(`\barn:aws[a-z-]*:[^\s"']*[^\s"'.,:;()\[\]]`)
+	// Digits, or the whole ID of a server's image, which can have 12 digits in a
+	// row and has to survive.
+	account = regexp.MustCompile(`\bami-([0-9a-f]{17}|[0-9a-f]{8})\b|\d+`)
 	// Organizations are o- and their policies p-, then at least 8 characters.
 	organization = regexp.MustCompile(`\b(o-[a-z0-9]{10,32}|p-[a-zA-Z0-9_]{8,128})\b`)
-	// Access keys, and the IDs of users and roles that look like them.
-	accessKey = regexp.MustCompile(`\b(AKIA|ASIA|AIDA|AROA)[A-Z0-9]{16}\b`)
+	// Access keys, and the IDs of users and roles that look like them but are
+	// longer.
+	accessKey = regexp.MustCompile(`\b(AKIA|ASIA|AIDA|AROA)[A-Z0-9]{16,}\b`)
+	// The escapes of JSON, Go's %q and URLs, such as \u0027, \n and %22.
+	escape = regexp.MustCompile(`\\(u[0-9a-fA-F]{4}|x[0-9a-fA-F]{2}|[abfnrtv])|%[0-9a-fA-F]{2}`)
 )
 
 // Scrub takes database addresses and account numbers out of a piece of text.
@@ -33,8 +40,30 @@ func Scrub(s string) string {
 	return scrubIDs(scrubAddresses(s))
 }
 
+// pastEscapes runs clean on text that may have been escaped before it got here.
+// The 27 in \u002710.0.3.7 belongs to the escape and not to the address, so a
+// mark that no pattern takes for part of a word goes after every escape. Text
+// that only looks escaped, such as 100%10.0.0.1, needs the second run without
+// the marks.
+func pastEscapes(s string, clean func(string) string) string {
+	const mark = "\uE000" // from the part of Unicode that has no characters of its own
+	if marked := escape.ReplaceAllString(s, "${0}"+mark); marked != s {
+		s = strings.ReplaceAll(clean(marked), mark, "")
+	}
+	return clean(s)
+}
+
 // scrubAddresses takes out ARNs, host names and IP addresses.
 func scrubAddresses(s string) string {
+	return pastEscapes(s, addresses)
+}
+
+// scrubIDs takes out account numbers and the other IDs that AWS gives out.
+func scrubIDs(s string) string {
+	return pastEscapes(s, ids)
+}
+
+func addresses(s string) string {
 	s = arn.ReplaceAllString(s, "<arn>") // first, because it's full of colons
 	s = hostName.ReplaceAllString(s, "<address>")
 	s = ec2Name.ReplaceAllString(s, "<address>")
@@ -42,16 +71,15 @@ func scrubAddresses(s string) string {
 	return scrubIPv4(s)
 }
 
-// scrubIDs takes out account numbers and the other IDs that AWS gives out.
-func scrubIDs(s string) string {
+func ids(s string) string {
 	s = organization.ReplaceAllString(s, "<organization>")
 	s = accessKey.ReplaceAllString(s, "<key>")
 	// An account number is exactly 12 digits, whatever is around them.
-	return account.ReplaceAllStringFunc(s, func(digits string) string {
-		if len(digits) == 12 {
+	return account.ReplaceAllStringFunc(s, func(found string) string {
+		if len(found) == 12 && !strings.HasPrefix(found, "ami-") {
 			return "<account>"
 		}
-		return digits
+		return found
 	})
 }
 
@@ -87,24 +115,25 @@ func scrubIPv6(s string) string {
 	var b strings.Builder
 	done := 0
 	for _, at := range colons.FindAllStringIndex(s, -1) {
-		start, end := at[0], at[1]
-		// A colon or full stop at either end belongs to the sentence, not to the
-		// address, unless it is half of a "::".
-		for start < end && (s[start] == '.' || s[start] == ':' && !strings.HasPrefix(s[start:end], "::")) {
-			start++
-		}
-		for start < end && (s[end-1] == '.' || s[end-1] == ':' && !strings.HasSuffix(s[start:end], "::")) {
-			end--
+		start, end := trimPunctuation(s, at[0], at[1])
+		// In node:fd00::5 the match begins with the de of node, which is no part
+		// of the address.
+		if partOfWord(s, start-1) {
+			start, end = trimPunctuation(s, start+strings.IndexByte(s[start:end], ':')+1, end)
 		}
 		found := s[start:end]
-		host := found
-		if inner, ok := strings.CutPrefix(found, "["); ok {
-			host, _, _ = strings.Cut(inner, "]")
+		ip, err := netip.ParseAddr(found)
+		// Redis and Valkey write a port with no brackets around the address.
+		if port := strings.LastIndexByte(found, ':'); err != nil && port >= 0 {
+			ip, err = netip.ParseAddr(found[:port])
 		}
-		ip, err := netip.ParseAddr(host)
 		// A letter right before or after means it's part of a word, as in std::add.
 		if err != nil || ip.IsUnspecified() || partOfWord(s, start-1) || partOfWord(s, end) {
 			continue
+		}
+		// Brackets around the address go with it, and so does a port after them.
+		if after := closing.FindString(s[end:]); after != "" && start > 0 && s[start-1] == '[' {
+			start, end = start-1, end+len(after)
 		}
 		b.WriteString(s[done:start])
 		b.WriteString("<address>")
@@ -112,6 +141,18 @@ func scrubIPv6(s string) string {
 	}
 	b.WriteString(s[done:])
 	return b.String()
+}
+
+// trimPunctuation narrows s[start:end]. A colon or full stop at either end
+// belongs to the sentence, not to the address, unless it is half of a "::".
+func trimPunctuation(s string, start, end int) (int, int) {
+	for start < end && (s[start] == '.' || s[start] == ':' && !strings.HasPrefix(s[start:end], "::")) {
+		start++
+	}
+	for start < end && (s[end-1] == '.' || s[end-1] == ':' && !strings.HasSuffix(s[start:end], "::")) {
+		end--
+	}
+	return start, end
 }
 
 // partOfWord says whether there is a letter or digit at s[i].

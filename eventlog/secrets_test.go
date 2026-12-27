@@ -97,6 +97,24 @@ func TestRunNamesSurvive(t *testing.T) {
 	}
 }
 
+// Both are needed to repeat a run, and both can have 12 digits in a row: one
+// commit in 280 starts with them, and one image ID in 200 holds them.
+func TestToolVersionAndImageSurvive(t *testing.T) {
+	const image = "ami-020471836529abcde"
+	for _, tool := range []string{"210987654321", "210987654321+changes"} {
+		got := write(t, []core.Record{
+			{E: core.EvStart, Run: &core.RunInfo{ID: "fake-default-failover-0001", Tool: tool, Client: map[string]string{"image": image}}},
+			{E: core.EvNote, Note: "started " + image + " for account 123456789012"},
+		})
+		if run := got[0].Run; run.Tool != tool || run.Client["image"] != image {
+			t.Errorf("the log says that %q ran on %q, not %q on %q", run.Tool, run.Client["image"], tool, image)
+		}
+		if want := "started " + image + " for account <account>"; got[1].Note != want {
+			t.Errorf("note is %q, want %q", got[1].Note, want)
+		}
+	}
+}
+
 func TestStartLineIsScrubbed(t *testing.T) {
 	const bad = "at 10.0.1.57:5432 as hunter2"
 	const good = "at <address> as <removed>"

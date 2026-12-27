@@ -16,7 +16,7 @@ func Scrub(s string) string
 - After the first error, write nothing more and return that error every time. A log with a hole in it is worse than one that stops.
 - Never overwrite a log that already exists, compressed or not.
 - Strip addresses and account numbers from every piece of text as the line is written, never afterwards. That means host names under `amazonaws.com`, `on.aws` and `api.aws`, IPv4 and IPv6 addresses, ARNs, 12 digit account numbers, organization IDs (`o-` and `p-`), access keys, and every secret passed to `Create`. AWS puts account numbers in its error messages, so `err` and `note` matter most.
-- Leave everything else alone. Keys, values, versions such as `17.5.1.2`, times and instance names like `instance 1` have to survive, because the checker reads some of them.
+- Leave everything else alone. Keys, values, versions such as `17.5.1.2`, the tool's own commit, the ID of the server's image (`ami-...`), times and instance names like `instance 1` have to survive, because the checker reads some of them.
 - `Compress` leaves the original in place until the compressed copy is complete and on disk.
 - Keep up with 2,000 lines a second from 20 writers without slowing them down.
 

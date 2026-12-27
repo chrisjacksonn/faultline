@@ -12,6 +12,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -89,6 +90,9 @@ func (l *File) clean(r *core.Record) error {
 	return nil
 }
 
+// commit is how the command names its own version: the start of a commit.
+var commit = regexp.MustCompile(`^[0-9a-f]{12}(\+changes)?$`)
+
 // cleanRun scrubs every piece of text in the start line. It goes through the
 // JSON, so that a field added later is covered without a change here.
 func (l *File) cleanRun(run core.RunInfo) (clean core.RunInfo, err error) {
@@ -113,6 +117,11 @@ func (l *File) cleanRun(run core.RunInfo) (clean core.RunInfo, err error) {
 	// an AWS organization policy, and then every write would look lost.
 	clean.ID, clean.Target, clean.Setup, clean.Crash = run.ID, run.Target, run.Setup, run.Crash
 	clean.Started = run.Started
+	// One commit in 280 starts with 12 digits, like an account number, and
+	// without it nobody can repeat the run.
+	if commit.MatchString(run.Tool) {
+		clean.Tool = run.Tool
+	}
 	return clean, nil
 }
 
