@@ -25,17 +25,16 @@ const (
 
 // waitForPromotion returns once the node that wasn't the primary says it is. The
 // two take turns, so old has to be the primary from just before the crash.
-// gaveUp is asked between looks and returns an error if the crash will never come.
-func (t *Target) waitForPromotion(ctx context.Context, old redispair.Node, gaveUp func(context.Context) error) (redispair.Node, error) {
+// between is called between looks. It can send the command again, and returns an error
+// if the crash will never come.
+func (t *Target) waitForPromotion(ctx context.Context, old redispair.Node, between func(context.Context) error) (redispair.Node, error) {
 	for {
 		n, err := t.Successor(ctx, old)
 		if err == nil {
 			return n, nil
 		}
-		if gaveUp != nil {
-			if err := gaveUp(ctx); err != nil {
-				return redispair.Node{}, err
-			}
+		if err := between(ctx); err != nil {
+			return redispair.Node{}, err
 		}
 		if ended := core.Sleep(ctx, proofPause); ended != nil {
 			return redispair.Node{}, fmt.Errorf("nobody took over from node %s: %w: %w", old.Name, ended, err)
@@ -45,26 +44,30 @@ func (t *Target) waitForPromotion(ctx context.Context, old redispair.Node, gaveU
 
 // failovers returns what AWS has written about failovers of this group since then.
 func (t *Target) failovers(ctx context.Context, since time.Time) []string {
-	said := t.events(ctx, types.SourceTypeReplicationGroup, t.cfg.IDs["group"], since)
+	said := t.events(ctx, since)
 	return slices.DeleteFunc(said, func(m string) bool { return !strings.Contains(strings.ToLower(m), "failover") })
 }
 
-// events returns what AWS has written about this source since then, the oldest first.
-// Events can be late or go missing, so nothing is ever proven with them.
-func (t *Target) events(ctx context.Context, source types.SourceType, name string, since time.Time) []string {
+// events returns what AWS has written about the group and these nodes since then, the
+// oldest first. Events can be late or go missing, and one of the lists may not come, so
+// nothing is ever proven with them.
+func (t *Target) events(ctx context.Context, since time.Time, nodes ...redispair.Node) []string {
 	ctx, cancel := context.WithTimeout(ctx, askTimeout)
 	defer cancel()
-	out, err := t.aws.cache.DescribeEvents(ctx, &ec.DescribeEventsInput{
-		SourceType:       source,
-		SourceIdentifier: aws.String(name),
-		StartTime:        aws.Time(since),
-	})
-	if err != nil {
-		return nil
+	ask := func(source types.SourceType, name string) []types.Event {
+		out, err := t.aws.cache.DescribeEvents(ctx, &ec.DescribeEventsInput{SourceType: source, SourceIdentifier: &name, StartTime: &since})
+		if err != nil {
+			return nil
+		}
+		return out.Events
 	}
-	slices.SortStableFunc(out.Events, func(a, b types.Event) int { return aws.ToTime(a.Date).Compare(aws.ToTime(b.Date)) })
+	found := ask(types.SourceTypeReplicationGroup, t.cfg.IDs["group"])
+	for _, n := range nodes {
+		found = append(found, ask(types.SourceTypeCacheCluster, n.Name)...)
+	}
+	slices.SortStableFunc(found, func(a, b types.Event) int { return aws.ToTime(a.Date).Compare(aws.ToTime(b.Date)) })
 	var said []string
-	for _, e := range out.Events {
+	for _, e := range found {
 		said = append(said, aws.ToString(e.Message))
 	}
 	return said

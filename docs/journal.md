@@ -666,3 +666,7 @@ failover, or just been emptied, and Faultline empties the cluster before every c
 failed crashes in a row stop a batch, so a whole night could have been over after a few minutes.
 AWS's manual says that nothing is cut when this happens. So now the tool asks again, up to three
 times, and the log says which try it was.
+
+Soon after, a skeptic opened the script next to it. An ordinary failover can be turned down in
+the same way, and its author needed up to three more tries. We had fixed the power cut, and never
+looked whether the other crash has the same problem.

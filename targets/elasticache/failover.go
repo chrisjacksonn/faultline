@@ -25,6 +25,8 @@ type failover struct {
 	count *limit.File
 	old   redispair.Node
 	fired time.Time
+	tries int
+	early bool // AWS turned the last try down, and may take the next one
 }
 
 func newFailover(t *Target) *failover {
@@ -49,8 +51,15 @@ func (f *failover) Prepare(ctx context.Context) error {
 }
 
 func (f *failover) Fire(ctx context.Context) error {
-	f.fired = time.Now()
-	if err := f.count.Use(f.fired); err != nil {
+	f.fired, f.tries = time.Now(), 0
+	return f.send(ctx)
+}
+
+// send asks AWS for the failover, after counting it.
+func (f *failover) send(ctx context.Context) error {
+	now := time.Now()
+	f.tries, f.early = f.tries+1, false
+	if err := f.count.Use(now); err != nil {
 		return err
 	}
 	_, err := f.t.aws.cache.TestFailover(ctx, &ec.TestFailoverInput{
@@ -64,18 +73,33 @@ func (f *failover) Fire(ctx context.Context) error {
 		return nil
 	}
 	// If this fails, the count is one too high, which only stops a batch early.
-	_ = f.count.GiveBack(f.fired)
+	_ = f.count.GiveBack(now)
 	var tooMany *types.APICallRateForCustomerExceededFault
 	if errors.As(err, &tooMany) {
 		return fmt.Errorf("%w: %w", core.ErrLimit, err)
+	}
+	var busy *types.InvalidReplicationGroupStateFault
+	var notNow *types.TestFailoverNotAvailableFault
+	if f.tries < redispair.FailoverTries && (errors.As(err, &busy) || errors.As(err, &notNow)) {
+		f.early = true // so Proof asks again
+		return nil
 	}
 	return err
 }
 
 func (f *failover) Proof(ctx context.Context) (string, error) {
-	now, err := f.t.waitForPromotion(ctx, f.old, nil)
+	now, err := f.t.waitForPromotion(ctx, f.old, func(ctx context.Context) error {
+		if !f.early {
+			return nil
+		}
+		return f.t.Again(ctx, f.old, f.send)
+	})
 	if err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("the primary moved from node %s to node %s%s", f.old.Name, now.Name, f.t.evidence(ctx, f.fired)), nil
+	try := ""
+	if f.tries > 1 {
+		try = fmt.Sprintf(" on try %d, because AWS turned the one before down", f.tries)
+	}
+	return fmt.Sprintf("the primary moved from node %s to node %s%s%s", f.old.Name, now.Name, try, f.t.evidence(ctx, f.fired)), nil
 }

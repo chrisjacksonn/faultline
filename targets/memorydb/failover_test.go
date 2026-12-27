@@ -3,18 +3,21 @@ package memorydb
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
-	"github.com/aws/aws-sdk-go-v2/service/cloudtrail/types"
+	trailtypes "github.com/aws/aws-sdk-go-v2/service/cloudtrail/types"
 	"github.com/aws/aws-sdk-go-v2/service/memorydb"
+	"github.com/aws/aws-sdk-go-v2/service/memorydb/types"
 	"github.com/aws/smithy-go/encoding/cbor"
 	smithyhttp "github.com/aws/smithy-go/transport/http"
 
@@ -95,7 +98,7 @@ func TestPrepareNeedsAnswers(t *testing.T) {
 	if err := in.Prepare(t.Context()); err == nil {
 		t.Error("Prepare worked without knowing how many failovers were used")
 	}
-	in, f := pretend(t, t.TempDir(), &fakeTrail{events: []types.Event{}})
+	in, f := pretend(t, t.TempDir(), &fakeTrail{events: []trailtypes.Event{}})
 	f.fail = errors.New("throttled")
 	if err := in.Prepare(t.Context()); err == nil {
 		t.Error("Prepare worked without knowing the cluster")
@@ -131,17 +134,19 @@ func TestAFailoverThatCannotBeCountedIsNotSent(t *testing.T) {
 	}
 }
 
+// refused is the answer of an AWS that turns a command down.
+func refused(err error) error {
+	return &awshttp.ResponseError{ResponseError: &smithyhttp.ResponseError{
+		Response: &smithyhttp.Response{Response: &http.Response{StatusCode: 400}}, Err: err,
+	}}
+}
+
 // Nothing crashed if AWS refuses, and one of only 5 a day must not be wasted on it.
 func TestRefusedFailoverIsNotCounted(t *testing.T) {
 	dir := t.TempDir()
 	in, f := pretend(t, dir, &fakeTrail{})
 	accept := f.failover
-	f.failover = func() error {
-		return &awshttp.ResponseError{ResponseError: &smithyhttp.ResponseError{
-			Response: &smithyhttp.Response{Response: &http.Response{StatusCode: 400}},
-			Err:      errors.New("the cluster is busy"),
-		}}
-	}
+	f.failover = func() error { return refused(errors.New("no")) }
 	if err := in.Prepare(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -161,6 +166,77 @@ func TestRefusedFailoverIsNotCounted(t *testing.T) {
 	}
 }
 
+// AWS can turn a failover down for a while after the last one. Nothing crashed then, so
+// the tool asks again, but not for ever, and not if the primary has moved by itself in the
+// pause. Only a failover that AWS took counts for the day.
+func TestFailoverThatAWSWontDoAtFirst(t *testing.T) {
+	for name, c := range map[string]struct {
+		early int           // how many times AWS turns it down
+		moves time.Duration // from the first command until the primary moves by itself
+		asked int
+		says  string
+		works bool
+	}{
+		"once":             {early: 1, asked: 2, says: "to test-0001-002 on try 2,", works: true},
+		"three times":      {early: 3, asked: 4, says: "to test-0001-002 on try 4,", works: true},
+		"always":           {early: 99, asked: redispair.FailoverTries, says: "InvalidClusterStateFault"},
+		"it moves by then": {early: 1, moves: 10 * time.Second, asked: 1, says: "before AWS took the crash command"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				in, f := pretend(t, t.TempDir(), &fakeTrail{})
+				start, never := time.Now(), time.Now().Add(24*time.Hour)
+				moved := never
+				if c.moves > 0 {
+					moved = start.Add(c.moves)
+				}
+				f.failover = func() error {
+					switch asked := len(f.called); {
+					case asked > c.early:
+						moved = time.Now().Add(10 * time.Second)
+						return nil
+					case asked%2 == 0:
+						return refused(&types.InvalidClusterStateFault{})
+					}
+					return refused(&types.TestFailoverNotAvailableFault{})
+				}
+				in.t.Probe = func(_ context.Context, n redispair.Node) (redispair.State, error) {
+					return redispair.State{Primary: (n.Addr == "two:6379") == !time.Now().Before(moved), LinkUp: true}, nil
+				}
+				in.tries = redispair.FailoverTries // as the last crash can leave it
+				if err := in.Prepare(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				if err := in.Fire(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				note, err := in.Proof(t.Context())
+				if !strings.Contains(fmt.Sprint(note, err), c.says) || (err == nil) != c.works {
+					t.Errorf("got %q, %v, want %q", note, err, c.says)
+				}
+				if len(f.called) != c.asked {
+					t.Errorf("AWS was asked %d times, want %d", len(f.called), c.asked)
+				}
+				if took := time.Since(start); took > 3*time.Minute {
+					t.Errorf("it took %s", took)
+				}
+				left := maxFailovers
+				if c.works {
+					left--
+				}
+				for ; left > 0; left-- {
+					if err := in.count.Use(time.Now()); err != nil {
+						t.Fatalf("with %d left: %v", left, err)
+					}
+				}
+				if err := in.count.Check(time.Now()); err == nil {
+					t.Error("the failover wasn't counted")
+				}
+			})
+		})
+	}
+}
+
 // Fire runs against the real SDK here, talking to a server on this computer,
 // because only the SDK itself can show how often it sends a command.
 func TestFireSendsOnce(t *testing.T) {
@@ -169,11 +245,14 @@ func TestFireSendsOnce(t *testing.T) {
 		status         int    // 0 drops the connection instead of answering
 		fault          string // the error's name, as AWS sends it
 		refused, limit bool
+		early          bool // AWS may take the next one
 	}{
 		{name: "accepted", status: 200},
 		{name: "a server error", status: 500, fault: "InternalFailure"},
 		{name: "a lost answer"},
-		{name: "refused", status: 400, fault: "InvalidClusterStateFault", refused: true},
+		{name: "refused", status: 400, fault: "ClusterNotFoundFault", refused: true},
+		{name: "the cluster is busy", status: 400, fault: "InvalidClusterStateFault", early: true},
+		{name: "not now", status: 400, fault: "TestFailoverNotAvailableFault", early: true},
 		{name: "over the limit", status: 400, fault: "APICallRateForCustomerExceededFault", refused: true, limit: true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -206,8 +285,8 @@ func TestFireSendsOnce(t *testing.T) {
 			in := newFailover(newTarget(cfg, client, nil), &fakeTrail{})
 
 			err := in.Fire(t.Context())
-			if (err != nil) != c.refused || errors.Is(err, core.ErrLimit) != c.limit {
-				t.Errorf("Fire: %v", err)
+			if (err != nil) != c.refused || errors.Is(err, core.ErrLimit) != c.limit || in.early != c.early {
+				t.Errorf("Fire: %v, and asking again later: %v", err, in.early)
 			}
 			if n := requests.Load(); n != 1 {
 				t.Errorf("sent %d times", n)

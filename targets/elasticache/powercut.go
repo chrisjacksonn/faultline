@@ -23,7 +23,6 @@ const (
 	powerCutsADay = 20
 	// Sometimes FIS won't take a cluster that AWS lists as available, so ask again.
 	powerCutTries = 3
-	triesApart    = 30 * time.Second
 )
 
 // powercut takes the power away from the zone that the primary is in.
@@ -211,12 +210,7 @@ func (p *powercut) failed(ctx context.Context) error {
 	// AWS says this when it finds no target, also at the start of the cut itself. So
 	// nothing was cut, and trying again can't crash the cluster twice.
 	if code == "InvalidTarget" && p.tries < powerCutTries {
-		if err := core.Sleep(ctx, triesApart); err != nil {
-			return err
-		}
-		ctx, cancel := context.WithTimeout(ctx, triesApart)
-		defer cancel()
-		return p.start(ctx)
+		return p.t.Again(ctx, p.old, p.start)
 	}
 	return fmt.Errorf("the FIS experiment %s without the primary moving: %s", state.Status, code)
 }

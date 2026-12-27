@@ -7,8 +7,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/aws/aws-sdk-go-v2/service/elasticache/types"
-
 	"github.com/chrisjacksonn/faultline/internal/core"
 	"github.com/chrisjacksonn/faultline/internal/redispair"
 )
@@ -53,12 +51,11 @@ func (t *Target) Healthy(ctx context.Context) error {
 	if said := t.failovers(ctx, time.Now().Add(-time.Minute)); len(said) > 0 {
 		return fmt.Errorf("less than a minute ago AWS logged %q", said[len(said)-1])
 	}
-	// Only a node's own events show whether AWS is done replacing it.
-	for _, n := range g.nodes {
-		said := t.events(ctx, types.SourceTypeCacheCluster, n.Name, time.Now().Add(-redispair.ReplaceWait))
-		if last := redispair.Replacing(said); last != "" {
-			return fmt.Errorf("AWS isn't done with node %s, the last it logged is %q", n.Name, last)
-		}
+	// AWS doesn't say whether the group, the old primary or the new one logs the failover,
+	// and only the old one logs that AWS is done with it. So read them as one list.
+	said := t.events(ctx, time.Now().Add(-redispair.ReplaceWait), g.pair()...)
+	if last := redispair.Replacing(said); last != "" {
+		return fmt.Errorf("AWS isn't done with a node, the last it logged is %q", last)
 	}
 	return nil
 }

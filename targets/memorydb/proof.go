@@ -24,7 +24,16 @@ func (f *failover) Proof(ctx context.Context) (string, error) {
 	for {
 		now, err := f.t.Successor(ctx, f.old)
 		if err == nil {
-			return fmt.Sprintf("the primary moved from %s to %s, and %s", f.old.Name, now.Name, f.logged(ctx)), nil
+			try := ""
+			if f.tries > 1 {
+				try = fmt.Sprintf(" on try %d, because AWS turned the one before down", f.tries)
+			}
+			return fmt.Sprintf("the primary moved from %s to %s%s, and %s", f.old.Name, now.Name, try, f.logged(ctx)), nil
+		}
+		if f.early {
+			if err := f.t.Again(ctx, f.old, f.send); err != nil {
+				return "", err
+			}
 		}
 		if ended := core.Sleep(ctx, proofPause); ended != nil {
 			return "", fmt.Errorf("nobody took over from %s: %w: %w", f.old.Name, ended, err)

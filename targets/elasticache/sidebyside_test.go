@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -18,7 +19,8 @@ import (
 // account is an AWS account on this computer. It takes every crash command, and
 // tells the test about it before it answers.
 type account struct {
-	crash func()
+	crash  func()
+	refuse string // the error it turns a failover down with, if any
 
 	mu   sync.Mutex
 	sent []time.Time
@@ -30,6 +32,11 @@ func (a *account) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "POST / DescribeReplicationGroups":
 		io.WriteString(w, group)
 	case "POST / TestFailover":
+		if a.refuse != "" {
+			w.WriteHeader(http.StatusBadRequest)
+			fmt.Fprintf(w, `<ErrorResponse><Error><Code>%s</Code></Error></ErrorResponse>`, a.refuse)
+			return
+		}
 		a.take()
 		io.WriteString(w, `<TestFailoverResponse><TestFailoverResult/></TestFailoverResponse>`)
 	case "POST /experiments ":
@@ -141,6 +148,22 @@ func TestTwoClustersCannotBothHaveTheLastCrash(t *testing.T) {
 				t.Errorf("%d crash commands were sent, and AWS allows %d a day", n, aDay)
 			}
 		})
+	}
+}
+
+// These are the names of the errors that a failover gets when it comes too early, and of
+// two that no second try would help with. The tool goes by what the real SDK makes of them.
+func TestTooEarlyForAFailover(t *testing.T) {
+	a := &account{}
+	one, _ := sideBySide(t, a, core.Failover)
+	for code, early := range map[string]bool{
+		"InvalidReplicationGroupState": true, "TestFailoverNotAvailableFault": true,
+		"ReplicationGroupNotFoundFault": false, "AccessDenied": false,
+	} {
+		a.refuse = code
+		if err := one.Fire(t.Context()); (err == nil) != early {
+			t.Errorf("AWS says %s, and Fire says %v", code, err)
+		}
 	}
 }
 

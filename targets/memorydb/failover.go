@@ -28,6 +28,8 @@ type failover struct {
 	shard string         // what to fail over, from Prepare
 	old   redispair.Node // the primary before the crash
 	fired time.Time
+	tries int
+	early bool // AWS turned the last try down, and may take the next one
 }
 
 func newFailover(t *Target, trail awscall.Trail) *failover {
@@ -61,10 +63,16 @@ func (f *failover) Prepare(ctx context.Context) error {
 	return err
 }
 
-// Fire sends FailoverShard once.
 func (f *failover) Fire(ctx context.Context) error {
-	f.fired = time.Now()
-	if err := f.count.Use(f.fired); err != nil {
+	f.fired, f.tries = time.Now(), 0
+	return f.send(ctx)
+}
+
+// send asks AWS for the failover, after counting it.
+func (f *failover) send(ctx context.Context) error {
+	now := time.Now()
+	f.tries, f.early = f.tries+1, false
+	if err := f.count.Use(now); err != nil {
 		return err
 	}
 	_, err := f.t.aws.FailoverShard(ctx, &memorydb.FailoverShardInput{
@@ -79,10 +87,16 @@ func (f *failover) Fire(ctx context.Context) error {
 		return nil
 	}
 	// If this fails, the count is one too high, which only stops a batch early.
-	_ = f.count.GiveBack(f.fired)
+	_ = f.count.GiveBack(now)
 	var tooMany *types.APICallRateForCustomerExceededFault
 	if errors.As(err, &tooMany) {
 		return fmt.Errorf("%w: %w", core.ErrLimit, err)
+	}
+	var busy *types.InvalidClusterStateFault
+	var notNow *types.TestFailoverNotAvailableFault
+	if f.tries < redispair.FailoverTries && (errors.As(err, &busy) || errors.As(err, &notNow)) {
+		f.early = true // so Proof asks again
+		return nil
 	}
 	return err
 }

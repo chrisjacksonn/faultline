@@ -215,3 +215,26 @@ func (p *Pair) Successor(ctx context.Context, old Node) (Node, error) {
 	others := slices.DeleteFunc(p.Nodes(), func(n Node) bool { return n.Name == old.Name })
 	return p.only(p.look(ctx, others)...)
 }
+
+const (
+	// FailoverTries is how often to ask AWS for a failover. Soon after a cluster has
+	// recovered it can turn one down, and somebody else needed up to 4 tries like these.
+	FailoverTries = 4
+	triesApart    = 30 * time.Second
+)
+
+// Again waits and then sends the crash command once more. That's for a command that AWS
+// turned down because it came too early, so nothing has crashed yet. If the primary has
+// moved by itself in the meantime, it returns an error, because the command would crash
+// the other node or miss the primary, and the move would pass for the crash.
+func (p *Pair) Again(ctx context.Context, old Node, send func(context.Context) error) error {
+	if err := core.Sleep(ctx, triesApart); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, triesApart)
+	defer cancel()
+	if n, err := p.Successor(ctx, old); err == nil {
+		return fmt.Errorf("the primary moved from %s to %s before AWS took the crash command", old.Name, n.Name)
+	}
+	return send(ctx)
+}

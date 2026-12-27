@@ -41,12 +41,13 @@ type pretend struct {
 	nodeStatus string
 	durability types.EffectiveDurability
 
-	fireErr    error // what TestFailover or StartExperiment answers
-	ignore     bool  // accept the failover and never do it
+	fireErr    error   // what TestFailover or StartExperiment answers
+	early      []error // what the first calls of TestFailover answer
+	ignore     bool    // accept the failover and never do it
 	experiment fistypes.ExperimentStatus
 	code       string // why the experiment failed
 	invalid    int    // how many experiments FIS starts before it takes the group as its target
-	unsure     bool   // from the second experiment on, the answer to its start gets lost
+	unsure     bool   // from the second experiment on, the answer to its start never comes
 	trail      []trailtypes.Event
 	earlier    []fistypes.ExperimentSummary
 	events     []types.Event
@@ -170,6 +171,9 @@ func (p *pretend) TestFailover(_ context.Context, _ *ec.TestFailoverInput, opts 
 	}
 	p.fired++
 	p.attempts = o.Retryer.MaxAttempts()
+	if p.fired <= len(p.early) {
+		return nil, answered(400, p.early[p.fired-1])
+	}
 	if p.fireErr == nil {
 		p.log("Test Failover API called for node group 0001", "Snapshot succeeded")
 		if !p.ignore {
@@ -181,7 +185,7 @@ func (p *pretend) TestFailover(_ context.Context, _ *ec.TestFailoverInput, opts 
 
 // StartExperiment cuts the power in the template's zone. It only matters if the
 // primary is there.
-func (p *pretend) StartExperiment(_ context.Context, in *fis.StartExperimentInput, opts ...func(*fis.Options)) (*fis.StartExperimentOutput, error) {
+func (p *pretend) StartExperiment(ctx context.Context, in *fis.StartExperimentInput, opts ...func(*fis.Options)) (*fis.StartExperimentOutput, error) {
 	var o fis.Options
 	for _, f := range opts {
 		f(&o)
@@ -205,7 +209,8 @@ func (p *pretend) StartExperiment(_ context.Context, in *fis.StartExperimentInpu
 		}
 	})
 	if p.unsure && p.fired > 1 {
-		return nil, context.DeadlineExceeded
+		<-ctx.Done()
+		return nil, ctx.Err()
 	}
 	return &fis.StartExperimentOutput{Experiment: &fistypes.Experiment{Id: aws.String("e1")}}, nil
 }
@@ -474,6 +479,77 @@ func TestPowerCutThatFISWontTakeAtFirst(t *testing.T) {
 	}
 }
 
+// AWS can turn a failover down for a while after the last one, with either of two errors.
+// Nothing crashed then, so the tool asks again, but not for ever, and only a failover that
+// AWS took counts for the day.
+func TestFailoverThatAWSWontDoAtFirst(t *testing.T) {
+	busy, notNow := &types.InvalidReplicationGroupStateFault{}, &types.TestFailoverNotAvailableFault{}
+	for name, c := range map[string]struct {
+		early []error
+		says  string
+		works bool
+	}{
+		"once":        {[]error{busy}, "to node b on try 2,", true},
+		"three times": {[]error{notNow, busy, notNow}, "to node b on try 4,", true},
+		"always":      {slices.Repeat([]error{notNow}, 9), "TestFailoverNotAvailableFault", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				p, dir := newPretend(), t.TempDir()
+				p.early = c.early
+				_, injectors := p.target(t, dir)
+				start := time.Now()
+				note, err := crashOnce(t, injectors[core.Failover])
+				if !strings.Contains(fmt.Sprint(note, err), c.says) || (err == nil) != c.works {
+					t.Errorf("got %q, %v, want %q", note, err, c.says)
+				}
+				if want := min(len(c.early)+1, redispair.FailoverTries); p.fired != want {
+					t.Errorf("AWS was asked %d times, want %d", p.fired, want)
+				}
+				// Asked every second, AWS would say no every time.
+				if took := time.Since(start); took < time.Duration(p.fired-1)*30*time.Second || took > 3*time.Minute {
+					t.Errorf("%d tries took %s", p.fired, took)
+				}
+				left := failoversADay
+				if c.works {
+					left--
+				}
+				count := limit.New(dir, "elasticache-test-failover", failoversADay)
+				for ; left > 0; left-- {
+					if err := count.Use(time.Now()); err != nil {
+						t.Fatalf("with %d left: %v", left, err)
+					}
+				}
+				if err := count.Check(time.Now()); err == nil {
+					t.Error("the failover wasn't counted")
+				}
+			})
+		})
+	}
+}
+
+// The primary moves by itself in the pause before the next try. The command would then
+// crash the other node or miss the primary, and the move would pass for the crash.
+func TestThePrimaryMovesBetweenTwoTries(t *testing.T) {
+	for crash, refuse := range map[core.CrashType]func(*pretend){
+		core.Failover: func(p *pretend) { p.early = []error{&types.TestFailoverNotAvailableFault{}} },
+		core.PowerCut: func(p *pretend) { p.invalid = 1 },
+	} {
+		t.Run(string(crash), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				p := newPretend()
+				refuse(p)
+				_, injectors := p.target(t, t.TempDir())
+				// FIS takes 17 seconds to say that it has no target, and the pause is 30.
+				note, err := crashOnce(t, injectors[crash], func() { time.AfterFunc(25*time.Second, p.promote) })
+				if err == nil || !strings.Contains(err.Error(), "moved from a to b before AWS took") || p.fired != 1 {
+					t.Errorf("got %q, %v after %d commands", note, err, p.fired)
+				}
+			})
+		})
+	}
+}
+
 func TestAnswersToTheCrashCommand(t *testing.T) {
 	for name, c := range map[string]struct {
 		crash core.CrashType
@@ -481,7 +557,7 @@ func TestAnswersToTheCrashCommand(t *testing.T) {
 		fails bool
 		limit bool
 	}{
-		"failover refused":     {core.Failover, answered(400, &types.InvalidReplicationGroupStateFault{}), true, false},
+		"failover refused":     {core.Failover, answered(404, &types.ReplicationGroupNotFoundFault{}), true, false},
 		"failover limit":       {core.Failover, answered(400, &types.APICallRateForCustomerExceededFault{}), true, true},
 		"failover timed out":   {core.Failover, context.DeadlineExceeded, false, false},
 		"failover server down": {core.Failover, answered(503, errors.New("unavailable")), false, false},
@@ -599,6 +675,44 @@ func TestPowerCutLimit(t *testing.T) {
 			t.Errorf("the 21st: %v", err)
 		}
 	})
+}
+
+// There may be nothing left for a second try. A power cut without a target counts, so that
+// can have been the day's last one. A failover that AWS turned down doesn't count, but
+// another cluster can take the last one in the pause.
+func TestNoSecondTryOverTheLimit(t *testing.T) {
+	for crash, c := range map[core.CrashType]struct {
+		name string
+		aDay int
+	}{
+		core.Failover: {"elasticache-test-failover", failoversADay},
+		core.PowerCut: {"elasticache-power-cut-nowhere-1", powerCutsADay},
+	} {
+		t.Run(string(crash), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				p, dir := newPretend(), t.TempDir()
+				p.early, p.invalid = []error{&types.TestFailoverNotAvailableFault{}}, 1
+				count := limit.New(dir, c.name, c.aDay)
+				use := func() {
+					if err := count.Use(time.Now()); err != nil {
+						t.Error(err)
+					}
+				}
+				for range c.aDay - 1 {
+					use()
+				}
+				_, injectors := p.target(t, dir)
+				_, err := crashOnce(t, injectors[crash], func() {
+					if crash == core.Failover {
+						time.AfterFunc(10*time.Second, use)
+					}
+				})
+				if !errors.Is(err, core.ErrLimit) || p.fired != 1 {
+					t.Errorf("after %d commands: %v", p.fired, err)
+				}
+			})
+		})
+	}
 }
 
 // AWS turns a crash command down while it's changing the group, and a new tag is
@@ -800,35 +914,43 @@ func TestHealthyWaitsForAFailoverThatIsStillComing(t *testing.T) {
 
 // AWS replaces the old primary after a failover, and the next one should wait for that.
 // The node answers as a good replica before then, and AWS calls it available all the
-// time. Only the events about the node itself say when it's done, and the one that does
-// can go missing.
+// time. Only that node's own events say when it's done, and the one that does can go
+// missing. AWS doesn't say whose events the failover itself is in.
 func TestHealthyWaitsUntilAWSIsDoneWithTheOldPrimary(t *testing.T) {
-	for _, saysSo := range []bool{true, false} {
-		synctest.Test(t, func(t *testing.T) {
-			p := newPretend()
-			_, target, injectors := askStrict(t, p)
-			if _, err := crashOnce(t, injectors[core.Failover]); err != nil {
-				t.Fatal(err)
-			}
-			p.logNode("a", "Failover from master node a to replica node b completed")
-			for _, next := range []string{"Recovering cache nodes 0001", ""} {
-				time.Sleep(4 * time.Minute)
-				if err := target.Healthy(t.Context()); err == nil || !strings.Contains(err.Error(), "node a") {
-					t.Errorf("AWS is still replacing the old primary: %v", err)
+	for _, by := range []string{"the group", "a", "b"} {
+		for _, saysSo := range []bool{true, false} {
+			synctest.Test(t, func(t *testing.T) {
+				p := newPretend()
+				_, target, injectors := askStrict(t, p)
+				if _, err := crashOnce(t, injectors[core.Failover]); err != nil {
+					t.Fatal(err)
 				}
-				if next != "" {
-					p.logNode("a", next)
+				const over = "Failover from master node a to replica node b completed"
+				if by == "the group" {
+					p.log(over)
+				} else {
+					p.logNode(by, over)
 				}
-			}
-			if saysSo {
-				p.logNode("a", "Finished recovery for cache nodes 0001")
-			} else {
-				time.Sleep(12 * time.Minute)
-			}
-			if err := target.Healthy(t.Context()); err != nil {
-				t.Errorf("AWS said that it's done: %v. Healthy says %v", saysSo, err)
-			}
-		})
+				busy := func() {
+					if err := target.Healthy(t.Context()); err == nil || !strings.Contains(err.Error(), "AWS isn't done") {
+						t.Errorf("%s logged the failover, and AWS is still replacing the old primary: %v", by, err)
+					}
+				}
+				time.Sleep(2 * time.Minute)
+				busy()
+				p.logNode("a", "Recovering cache nodes 0001")
+				time.Sleep(11 * time.Minute) // after a power cut it's about 13 in all
+				busy()
+				if saysSo {
+					p.logNode("a", "Finished recovery for cache nodes 0001")
+				} else {
+					time.Sleep(5 * time.Minute)
+				}
+				if err := target.Healthy(t.Context()); err != nil {
+					t.Errorf("%s logged the failover, AWS said that it's done: %v. Healthy says %v", by, saysSo, err)
+				}
+			})
+		}
 	}
 }
 
