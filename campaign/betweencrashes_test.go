@@ -54,7 +54,7 @@ func (e endsAt) Extend(context.Context, time.Time) error     { return nil }
 func TestAsksHowLongTheStackHasRightBeforeTheCrash(t *testing.T) {
 	t.Parallel()
 	for want, err := range map[string]error{
-		"the cleanup deletes the stack in 50m":                         nil,
+		"the cleanup deletes the stack in 1h50m":                       nil,
 		"can't tell how long the stack has before the cleanup deletes": errors.New("throttled"),
 	} {
 		t.Run(want, func(t *testing.T) {

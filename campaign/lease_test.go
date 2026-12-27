@@ -99,7 +99,7 @@ func TestNoCrashOnAStackThatIsAboutToGo(t *testing.T) {
 		tr := newTrouble()
 		tr.lease = &pretendLease{left: core.MinLeft - time.Minute}
 		b, _, err := tr.crashes(t.Context(), t, 1)
-		if err == nil || !strings.Contains(err.Error(), "deletes the stack in 59m") || tr.fired != 0 || len(b.done) != 0 {
+		if err == nil || !strings.Contains(err.Error(), "deletes the stack in 1h59m") || tr.fired != 0 || len(b.done) != 0 {
 			t.Errorf("got %v after %d crashes", err, tr.fired)
 		}
 	})

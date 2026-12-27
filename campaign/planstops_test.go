@@ -16,9 +16,9 @@ import (
 func TestAPlanStopsForEveryOtherReason(t *testing.T) {
 	t.Parallel()
 	for why, spoil := range map[string]func(*trouble){
-		"3 invalid runs in a row": func(tr *trouble) { tr.fire = func() error { return errors.New("access denied") } },
-		"couldn't start 3 times":  func(tr *trouble) { tr.prepare = func() error { return errors.New("no such cluster") } },
-		"wasn't healthy for 30m":  func(tr *trouble) { tr.healthy = func() error { return errors.New("still starting") } },
+		"3 runs in a row measured nothing": func(tr *trouble) { tr.fire = func() error { return errors.New("access denied") } },
+		"the last one couldn't start":      func(tr *trouble) { tr.prepare = func() error { return errors.New("no such cluster") } },
+		"wasn't healthy for 30m":           func(tr *trouble) { tr.healthy = func() error { return errors.New("still starting") } },
 	} {
 		t.Run(why, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {

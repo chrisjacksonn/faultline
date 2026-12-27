@@ -289,6 +289,33 @@ func TestSetUpRefusesUnsafeSettings(t *testing.T) {
 	}
 }
 
+// A stack can outlive the version of the tool on it, and the table that an older one made
+// can have other columns. In this one two keys would share a row, so a confirmed write
+// would look lost.
+func TestSetUpMakesItsTableAnew(t *testing.T) {
+	t.Parallel()
+	p := startPostgres(t)
+	p.run(t, "CREATE TABLE faultline (key char(1) PRIMARY KEY, value text)", "INSERT INTO faultline VALUES ('x', 'old')")
+	target := newTarget(t, p.config(p.c.Addr()))
+	defer target.Close()
+	if err := target.SetUp(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	s, err := target.Open(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for _, key := range []string{"run/1/1", "run/1/2"} {
+		if err := s.Write(t.Context(), key, "new"); err != nil {
+			t.Errorf("writing %s: %v", key, err)
+		}
+	}
+	if got, err := target.ReadBack(t.Context(), []string{"run/1/1", "run/1/2", "x"}); err != nil || len(got) != 2 {
+		t.Errorf("read back %q and %v", got, err)
+	}
+}
+
 // The container has no TLS, so asking for it has to fail rather than fall back.
 func TestTLSIsNeverDropped(t *testing.T) {
 	t.Parallel()

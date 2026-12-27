@@ -106,9 +106,10 @@ func (t *target) SetUp(ctx context.Context) error {
 			return fmt.Errorf("%s is %q, and it has to be on for a fair test", name, value)
 		}
 	}
+	// Emptying a table that's already there would keep whatever columns it has.
 	for _, statement := range []string{
-		"CREATE TABLE IF NOT EXISTS faultline (key text PRIMARY KEY, value text NOT NULL)",
-		"TRUNCATE faultline",
+		"DROP TABLE IF EXISTS faultline",
+		"CREATE TABLE faultline (key text PRIMARY KEY, value text NOT NULL)",
 	} {
 		if _, err := conn.Exec(ctx, statement); err != nil {
 			return fmt.Errorf("preparing the table: %w", err)

@@ -192,7 +192,7 @@ func (c *campaign) crashes(ctx context.Context, b *batch) error {
 				return err
 			}
 			if wasted++; wasted == inARow {
-				return fmt.Errorf("%s couldn't start %d times in a row: %w", info.ID, inARow, runErr)
+				return fmt.Errorf("%d runs in a row measured nothing, and the last one couldn't start: %w", inARow, runErr)
 			}
 			fmt.Fprintf(c.stdout, "%s didn't start, trying again: %v\n", info.ID, hideSecrets(runErr, b.secrets))
 			if err := sleep(ctx, healthEvery); err != nil {
@@ -221,7 +221,7 @@ func (c *campaign) crashes(ctx context.Context, b *batch) error {
 		if res.Outcome != core.Invalid {
 			wasted = 0
 		} else if wasted++; wasted == inARow {
-			return fmt.Errorf("%d invalid runs in a row, the last one because: %s", inARow, res.Reason)
+			return fmt.Errorf("%d runs in a row measured nothing, and the last one is invalid: %s", inARow, res.Reason)
 		}
 	}
 	return nil

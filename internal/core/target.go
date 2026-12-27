@@ -181,5 +181,6 @@ type Lease interface {
 }
 
 // MinLeft is how long a stack has to live for another crash to begin. If it's
-// deleted in the middle of a run, that looks like a database that never came back.
-const MinLeft = time.Hour
+// deleted in the middle of a run, that looks like a database that never came back. A run
+// that uses up every limit, because the database keeps going away, takes an hour and a half.
+const MinLeft = 2 * time.Hour

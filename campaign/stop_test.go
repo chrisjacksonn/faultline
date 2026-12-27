@@ -89,7 +89,7 @@ func TestStopsAfterThreeInvalidRuns(t *testing.T) {
 		tr := newTrouble()
 		tr.fire = func() error { return errors.New("access denied") }
 		b, _, err := tr.crashes(t.Context(), t, 10)
-		if err == nil || !strings.Contains(err.Error(), "3 invalid runs in a row") || !strings.Contains(err.Error(), "access denied") {
+		if err == nil || !strings.Contains(err.Error(), "3 runs in a row measured nothing") || !strings.Contains(err.Error(), "access denied") {
 			t.Errorf("got %v, want a stop that says why", err)
 		}
 		if len(b.done) != 3 || tr.fired != 3 {

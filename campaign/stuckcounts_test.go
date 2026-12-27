@@ -11,7 +11,7 @@ import (
 )
 
 // TestStuckRunsCount: a stuck run is a real result. It counts toward the batch, now
-// and after a restart, and it isn't one of the "3 invalid runs in a row" that stop it.
+// and after a restart, and three of them in a row don't stop it as invalid ones would.
 func TestStuckRunsCount(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
