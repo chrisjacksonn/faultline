@@ -3,8 +3,8 @@
 Every command, in order, from an account with nothing in it to an account with
 nothing in it again. Run them from the top folder of the repo.
 
-**None of this has run on a real account yet.** The README of each part ends with
-what only a real account can show, and the first run has to check those lists.
+**None of this has run on a real account yet.** [aws-notes.md](aws-notes.md) has what
+the first session needs to check, step by step.
 
 ## Before you start
 
