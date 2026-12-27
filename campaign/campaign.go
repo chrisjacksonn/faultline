@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"time"
 
@@ -151,15 +152,21 @@ func (c *campaign) crashes(ctx context.Context, b *batch) error {
 			return halt{err, newDeadline}
 		}
 		n := b.next
+		log := filepath.Join(b.logs, b.RunID(n)+".jsonl")
 		info := b.Run(n, version())
 		info.Client = b.client
 		injector := &sent{Injector: b.injector}
 		res, runErr := RunOnce(ctx, Job{
 			Run: info, Target: b.target, Injector: injector, Reachable: b.reachable,
-			LogPath: filepath.Join(b.logs, b.RunID(n)+".jsonl"), Secrets: b.secrets,
+			LogPath: log, Secrets: b.secrets,
 		})
 		if res.Outcome == "" {
-			// It never started, so there's no log and the number is still free.
+			// A log without a result can't be tried again under the same number.
+			// The next start of this batch judges it.
+			if _, err := os.Stat(log); err == nil {
+				return fmt.Errorf("%s left a log but no result: %w", b.RunID(n), runErr)
+			}
+			// Otherwise it never started, and the number is still free.
 			if errors.Is(runErr, core.ErrLimit) {
 				return halt{runErr, nextDay}
 			}

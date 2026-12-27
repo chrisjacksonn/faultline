@@ -4,7 +4,7 @@ The `faultline` command. It runs batches of crashes, judges each one, and keeps 
 
 ```
 faultline run     --target aurora --setup default --crash failover --count 25 --config ssm:/faultline/aurora --out DIR
-faultline run     --plan plan.json --config FILE --out DIR --state DIR
+faultline run     --plan plan.json --config FILE --out DIR --state DIR --max-usd 20
 faultline check   [--writes | --json] LOG...
 faultline report  DIR...
 faultline decide  DIR-A DIR-B
@@ -29,10 +29,10 @@ logs/<run id>.jsonl.gz               its raw log
 - **Its own network:** on AWS, a beat needs a TCP connection to an AWS address in the same region that isn't the database. The run asks five times a second, gives every check 1 second, and lets them overlap. So a check has to be cheap and safe to run several times at once.
 - **Between crashes:** wait until the database and its standby are healthy, up to 30 minutes.
 - **Cleanup deadline (rule 1):** after every finished crash, valid or invalid, move `delete-after` to 4 hours from then. A stuck run doesn't move it. If moving it keeps failing, stop the batch and say so, because the stack is about to be deleted. Before each crash, ask how long the stack has left. With less than `core.MinLeft`, don't start another one: a stack that gets deleted in the middle of a run looks like a database that never came back.
-- **Picking up where it stopped:** count the valid and stuck results that are already there, run what's missing, and never use a run number twice. A log without a result means the tool was killed, so judge that log and keep it as an invalid run. Two copies can't use the same folder at once.
+- **Picking up where it stopped:** count the valid and stuck results that are already there, run what's missing, and never use a run number twice. A log without a result means the tool was killed, so judge that log and keep it as an invalid run. Two copies can't use the same folder at once. Runs made with other settings are refused, because their downtimes couldn't be compared.
 - **Saving:** a result goes on disk before anything else happens, in one step, so a kill can't leave half a file. `RunOnce` can return a result together with an error, for example when the disk is too full to compress the log. Save it, then stop the batch and say why.
-- **Stopping:** stop when the count is reached, when the daily limit is used up (say when to try again), after 3 invalid runs in a row, or when the cost passes `--max-usd`. On Ctrl-C or SIGTERM, end the current run cleanly as invalid and keep its log.
-- **Cost:** add up the hours at `Info.Price.PerHour`, the writes at `PerMillionWrite` and each crash at `PerCrash`. Say that it's an estimate from list prices.
+- **Stopping:** stop when the count is reached, when the daily limit is used up (say when to try again), after 3 invalid runs in a row, or when the cost passes `--max-usd`. On Ctrl-C or SIGTERM, end the current run cleanly as invalid and keep its log. A plan goes on with its other batches after a daily limit, and every other reason stops all of it.
+- **Cost:** add up the hours at `Info.Price.PerHour`, the writes at `PerMillionWrite` and each crash at `PerCrash`. Say that it's an estimate from list prices. What earlier runs in the folder cost counts toward `--max-usd`.
 - **Progress:** one line per crash with how it went, how many are done, writes lost so far, the middle and longest downtime so far, and dollars so far.
 - **`report`:** the results table in Markdown, one row per target, setup and crash type, from `core.Table`. Write "0 lost in 150 crashes" and never that a database doesn't lose data. Next to the lost writes, say how many keys were checked and whether AWS promises to keep confirmed writes on that setup, with a link to the page that says so. Show the middle and the longest downtime, and the total if it's different. Show the invalid and stuck runs, and point at every run somebody has to look at: confirmed writes missing in a run that can't be judged, or writers that never noticed the crash.
 - **`decide`:** the go or stop test from `core.Decide`, with the numbers behind it and every warning right under the answer.
@@ -51,3 +51,5 @@ logs/<run id>.jsonl.gz               its raw log
 - That the metadata service there answers with the server type, zone and image.
 - That five connections a second to Systems Manager in the region keep answering within 1 second for hours, so that no run is invalid for a network that was fine. The check shows that the server reaches AWS, not that it reaches the database.
 - What the report's column about AWS's promise says with real databases, and whether its links lead to the right pages.
+- That a finished crash moves `delete-after` on a whole real stack, and that the health check waits out the time ElastiCache says `modifying` afterwards.
+- How close the estimate comes to the bill. It counts the stack's hours only while a batch is running.
