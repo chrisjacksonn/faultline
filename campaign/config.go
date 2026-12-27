@@ -2,7 +2,9 @@ package campaign
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"strings"
 
@@ -44,6 +46,12 @@ func loadConfig(ctx context.Context, from string, b core.Batch, params parameter
 		text, err = os.ReadFile(from)
 	}
 	if err != nil {
+		// The same goes for a URL with the login in it, so the name of a file that
+		// can't be read isn't repeated, only why.
+		var file *fs.PathError
+		if errors.As(err, &file) {
+			err = file.Err
+		}
 		return core.Config{}, fmt.Errorf("reading --config: %w", err)
 	}
 
@@ -59,12 +67,14 @@ func loadConfig(ctx context.Context, from string, b core.Batch, params parameter
 	if cfg.Endpoint == "" && b.Target != "fake" {
 		return core.Config{}, fmt.Errorf("%s has no endpoint", from)
 	}
-	// A parameter only exists on AWS. Without a region the tool would skip the
-	// check of its own network and leave the cleanup deadline alone.
-	if strings.HasPrefix(from, "ssm:") && cfg.Region == "" {
-		return core.Config{}, fmt.Errorf("%s has no region, and a config from SSM is always for AWS", from)
+	// A parameter only exists on AWS, and so do these addresses. Without a region
+	// the tool would skip the check of its own network and leave the cleanup
+	// deadline alone.
+	onAWS := strings.HasPrefix(from, "ssm:") || strings.Contains(cfg.Endpoint, ".amazonaws.com")
+	if onAWS && cfg.Region == "" {
+		return core.Config{}, fmt.Errorf("%s has no region, and it's for a database on AWS", from)
 	}
-	if strings.HasPrefix(from, "ssm:") && !cfg.TLS {
+	if onAWS && !cfg.TLS {
 		return core.Config{}, fmt.Errorf("%s doesn't turn on TLS, which is always on for AWS", from)
 	}
 	return cfg, nil

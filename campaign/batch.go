@@ -33,6 +33,11 @@ func (p Parts) run(ctx context.Context, args []string, stdout io.Writer) error {
 		return fmt.Errorf("--max-usd can't be %v", *maxUSD)
 	}
 	if f.NArg() > 0 {
+		// JSON, a URL or "password=..." may be a config that lost its --config, so
+		// that isn't repeated.
+		if strings.ContainsAny(f.Arg(0), "{:@=") {
+			return fmt.Errorf("there's an argument that doesn't belong to any flag, and it looks like a config. Is --config missing in front of it?")
+		}
 		return fmt.Errorf("don't know what to do with %q", f.Arg(0))
 	}
 	b.Settings = newBatch(b.Target).Settings
@@ -60,10 +65,16 @@ func (p Parts) run(ctx context.Context, args []string, stdout io.Writer) error {
 	return c.run(ctx, batches, *from, *state)
 }
 
+// oneLine keeps a reason on the line of its run. A cluster with two nodes that
+// don't answer says so on two lines.
+func oneLine(reason string) string {
+	return strings.ReplaceAll(reason, "\n", " ")
+}
+
 // line sums up one run in one line.
 func line(r core.Result) string {
 	if r.Judged == nil {
-		return fmt.Sprintf("%s  %s: %s", r.Run.ID, r.Outcome, r.Reason)
+		return fmt.Sprintf("%s  %s: %s", r.Run.ID, r.Outcome, oneLine(r.Reason))
 	}
 	return fmt.Sprintf("%s  %s: %d confirmed, %d unknown, %d lost, down %.1fs (longest %.1fs)", r.Run.ID, r.Outcome,
 		r.Confirmed, r.Unknown, r.Judged.Lost, time.Duration(r.Judged.Downtime).Seconds(), time.Duration(r.Judged.Worst).Seconds())

@@ -26,7 +26,7 @@ func howItWent(r core.Result) string {
 	if r.Outcome == core.Valid && r.Judged != nil {
 		return fmt.Sprintf("valid: %d lost, down %s", r.Judged.Lost, results.Downtime(r.Judged.Downtime))
 	}
-	text := fmt.Sprintf("%s: %s", r.Outcome, r.Reason)
+	text := fmt.Sprintf("%s: %s", r.Outcome, oneLine(r.Reason))
 	if r.Missing > 0 {
 		text += fmt.Sprintf(" (%s missing, look at its log)", results.Count(r.Missing, "confirmed write", "confirmed writes"))
 	}
