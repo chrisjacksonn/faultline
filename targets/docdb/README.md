@@ -48,7 +48,7 @@ Everything above was tested with MongoDB 8, a pretend cluster and a pretend AWS.
 - Whether an instance that's restarting stays in the other one's `hosts`.
 - That DocumentDB reports wire version 9 or higher, accepts the password, and accepts the `maxTimeMS` that the driver adds to a write with a deadline.
 - What `getEngineVersion` returns. If it has no `engineVersion`, the version AWS gives is used.
-- That a `db.t4g.medium` copes with 10 new clients a second during a failover, and with 20 at once when it's back. It allows 1000 connections.
+- That a `db.t4g.medium` copes with 10 new clients a second during a failover, and with 20 at once when it's back. It's about 50 if the old primary said nothing for 5 seconds, because so many clients are waiting by then. In a simulation that makes the downtime 0.1 seconds longer if a login costs the server 15 ms of CPU time, and more than half a second at 60 ms. It allows 1000 connections.
 - That the replica shows a new write quickly enough for `Healthy`.
 - How many I/Os a small write costs, which the price assumes is two. `VolumeWriteIOPs` in CloudWatch counts them, 5 minutes at a time.
 - That the runner's permissions are enough, and that `terraform destroy` works first time.

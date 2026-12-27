@@ -28,7 +28,8 @@ type pretendRDS struct {
 	broken  error // returned by the calls that only look
 	asked   []*rds.FailoverDBClusterInput
 	retries aws.Retryer
-	hangs   bool // the failover call is never answered
+	hangs   bool  // the failover call is never answered
+	refused error // what the failover call answers, if AWS turns it down
 }
 
 func (p *pretendRDS) statusOf(name string) *string {
@@ -75,7 +76,7 @@ func (p *pretendRDS) FailoverDBCluster(ctx context.Context, in *rds.FailoverDBCl
 		<-ctx.Done()
 		return nil, ctx.Err()
 	}
-	return &rds.FailoverDBClusterOutput{}, nil
+	return &rds.FailoverDBClusterOutput{}, p.refused
 }
 
 // writerAt says which instance takes writes, that long after Proof began. An

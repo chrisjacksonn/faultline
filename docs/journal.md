@@ -680,3 +680,15 @@ duplicates. One of them was the only test that noticed a read hanging for minute
 only one with a database that dies just before the second read. The first one's check moved into
 another test, and the second one stayed. A third had tried settings that no other test did, so
 those moved too. About 750 lines are gone, and every mistake that was noticed before still is.
+
+### Two slow servers that want the opposite
+
+The MongoDB driver looks for the primary by itself, and a writer used to give it 2 seconds. A
+server that needs longer than that for every login would never have been found, so it got 5.
+The last review measured what that costs, in a simulation. If the old primary goes silent,
+about 50 clients are waiting now instead of 20, and all of them log in as soon as there's a new
+one. If a login keeps the server busy for 15 milliseconds, the downtime we measure gets 0.1
+seconds longer, and at 60 milliseconds more than half a second. Letting them in one after the
+other would fix that, and make the first kind of server look 2 seconds slower. We found no
+number for what a login costs there. So the simpler code stays, and the first real session has
+to measure it.

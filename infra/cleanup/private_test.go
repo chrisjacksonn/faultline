@@ -1,6 +1,6 @@
 package cleanup
 
-// Nothing that's printed, logged or returned may hold an account number.
+// Nothing that's printed, logged or returned may hold an account number or a person's name.
 
 import (
 	"context"
@@ -18,12 +18,12 @@ import (
 )
 
 // What the Lambda logs and what faultline sweep prints may be published. AWS puts the
-// account number in names and in every refusal, and this one also names the organization
-// and its policy, as in the AWS Organizations guide.
+// account number in names and in every refusal, and a refusal begins with who is logged
+// in. This one also names the organization and its policy, as in the AWS Organizations guide.
 func TestNothingPrivateIsPrinted(t *testing.T) {
 	refusal := &smithy.GenericAPIError{Code: "AccessDenied",
-		Message: "User: arn:aws:sts::123456789012:assumed-role/faultline-cleanup/faultline-cleanup is not authorized to perform: " +
-			"ssm:DeleteParameter with an explicit deny in a service control policy: " +
+		Message: "User: arn:aws:sts::123456789012:assumed-role/AWSReservedSSO_ExamplePermissionSet_0123456789abcdef/example-user-1 " +
+			"is not authorized to perform: ssm:DeleteParameter with an explicit deny in a service control policy: " +
 			"arn:aws:organizations::123456789012:policy/o-exampleorgid/service_control_policy/p-examplepolicyid123"}
 	for name, c := range map[string]struct {
 		fail     map[string][]error
@@ -56,13 +56,24 @@ func TestNothingPrivateIsPrinted(t *testing.T) {
 					if !strings.Contains(printed, c.says) {
 						t.Errorf("this isn't about %q any more:\n%s", c.says, printed)
 					}
-					for _, private := range []string{"123456789012", "exampleorgid", "examplepolicyid123"} {
+					for _, private := range []string{"123456789012", "example-user-1", "exampleorgid", "examplepolicyid123"} {
 						if strings.Contains(printed, private) {
 							t.Errorf("%s is in it:\n%s", private, printed)
 						}
 					}
 				})
 			})
+		}
+	}
+}
+
+// There are other kinds of login too, and the rest of the refusal is needed to fix it.
+func TestARefusalKeepsWhatItIsAbout(t *testing.T) {
+	const about = " is not authorized to perform: rds:DeleteDBCluster on resource: arn:aws:rds:us-east-1:************:cluster:faultline-aurora"
+	for _, who := range []string{"iam::123456789012:user/mateojackson", "iam::123456789012:user/some/path/mateojackson", "sts::123456789012:federated-user/mateojackson"} {
+		said := strings.ReplaceAll("User: arn:aws:"+who+about, "************", "123456789012")
+		if got, want := scrub(said), "User: arn:aws:"+who[:5]+"************:************"+about; got != want {
+			t.Errorf("got  %s\nwant %s", got, want)
 		}
 	}
 }

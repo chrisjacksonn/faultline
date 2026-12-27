@@ -2,6 +2,7 @@ package aurora
 
 import (
 	"errors"
+	"net/http"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/rds/types"
+	smithyhttp "github.com/aws/smithy-go/transport/http"
 
 	"github.com/chrisjacksonn/faultline/internal/core"
 )
@@ -46,6 +48,35 @@ func TestThereIsTimeBetweenTwoFailovers(t *testing.T) {
 	if err := db.longSinceFailover(t.Context()); err == nil {
 		t.Error("a list that AWS didn't give was taken for an empty one")
 	}
+}
+
+// AWS says that its events can go missing. So a failover that was sent from here counts
+// without them, unless AWS refused it, because then nothing happened.
+func TestOurOwnFailoverCountsWithoutEvents(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		api := &pretendRDS{writer: "aurora-1", refused: &smithyhttp.ResponseError{
+			Response: &smithyhttp.Response{Response: &http.Response{StatusCode: 400}}, Err: errors.New("no"),
+		}}
+		f := prepared(t, api, always("aurora-1"))
+		if err := f.Fire(t.Context()); err == nil {
+			t.Error("Fire didn't say that AWS refused it")
+		}
+		if err := f.target.longSinceFailover(t.Context()); err != nil {
+			t.Errorf("after a failover that AWS refused: %v", err)
+		}
+		api.refused = nil
+		if err := f.Fire(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(quiet - time.Second)
+		if err := f.target.longSinceFailover(t.Context()); err == nil || !strings.Contains(err.Error(), "sent 4m59s ago") {
+			t.Errorf("almost 5 minutes after a failover: %v", err)
+		}
+		time.Sleep(time.Second)
+		if err := f.target.longSinceFailover(t.Context()); err != nil {
+			t.Errorf("5 minutes after a failover: %v", err)
+		}
+	})
 }
 
 func TestKeepingUp(t *testing.T) {

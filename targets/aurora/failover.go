@@ -70,7 +70,11 @@ func (f *failover) Fire(ctx context.Context) error {
 		// With two instances, a second failover would hand the role straight back.
 		o.Retryer = aws.NopRetryer{}
 	})
-	return awscall.Refused(err)
+	if err := awscall.Refused(err); err != nil {
+		return err
+	}
+	f.target.failedOver = f.fired
+	return nil
 }
 
 // Proof waits until the server that takes writes is the other instance. The

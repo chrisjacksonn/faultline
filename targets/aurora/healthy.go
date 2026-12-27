@@ -61,8 +61,12 @@ func (t *target) Healthy(ctx context.Context) error {
 }
 
 // longSinceFailover returns an error if a failover began or ended a moment ago, because
-// AWS might accept the next one and never do it.
+// AWS might accept the next one and never do it. AWS says that events can go missing, so
+// the last one that was sent from here counts without them.
 func (t *target) longSinceFailover(ctx context.Context) error {
+	if age := time.Since(t.failedOver); age < quiet {
+		return fmt.Errorf("waiting until %s after the last failover, which was sent %s ago", quiet, age.Round(time.Second))
+	}
 	events, err := t.events(ctx, time.Now().Add(-quiet))
 	if err != nil {
 		return err

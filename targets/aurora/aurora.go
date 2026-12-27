@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/rds"
@@ -17,6 +18,8 @@ type target struct {
 	cfg  core.Config
 	conn *pgx.ConnConfig
 	rds  rdsAPI // nil when it isn't on AWS
+
+	failedOver time.Time // when the last failover that AWS took was sent
 }
 
 // New is this target's core.NewFunc.
