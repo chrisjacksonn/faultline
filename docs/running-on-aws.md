@@ -123,11 +123,12 @@ bucket=$(terraform -chdir=targets/$stack/terraform output -json runner | jq -r .
 `stack` is `aurora`, `mysql`, `docdb`, `memorydb` or `elasticache`. The stack has 4
 hours to live from the moment of the apply, and every finished crash starts those 4
 hours again, unless the database got stuck. Then the cleanup deletes all of it, also the
-bucket with the logs. So copy a batch that ends in the evening (step 4) before the night
-is over.
+bucket with the logs. So copy the results (step 4) before that. For a night, step 4 has a
+loop that does it.
 
 A crash only starts with at least 2 hours left, because one that uses up every limit takes
-an hour and a half. If your first one comes later than that, run the same `apply` again.
+an hour and a half. So if the `apply` or the last crash was more than 2 hours ago, run the
+same `apply` again before you start a batch.
 
 If `apply` stops with an error, what it has made so far already costs money. Fix what the
 error says and run the same `apply` again, which carries on where it stopped. Or take it
@@ -183,7 +184,9 @@ on_server "faultline-start main --target aurora --setup default --crash failover
 ```
 
 It has to answer `Running as unit: batch-main.service`. Anything else says why the batch
-didn't start. `main` is the name of the database in the stack. On ElastiCache it's the name
+didn't start. It can still give up right after that, for example over a wrong name for the
+database or with less than 2 hours left. Only the server's log below says so, so look there
+a minute later, above all before a night. `main` is the name of the database in the stack. On ElastiCache it's the name
 of the cluster, such as `redis-a`. The same name can only have one batch at a time.
 
 This shows how far it is:
@@ -247,6 +250,9 @@ On ElastiCache every cluster gets a plan of its own, with the cluster's name aft
 dollars, also the ones from earlier commands. It works from list prices and only counts what
 this stack cost while it was crashing.
 
+At 5 to 15 minutes each, 100 crashes take 8 to 25 hours. If that runs into the database's
+backup, stop the batch before it and start the same plan again afterwards.
+
 ## 4. Copy the results, often
 
 The runner puts every finished log in the stack's bucket within a minute. The bucket
@@ -282,6 +288,21 @@ It takes one folder for each database:
 ```
 bin/faultline decide runs-from-aws/aurora runs-from-aws/elasticache
 ```
+
+**For a night,** log in again first, because a login lasts 12 hours. Then leave this running
+in a window of its own, with the laptop open. A plan can end early, and 4 hours after its last
+finished crash the stack is gone, with every log in it:
+
+```
+caffeinate -i -w $$ &
+while sleep 600; do
+  aws s3 sync "s3://$bucket/runs" "runs-from-aws/$stack/$bucket"
+  on_server "journalctl -u batch-main -n 20 --no-pager" >> "runs-from-aws/$stack/$bucket/journal.txt"
+done
+```
+
+Every 10 minutes it copies the results, and what the server says about the batch. `caffeinate`
+keeps a Mac awake for as long as the window is open.
 
 ## 5. Take it down
 
@@ -434,12 +455,23 @@ The runner stops together with everything else, so the crash that was going on i
 cut off halfway. Its log has no end, which makes it an invalid run and never a lost
 write. That log is still only on the server's disk.
 
-By now the stack's deadline may have passed, and then the cleanup deletes the stack with that
-disk. So run the `apply` from step 2 first, which puts the deadline later. It keeps a server
-that was stopped, but it doesn't start it:
+By now the stack's deadline may have passed, and the cleanup looks every 15 minutes. It
+deletes the stack with that disk. So right after `sweep`, run the `apply` from step 2, which
+puts the deadline later. It keeps a server that was stopped, but it doesn't start it. This
+does, and waits until it's up:
 
 ```
 aws ec2 start-instances --instance-ids "$server"
+aws ec2 wait instance-status-ok --instance-ids "$server"
+```
+
+The database may be stopped too, and the tool only waits 30 minutes for it. So start it with
+the line for your stack. If it isn't stopped, AWS refuses, and that does no harm:
+
+```
+aws rds start-db-cluster --db-cluster-identifier faultline-aurora
+aws docdb start-db-cluster --db-cluster-identifier faultline-docdb
+aws rds start-db-instance --db-instance-identifier faultline-mysql
 ```
 
 Then start the batch again, which finishes the log, as step 5 shows.

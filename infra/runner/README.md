@@ -49,7 +49,7 @@ journalctl -u 'batch-*' -n 20 --no-pager   # latest progress
 systemctl stop batch-main                  # end the current run cleanly and stop
 ```
 
-Copy the logs and results to your laptop after every batch, and during long ones. AWS blocks S3 if the spending limit is reached, and `terraform destroy` deletes the bucket. The cleanup deletes it as well, along with the rest of the stack, 4 hours after the last finished crash. So a batch that ends in the evening and isn't copied has no logs in the morning.
+Copy the logs and results to your laptop after every batch, and during long ones. AWS blocks S3 if the spending limit is reached, and `terraform destroy` deletes the bucket. The cleanup deletes it as well, along with the rest of the stack, 4 hours after the last finished crash. So a batch that ends in the evening and isn't copied has no logs in the morning. [Step 4 of the guide](../../docs/running-on-aws.md#4-copy-the-results-often) has a loop that copies them all night.
 
 ```
 aws s3 sync s3://BUCKET/runs runs-from-aws/STACK/BUCKET

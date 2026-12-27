@@ -82,15 +82,15 @@ If the tool or its network stalls for less than a second, nobody notices, and th
 
 ## Killed databases
 
-Here the databases are real ones in containers, and `docker kill` ends them in the middle of a write. The right answer is read from the database itself, or known from what was sent.
+Here the databases are real ones in containers, and `docker kill` ends them: PostgreSQL in the middle of a write, and the Redis primary right after its last extra write was confirmed. The right answer is read from the database itself, or known from what was sent.
 
 | What was killed | Confirmed | Lost |
 |---|---|---|
-| PostgreSQL 17 with `synchronous_commit=on`, 20 times | 2,043 to 2,581 | 0 |
-| PostgreSQL 17 with `synchronous_commit=off`, 20 times | 2,999 to 3,510 | 258 to 282, in 19 or 20 of the 20 kills |
-| A Redis 7 primary that got 500 more writes after its replica was promoted | 572 to 672 | exactly those 500 |
+| PostgreSQL 17 with `synchronous_commit=on`, 20 times | 2,043 to 6,943 | 0 |
+| PostgreSQL 17 with `synchronous_commit=off`, 20 times | 2,999 to 7,091 | 258 to 797, in 18 to 20 of the 20 kills |
+| A Redis 7 primary that got 500 more writes after its replica was promoted | 572 to 816 | exactly those 500 |
 
-Every time, the lost writes were the very ones missing from the table, or the very ones sent after the promotion. The numbers come from several rounds on one busy laptop. A faster computer writes more, so it also loses more: 888 of 7,058 on one of GitHub's.
+Every time, the lost writes were the very ones missing from the table, or the very ones sent after the promotion. The numbers come from many rounds on one laptop that was more or less busy. The more it writes, the more it loses: once 888 of 7,058 on one of GitHub's computers.
 
 ## A second checker
 
