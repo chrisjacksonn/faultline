@@ -14,7 +14,7 @@ module "runner" {
 
 A test that mocks the AWS provider has to give it three availability zones.
 
-`variables.tf` and `outputs.tf` are the agreement with the five database folders, so what's there can't change without asking.
+All five database folders use what's in `variables.tf` and `outputs.tf`, so a change there means a change in all of them.
 
 ## What it must do
 
@@ -40,9 +40,9 @@ aws ssm send-command --instance-ids ID --document-name AWS-RunShellScript \
   --parameters 'commands=["faultline-start main --target aurora --setup default --crash failover --count 25"]'
 ```
 
-The command's output says if it couldn't be started. A batch that starts and gives up at once, for example over a database name that isn't in the stack, only shows in the journal, so look there once. The rest happens on the server, where `aws ssm start-session --target ID` and `sudo -i` give a shell. `start-session` needs AWS's Session Manager plugin, which is installed separately from the `aws` command.
+The command's output says if it couldn't be started. A batch that starts and gives up at once, for example over a database name that isn't in the stack, only shows in the server's own log (`journalctl`, below), so look there once. The rest happens on the server, where `aws ssm start-session --target ID` and `sudo -i` give a shell. `start-session` needs AWS's Session Manager plugin, which is installed separately from the `aws` command.
 
-faultline won't mix runs with different settings in one folder. If the journal says to use another `--out`, add one right in `/var/lib/faultline`, such as `--out /var/lib/faultline/main-2`, and give it every time from then on. Its logs are copied to the bucket under `runs/main-2`.
+faultline won't mix runs with different settings in one folder. If that log says to use another `--out`, add one right in `/var/lib/faultline`, such as `--out /var/lib/faultline/main-2`, and give it every time from then on. Its logs are copied to the bucket under `runs/main-2`.
 
 ```
 journalctl -u 'batch-*' -n 20 --no-pager   # latest progress

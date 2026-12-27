@@ -266,7 +266,7 @@ func (r *run) reachable(ctx context.Context) bool {
 }
 
 // measure writes, crashes, waits for the database to settle, and reads
-// everything back twice.
+// everything back.
 func (r *run) measure(ctx context.Context) error {
 	s := r.Run.Settings
 	r.confirmed, r.waits = map[core.Write]int{}, map[int][]wait{}

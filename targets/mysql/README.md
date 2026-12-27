@@ -24,8 +24,8 @@ Setups: `default`.
 - **A refused failover:** the event "Abandoning user requested failover since a failover recently occurred" means that it never happened. Say so straight away instead of waiting 15 minutes.
 - **Healthy:** the instance is `available` with a standby, its zone fields have caught up with the last failover, and that failover finished at least 5 minutes ago according to AWS's events. Nothing in the API says when the standby has caught up. Events can go missing, so the server's `Uptime` has to be 5 minutes too. An abandoned request also starts the 5 minutes again. The zone fields are only waited for during the 10 minutes after a failover that this process saw.
 - **Terraform:** 8.4.13 with extended support turned off, because 8.0 costs 13 times as much. 20 GB of gp3. Backups kept for one day, because zero days would also turn the binary log off and make commits cheaper than most people's. TLS is required. Backups run 17:00 to 17:30 UTC and maintenance Mondays 18:00 to 18:30 UTC, so don't test then. Terraform makes up the password on the first apply.
-- **Price:** $0.038 an hour with its disk, and $0.062 with the test server. `Describe` refuses a size or a kind of disk that its table has no price for.
-- **CPU above the baseline costs extra**, and neither that price nor `--max-usd` includes it. A `db.t4g.micro` may use 10% of each of its 2 vCPUs, and AWS charges $0.075 per vCPU-hour for more: at worst $0.135 an hour for the database, and $0.064 for the test server, a `t4g.small` with the same kind of credits.
+- **Price:** $0.038 an hour with its disk, and $0.062 with the runner. `Describe` refuses a size or a kind of disk that its table has no price for.
+- **CPU above the baseline costs extra**, and neither that price nor `--max-usd` includes it. A `db.t4g.micro` may use 10% of each of its 2 vCPUs, and AWS charges $0.075 per vCPU-hour for more: at worst $0.135 an hour for the database, and $0.064 for the runner, a `t4g.small` with the same kind of credits.
 
 ## What AWS promises
 

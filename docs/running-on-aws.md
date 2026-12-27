@@ -26,7 +26,7 @@ the runner. Together they're a stack.
   two databases at a time. Ask for more on the first day (below), because it can take a
   couple of days.
 - Every stack makes a network (VPC) of its own, and AWS allows 5 in a region unless you
-  ask for more. The one that comes with the account counts too, so there's room for 4
+  ask for more (below). The one that comes with the account counts too, so there's room for 4
   stacks at a time.
 
 **Logging in:** everything is made in the region of your login.
@@ -48,6 +48,12 @@ second asks for 16.
 ```
 aws service-quotas get-service-quota --service-code ec2 --quota-code L-1216C47A --query Quota.Value
 aws service-quotas request-service-quota-increase --service-code ec2 --quota-code L-1216C47A --desired-value 16
+```
+
+**More networks,** if all five databases should be up at the same time:
+
+```
+aws service-quotas request-service-quota-increase --service-code vpc --quota-code L-F678F1CE --desired-value 8
 ```
 
 ## What it costs
@@ -120,6 +126,9 @@ hours again, unless the database got stuck. Then the cleanup deletes all of it, 
 bucket with the logs. So copy a batch that ends in the evening (step 4) before the night
 is over.
 
+A crash only starts with at least 2 hours left, because one that uses up every limit takes
+an hour and a half. If your first one comes later than that, run the same `apply` again.
+
 If `apply` stops with an error, what it has made so far already costs money. Fix what the
 error says and run the same `apply` again, which carries on where it stopped. Or take it
 down with `terraform destroy`.
@@ -133,6 +142,8 @@ stack=aurora
 server=$(terraform -chdir=targets/$stack/terraform output -json runner | jq -r .runner_instance_id)
 bucket=$(terraform -chdir=targets/$stack/terraform output -json runner | jq -r .log_bucket)
 ```
+
+Steps 3 and 5 also need `on_server`, so paste that in again as well.
 
 If copying the results says `NoSuchBucket`, the cleanup has deleted the stack. The next
 `apply` makes a new server and a new bucket, so run the last two lines again after it.
@@ -264,7 +275,9 @@ CROSSCHECK_FILES="$PWD/runs-from-aws/$stack/*/*/logs/*.jsonl.gz" \
 
 At the end it says how many logs it compared and how many of them were valid.
 
-Go or stop, with one folder for each database:
+Are all 500 crashes worth it? `decide` says GO if a confirmed write was lost, or if one
+database's middle failover downtime is at least twice the other's. Otherwise it says STOP.
+It takes one folder for each database:
 
 ```
 bin/faultline decide runs-from-aws/aurora runs-from-aws/elasticache
@@ -323,7 +336,10 @@ down the cleanup last, when everything else is gone:
 
 ```
 terraform -chdir=infra/cleanup/terraform destroy
+bin/faultline sweep
 ```
+
+The last word belongs to `sweep`: `Nothing is tagged project=faultline.`
 
 ## The 500 crashes
 
@@ -342,9 +358,9 @@ That's 350 failovers, which can be compared with each other, and 150 other crash
 which can't. MemoryDB and ElastiCache both need at least 5 days, so everything else fits
 in between.
 
-**Go or stop comes first.** Run 25 failovers, 13 instance crashes and 12 node crashes on
-Aurora, and one day's worth on ElastiCache with `redis` and `valkey`. That's enough for
-`decide`, which only compares failovers, and these runs count towards the 500.
+**First find out if the rest is worth it.** Run 25 failovers, 13 instance crashes and 12
+node crashes on Aurora, and one day's worth on ElastiCache with `redis` and `valkey`. That's
+enough for `decide`, which only compares failovers, and these runs count towards the 500.
 
 **The cost** should come to about $35 to $45: $22.50 for the 75 power cuts, and the rest
 for hours. That assumes 5 to 15 minutes per crash, which is a guess until the first
@@ -378,6 +394,17 @@ bin/faultline report results
 bin/faultline report --logs runs-from-aws
 ```
 
+Search everything that goes out for your account number and for the names AWS gives its
+servers. This has to print 0:
+
+```
+account=$(aws sts get-caller-identity --query Account --output text)
+gzip -dc runs-from-aws/*/*/*/logs/*.jsonl.gz | cat - results/*.json |
+  grep -c -e "$account" -e amazonaws.com
+```
+
+Searching for any 12 digits would find the times in the logs too.
+
 Then the release, and the page with a replay of the crash in `LOG`:
 
 ```
@@ -387,7 +414,16 @@ bin/faultline site --results runs-from-aws --log LOG --out docs/page
 ```
 
 Commit `results` and `docs/page`, and turn on GitHub Pages for the `docs` folder on `main`,
-in the repo's settings under Pages.
+in the repo's settings under Pages. The page is then at
+`https://chrisjacksonn.github.io/faultline/page/`.
+
+In the README, the tables from `bin/faultline report results` take the place of "No results
+yet". Link the page right under them. Its section "How it was measured" has the region,
+dates, versions, sizes and settings of every database, which `report` doesn't print.
+
+[AWS's terms](https://aws.amazon.com/service-terms/) (1.8) allow publishing a test like this
+if everything that's needed to repeat it is published too, and if AWS gets that as well. So
+open a case with AWS support, and send them the link to the repo.
 
 ## If the project is paused
 

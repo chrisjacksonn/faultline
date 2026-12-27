@@ -23,7 +23,7 @@ type Settings struct {
 	WarmUp       time.Duration `json:"warm_up"`        // clean writing before the crash
 	Settle       time.Duration `json:"settle"`         // clean writing after the crash
 	GiveUp       time.Duration `json:"give_up"`        // after this the run is stuck
-	Reread       time.Duration `json:"reread"`         // between the two reads
+	Reread       time.Duration `json:"reread"`         // between one read and the next
 }
 
 // Defaults are the settings for every real database.

@@ -7,7 +7,7 @@ Faultline writes to a real AWS database, crashes it in the middle of those write
 
 ![A Faultline demo run with a planted bug. Twenty writers fill their lanes with confirmed writes until Faultline crashes the database on purpose. It's down for 2.0 seconds and comes back, and everything is read back three times. 199 of the 1,754 confirmed writes are gone, all of them from the last 0.2 seconds before the crash.](docs/demo.gif)
 
-This demo runs on a pretend database, not on AWS. The planted bug: it confirms each write 0.2 seconds before saving it. Try it yourself with `go run ./cmd/faultline run --target fake --setup early`.
+This demo runs on a pretend database, not on AWS. The planted bug: it confirms each write 0.2 seconds before saving it. Try it yourself with `go run ./cmd/faultline run --target fake --setup early`, which prints one line about the crash. [site/README.md](site/README.md) has the commands that turn a run into a page with a replay.
 
 Faultline is built to do this to five databases: Aurora PostgreSQL, ElastiCache (Redis and Valkey), RDS for MySQL with a standby, MemoryDB and DocumentDB. The goal is 500 crashes, with every raw log published so that anyone can check the numbers.
 
@@ -42,7 +42,7 @@ go run ./cmd/faultline report runs
 Nobody knows the right answer for a crash on AWS. So the tool is tested on crashes where the answer is known ([docs/calibration.md](docs/calibration.md)):
 
 - **22 bugs planted on purpose,** such as one flipped bit, or a standby that's two writes behind. The answer was exactly right every time, down to the single write.
-- **Outages of a known length,** up to 60 seconds, on a pretend server that lets a client in within 5 milliseconds. For anything over a second, the reported downtime was never more than 0.13 seconds too long. A slower login adds its own time twice, and more on a small server, where all the writers log in at once.
+- **Outages of a known length,** up to 60 seconds, on a pretend server that lets a client in within 5 milliseconds. For anything over a second, the reported downtime was never more than 0.13 seconds too long. A slower login adds up to twice its own time, and more on a small server, where all the writers log in at once.
 - **Real databases, killed in containers.** PostgreSQL that saves a write before it confirms it lost nothing in 20 kills. When it confirms first, the tool names exactly the writes that are missing from the table. It also names exactly the 500 writes that an old Redis primary still confirmed after its replica had taken over.
 - **The tool itself** killed, frozen, out of disk and cut off from its network. None of that ever looked like lost data.
 - **A second checker** in Python, written from the design page alone. They agree on thousands of damaged logs: whether a log can be judged at all, and if so, on every number and every write.
@@ -78,3 +78,4 @@ Once the raw logs are published, `faultline report --logs FOLDER` works out ever
 | `targets` | one folder per database: how to write to it, crash it and set it up |
 | `infra` | the small test server on AWS, and the cleanup that deletes whatever is forgotten |
 | `site` | the results page |
+| `internal` | what the others share: the settings and the log's format (`core`), the pretend database (`fake`), logs with answers worked out by hand (`golden`) and more |

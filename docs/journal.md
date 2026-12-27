@@ -54,6 +54,10 @@ write is lost if it's missing from the second read. The other way round also
 happens. A write that is missing at first and there a minute later is called late.
 It gets reported, but it isn't lost.
 
+Later a third read came in, because one answer right after a failover can be out of
+date, and that would have looked like a loss. If a confirmed write is gone, everything is
+read once more a minute later. The last read decides.
+
 ### The tool has to notice its own problems
 
 If the test server freezes for five seconds, every writer sees a five second gap,
@@ -220,8 +224,9 @@ number is made up.
 
 ### Two checkers, and what they disagreed about
 
-The checker decides every result, so there's a second one, in Python, written from
-DESIGN.md without looking at the first. Then both got thousands of broken logs.
+The two Python checkers were only a try. But the checker decides every result, so a second
+one now stays in the repo, in `crosscheck`. It was written the same way, from DESIGN.md and
+without looking at the first. Then both got thousands of broken logs.
 
 They disagreed about seven things. One was a mistake in the Go checker. It has to skip
 lines it doesn't know, but the JSON package it used for them doesn't care about capital
@@ -438,7 +443,8 @@ a crash is counted before it's sent, and given back if AWS turns it down.
 
 The code for DocumentDB is tested on MongoDB, because there's no DocumentDB to download. One
 test is a whole run in which the container gets killed, and nothing confirmed may be gone.
-Now and then something was, although the writes asked for the strongest promise MongoDB has.
+Now and then something was, although every write asked for a majority of the servers to have
+it.
 
 It wasn't the tool. A MongoDB server that runs on its own confirms such a write before it's
 on the disk. As a replica set, even one with a single member, it waits for the disk, and
@@ -569,8 +575,8 @@ only just begun.
 
 ### Three red checks that weren't the tool's fault
 
-GitHub runs every test again on each push, on a slower computer with Linux. That found three
-things in one afternoon.
+GitHub runs the unit tests again on each push, on Linux. That found three things in one
+afternoon.
 
 - **A tie.** The test for writers taking turns failed about once in 170 runs, because its last
   writer got its second try at the exact moment the pretend server came back. The outage in the
