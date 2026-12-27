@@ -24,7 +24,7 @@ A test that mocks the AWS provider has to give it three availability zones.
 - **How to reach each database:** one encrypted SSM parameter per entry in `databases`, named `/faultline/<stack>/<name>` and holding a `core.Config` in JSON, with the region and stack filled in. No password ends up in user data, output or a log.
 - **Starting a batch:** one command that can be sent with `aws ssm send-command` and returns straight away. The batch keeps going when the session ends, and a batch that was cut off by a restart of the server isn't started again by itself. Several can run side by side, one per database in the stack.
 - **Watching a batch:** one command that shows the latest progress lines.
-- **Logs in S3:** finished logs and results are copied to the bucket within a minute, and once more when a batch ends. A log that's still being written isn't copied. Before a batch starts, what the bucket holds under its name is copied back, so that a new server carries on with new run numbers and replaces nothing. The README says how to copy them to a laptop, which has to happen often, because AWS blocks S3 if the spending limit is reached.
+- **Logs in S3:** finished logs and results are copied to the bucket within a minute, and once more when a batch ends. A log that's still being written isn't copied. Before a batch starts, what the bucket holds for its folder is copied back, so that a new server carries on with new run numbers and doesn't make finished runs again. The README says how to copy them to a laptop, which has to happen often, because AWS blocks S3 if the spending limit is reached.
 - **Permissions:** the server may read its own parameters, use its own bucket, read and move the tags of its own stack, and make the calls in `crash_policy`. Nothing else.
 - **Tags:** the provider in each database folder sets `project`, `stack` and `delete-after` on everything. This module has to leave nothing untagged, including the disk.
 - **Going away:** `terraform destroy` works first time, with files in the bucket.
@@ -41,6 +41,8 @@ aws ssm send-command --instance-ids ID --document-name AWS-RunShellScript \
 ```
 
 The command's output says if it couldn't be started. A batch that starts and gives up at once, for example over a database name that isn't in the stack, only shows in the journal, so look there once. The rest happens on the server, where `aws ssm start-session --target ID` and `sudo -i` give a shell. `start-session` needs AWS's Session Manager plugin, which is installed separately from the `aws` command.
+
+faultline won't mix runs with different settings in one folder. If the journal says to use another `--out`, add one right in `/var/lib/faultline`, such as `--out /var/lib/faultline/main-2`, and give it every time from then on. Its logs are copied to the bucket under `runs/main-2`.
 
 ```
 journalctl -u 'batch-*' -n 20 --no-pager   # latest progress
@@ -75,6 +77,7 @@ A stack that's put up again has a new bucket, and numbers its runs from 1 again.
 - That the real `aws` command downloads the binary, copies only what `faultline-sync` means it to, and brings the earlier runs back to a new server.
 - That every service accepts the runner's condition on the `stack` tag, so that a finished crash moves `delete-after` on the whole stack. Check the tags after the first crash. If one is refused, faultline stops the batch and says so.
 - That `send-command` finds `faultline-start` and the batch keeps going after the command is over.
+- That a server which Terraform replaces during a batch still copies that batch's last logs before it's gone.
 - That everything is tagged, including the disk and the network interface. The default route table, network ACL and security group that come with a VPC have no tags: nothing uses them, and they go with the VPC.
 - That `terraform destroy` works first time with files in the bucket.
 - That a `t4g.small` can be had in the first zone, and is fast enough not to add to the downtime it measures.

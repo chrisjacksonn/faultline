@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-var shellScripts = []string{"server/faultline-fetch", "server/faultline-start", "server/faultline-sync", "testdata/aws", "testdata/counting", "testdata/faultline"}
+var shellScripts = []string{"server/faultline-fetch", "server/faultline-start", "server/faultline-sync", "testdata/aws", "testdata/counting", "testdata/faultline", "testdata/stopping"}
 
 func TestShellcheck(t *testing.T) {
 	for _, script := range shellScripts {

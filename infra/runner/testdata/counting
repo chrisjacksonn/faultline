@@ -10,6 +10,11 @@ while (($#)); do
 	esac
 	shift
 done
+
+# How a test makes a batch fail. A real one that gives up has asked AWS something
+# first. One that's over in no time can make the start itself fail, which happens
+# now and then on a busy computer.
+[[ $count != none ]] || { sleep 5; echo "no count" >&2; exit 1; }
 mkdir -p "$out/logs" "$out/results/batch"
 
 shopt -s nullglob

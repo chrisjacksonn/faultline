@@ -1,0 +1,19 @@
+#!/bin/bash
+# Stands in for the faultline binary while its server shuts down. Like the real
+# one, it ends its run when it's told to stop, and leaves the log and the result.
+set -euo pipefail
+while (($#)); do
+	[[ $1 == --out ]] && out=$2
+	shift
+done
+mkdir -p "$out/logs" "$out/results/batch"
+
+finish() {
+	sleep 1 # to judge and compress the log
+	echo run-1 | gzip >"$out/logs/run-1.jsonl.gz"
+	echo '{}' >"$out/results/batch/run-1.json"
+	exit 1
+}
+trap finish TERM
+echo "ready to be stopped"
+while true; do sleep 0.1; done

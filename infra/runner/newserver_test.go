@@ -13,8 +13,8 @@ import (
 )
 
 // A change in server/ replaces the server, and the bucket stays. The new one has
-// an empty disk, so the same command starts at 1 again there, and its runs replace
-// the ones that were copied before. That can hide a crash that lost writes.
+// an empty disk, so without the earlier runs the same command would start at 1
+// again there, and make every finished run a second time.
 func TestANewServerKeepsEarlierRuns(t *testing.T) {
 	first, second := boot(t), boot(t)
 	first.batch(2)
@@ -39,6 +39,22 @@ func TestANewServerKeepsEarlierRuns(t *testing.T) {
 			t.Errorf("the log of %s is gone, what's left is %q", log, logs)
 		}
 	}
+}
+
+// faultline counts the runs on the disk to see how many are left to do. So when the
+// earlier ones can't be copied back, a new server has to refuse the batch: it would
+// pay for every crash a second time and number them from 1 again.
+func TestABatchNeedsTheEarlierRunsFirst(t *testing.T) {
+	s := boot(t)
+	s.sh(`cd /usr/local/bin && mv aws aws-that-works && cat >aws <<'END'
+#!/bin/bash
+# S3 gives out the binary and refuses the rest.
+[[ $* != *"sync s3://"* ]] || { echo "AccessDenied" >&2; exit 1; }
+exec aws-that-works "$@"
+END
+chmod +x aws`)
+	s.fails("faultline-start main --target fake")
+	s.fails("systemctl is-active batch-main")
 }
 
 // batch gives the command from the README until there are count runs, with a

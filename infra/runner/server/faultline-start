@@ -12,21 +12,41 @@ set -a # export, for the aws command
 . /etc/faultline.env
 set +a
 
+# faultline asks for another --out after the settings changed, so take the one
+# that was given. It has to be right in /var/lib/faultline, where faultline-sync
+# looks for logs. As in faultline, the last --out wins.
+out=/var/lib/faultline/$name
+previous=
+for arg in "$@"; do
+	case $previous in --out | -out) out=$arg ;; esac
+	case $arg in --out=* | -out=*) out=${arg#*=} ;; esac
+	previous=$arg
+done
+[[ $out =~ ^/var/lib/faultline/[a-z0-9-]+$ ]] || {
+	echo "--out has to be a folder like /var/lib/faultline/$name-2, not $out" >&2
+	exit 1
+}
+
 faultline-fetch
 
-# A new server has an empty disk, and faultline numbers a run after the ones it
-# finds in --out. So bring back what's in the bucket first, or the new runs take
-# the numbers of earlier ones and their logs replace them there.
-aws s3 sync "s3://$BUCKET/runs/$name" "/var/lib/faultline/$name" --only-show-errors
+# A new server has an empty disk, and faultline counts the runs in --out to see
+# how many are left and which number comes next. So bring back what's in the
+# bucket first, or it pays for every finished crash again and counts from 1.
+aws s3 sync "s3://$BUCKET/runs/${out##*/}" "$out" --only-show-errors
 
 # systemd refuses a second batch with the same name, and two copies can't share a
 # folder anyway. With Type=exec it waits until faultline is running, and fails if
 # it can't be run at all.
+#
+# After=network.target also means that at a shutdown the batch stops before the
+# network does, so the last copy still gets out. Terraform may be replacing the
+# server, and then its disk is gone for good.
 systemd-run --unit="batch-$name" --collect \
 	--property=Type=exec \
+	--property=After=network.target \
 	--property=EnvironmentFile=/etc/faultline.env \
 	--property=ExecStopPost=/usr/local/bin/faultline-sync \
 	/usr/local/bin/faultline run "$@" \
 	--config "ssm:/faultline/$STACK/$name" \
-	--out "/var/lib/faultline/$name" \
+	--out "$out" \
 	--state /var/lib/faultline/state
