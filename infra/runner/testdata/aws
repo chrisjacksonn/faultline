@@ -1,0 +1,47 @@
+#!/bin/bash
+# Stands in for the aws command: s3://bucket/key is the file /srv/s3/bucket/key.
+# It knows the parts of "s3 cp" and "s3 sync" that the server's scripts use.
+set -euo pipefail
+[[ ${AWS_REGION:-} ]] || { echo "no region" >&2; exit 1; }
+[[ $1 == s3 ]] || exit 2
+command=$2
+shift 2
+
+paths=()
+filters=()
+while (($#)); do
+	case $1 in
+	--only-show-errors) ;;
+	--exclude | --include)
+		filters+=("$1" "$2")
+		shift
+		;;
+	-*) echo "unexpected flag $1" >&2 && exit 2 ;;
+	*) paths+=("${1/#s3:\/\//\/srv\/s3\/}") ;;
+	esac
+	shift
+done
+
+case $command in
+cp) cp "${paths[0]}" "${paths[1]}" ;;
+sync)
+	cd "${paths[0]}"
+	find . -type f | while read -r file; do
+		file=${file#./}
+		# As in the real command, the last filter that matches wins, and * also
+		# matches a slash.
+		keep=yes
+		for ((i = 0; i < ${#filters[@]}; i += 2)); do
+			# shellcheck disable=SC2053 # the filter is a pattern
+			if [[ $file == ${filters[i + 1]} ]]; then
+				[[ ${filters[i]} == --include ]] && keep=yes || keep=no
+			fi
+		done
+		if [[ $keep == yes ]]; then
+			mkdir -p "$(dirname "${paths[1]}/$file")"
+			cp "$file" "${paths[1]}/$file"
+		fi
+	done
+	;;
+*) exit 2 ;;
+esac

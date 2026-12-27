@@ -1,0 +1,23 @@
+#!/bin/bash
+# faultline-start NAME --target T --setup S --crash C --count N
+#
+# Starts a batch against the database NAME and returns at once. It runs as a
+# service of its own, so it carries on when the session ends, and a restart of
+# the server doesn't bring it back.
+set -euo pipefail
+name=${1:?usage: faultline-start NAME [flags for faultline run]}
+shift
+# shellcheck source=/dev/null
+. /etc/faultline.env
+
+faultline-fetch
+
+# systemd refuses a second batch with the same name, and two copies can't share a
+# folder anyway.
+systemd-run --unit="batch-$name" --collect \
+	--property=EnvironmentFile=/etc/faultline.env \
+	--property=ExecStopPost=/usr/local/bin/faultline-sync \
+	/usr/local/bin/faultline run "$@" \
+	--config "ssm:/faultline/$STACK/$name" \
+	--out "/var/lib/faultline/$name" \
+	--state /var/lib/faultline/state

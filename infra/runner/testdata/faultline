@@ -1,0 +1,24 @@
+#!/bin/bash
+# Stands in for the faultline binary. It leaves files behind the way a batch
+# does, then waits for the test to create /tmp/finish-NAME.
+set -euo pipefail
+echo "$AWS_REGION $*"
+while (($#)); do
+	[[ $1 == --out ]] && out=$2
+	shift
+done
+name=$(basename "$out")
+mkdir -p "$out/logs" "$out/results/batch" /var/lib/faultline/state
+
+echo state >/var/lib/faultline/state/limit
+echo done-1 | gzip >"$out/logs/run-1.jsonl.gz"
+echo '{}' >"$out/results/batch/run-1.json"
+# The second log is half way through being compressed.
+echo run-2 >"$out/logs/run-2.jsonl"
+echo half >"$out/logs/run-2.jsonl.gz"
+echo "$name: 1 of 2 done"
+
+until [[ -e /tmp/finish-$name ]]; do sleep 0.2; done
+gzip -f "$out/logs/run-2.jsonl"
+echo '{}' >"$out/results/batch/run-2.json"
+echo "$name: 2 of 2 done"

@@ -1,0 +1,19 @@
+#!/bin/bash
+# Copies finished logs and results to the bucket.
+set -euo pipefail
+set -a # export, for the aws command
+# shellcheck source=/dev/null
+. /etc/faultline.env
+set +a
+shopt -s nullglob
+cd /var/lib/faultline
+
+# While a log is being compressed, the plain file is still next to the .gz, and
+# the .gz is only half there.
+skip=()
+for log in */logs/*.jsonl; do
+	skip+=(--exclude "$log.gz")
+done
+
+aws s3 sync . "s3://$BUCKET/runs" --only-show-errors \
+	--exclude '*' --include '*/logs/*.jsonl.gz' --include '*/results/*.json' "${skip[@]}"

@@ -1,0 +1,11 @@
+[Unit]
+Description=Copy finished Faultline logs and results to S3 every 30 seconds
+
+[Timer]
+OnActiveSec=30s
+OnUnitInactiveSec=30s
+# systemd may otherwise be a whole minute late.
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

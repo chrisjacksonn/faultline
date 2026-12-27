@@ -64,6 +64,10 @@ resource "aws_instance" "runner" {
   associate_public_ip_address = true
   iam_instance_profile        = aws_iam_instance_profile.runner.name
 
+  # User data only runs on the first boot, so a new script needs a new server.
+  user_data                   = local.user_data
+  user_data_replace_on_change = true
+
   metadata_options {
     http_tokens = "required"
   }

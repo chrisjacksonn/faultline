@@ -1,0 +1,19 @@
+#!/bin/bash
+# Downloads the newest faultline binary, and only puts it in place if its
+# checksum is right.
+set -euo pipefail
+set -a # export, for the aws command
+# shellcheck source=/dev/null
+. /etc/faultline.env
+set +a
+
+# Next to where it ends up, so that mv replaces it in one step, even while a
+# batch is running the old one.
+tmp=$(mktemp -d /usr/local/bin/fetch.XXXXXX)
+trap 'rm -rf "$tmp"' EXIT
+
+aws s3 cp --only-show-errors "s3://$BUCKET/bin/faultline" "$tmp/faultline"
+aws s3 cp --only-show-errors "s3://$BUCKET/bin/faultline.sha256" "$tmp/faultline.sha256"
+(cd "$tmp" && sha256sum --check --quiet faultline.sha256)
+chmod 755 "$tmp/faultline"
+mv "$tmp/faultline" /usr/local/bin/faultline
