@@ -5,7 +5,11 @@ Faultline writes to a real AWS database, crashes it in the middle of those write
 - **Lost writes.** The database said a write was saved. After the crash, is it still there?
 - **Downtime.** How long did writers go without a single confirmed write?
 
-It does this to five databases: Aurora PostgreSQL, ElastiCache (Redis and Valkey), RDS for MySQL with a standby, MemoryDB and DocumentDB. The goal is 500 crashes, with every raw log published so that anyone can check the numbers.
+![A Faultline demo run with a planted bug. Twenty writers fill their lanes with confirmed writes until Faultline crashes the database on purpose. It's down for 2.0 seconds and comes back, and everything is read back three times. 199 of the 1,754 confirmed writes are gone, all of them from the last 0.2 seconds before the crash.](docs/demo.gif)
+
+This demo runs on a pretend database, not on AWS. The planted bug: it confirms each write 0.2 seconds before saving it. Try it yourself with `go run ./cmd/faultline run --target fake --setup early`.
+
+Faultline is built to do this to five databases: Aurora PostgreSQL, ElastiCache (Redis and Valkey), RDS for MySQL with a standby, MemoryDB and DocumentDB. The goal is 500 crashes, with every raw log published so that anyone can check the numbers.
 
 ## Status
 
