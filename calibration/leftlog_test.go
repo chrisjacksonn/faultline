@@ -22,8 +22,7 @@ func TestLogIsCompressedOnceThereIsRoom(t *testing.T) {
 	if out, err := exec.Command("go", "build", "-o", binary, "../cmd/faultline").CombinedOutput(); err != nil {
 		t.Fatalf("building faultline: %v\n%s", err, out)
 	}
-	c := start(t, binary, t.TempDir())
-	c.waitFor(t, c.log, `"e":"crash"`)
+	c := startUntil(t, binary, `"e":"crash"`)
 	allow := func(mode os.FileMode) {
 		t.Helper()
 		if err := os.Chmod(filepath.Join(c.out, "logs"), mode); err != nil {

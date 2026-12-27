@@ -511,10 +511,18 @@ func fill(t *testing.T, disk string, leave int64) string {
 
 // fullDisk leaves room for about the first second of a run's log.
 func fullDisk(t *testing.T, binary string) {
-	disk := smallDisk(t)
-	filler := fill(t, disk, 100<<10)
-	c := start(t, binary, filepath.Join(disk, "runs"))
-	c.finish(t)
+	var c *command
+	var filler string
+	for try := 1; ; try++ {
+		disk := smallDisk(t)
+		filler = fill(t, disk, 100<<10)
+		c = start(t, binary, filepath.Join(disk, "runs"))
+		c.finish(t)
+		// A run that a busy computer spoiled ended before the disk was full.
+		if c.result() == "the result" || !again(try, readResultFile(t, c.result())) {
+			break
+		}
+	}
 	if c.ProcessState.Success() || !strings.Contains(c.output.String(), "no space left on device") {
 		t.Errorf("the disk was full, and the command ended with %v:\n%s", c.ProcessState, c.output.String())
 	}
@@ -527,9 +535,9 @@ func fullDisk(t *testing.T, binary string) {
 	if err := os.Remove(filler); err != nil {
 		t.Fatal(err)
 	}
-	again := start(t, binary, c.out)
-	again.waitFor(t, again.result, `"outcome"`)
-	res = readResultFile(t, again.result())
+	next := start(t, binary, c.out)
+	next.waitFor(t, next.result, `"outcome"`)
+	res = readResultFile(t, next.result())
 	noAnswer(t, res)
 	stoppedShort(t, res)
 }

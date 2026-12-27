@@ -20,8 +20,7 @@ func TestUnsavedResultIsAnError(t *testing.T) {
 	if out, err := exec.Command("go", "build", "-o", binary, "../cmd/faultline").CombinedOutput(); err != nil {
 		t.Fatalf("building faultline: %v\n%s", err, out)
 	}
-	c := start(t, binary, t.TempDir())
-	c.waitFor(t, c.log, `"e":"crash"`)
+	c := startUntil(t, binary, `"e":"crash"`)
 	results := filepath.Join(c.out, "results", "fake-default-failover")
 	if err := os.Chmod(results, 0o555); err != nil {
 		t.Fatal(err)
