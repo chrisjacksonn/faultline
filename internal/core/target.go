@@ -97,8 +97,8 @@ type CrashType string
 
 const (
 	Failover      CrashType = "failover"       // the service's own failover command
-	InstanceCrash CrashType = "instance-crash" // the database process dies and restarts
-	NodeCrash     CrashType = "node-crash"     // the whole server restarts
+	InstanceCrash CrashType = "instance-crash" // Aurora's 'instance': PostgreSQL crashes and restarts
+	NodeCrash     CrashType = "node-crash"     // Aurora's 'node': PostgreSQL crashes together with the part that writes to storage
 	PowerCut      CrashType = "power-cut"      // the zone the primary is in loses power
 )
 
@@ -115,9 +115,12 @@ type Injector interface {
 	Prepare(ctx context.Context) error
 
 	// Fire sends the crash command and nothing else, once. The run logs the time
-	// just before calling it. A dropped connection isn't an error if that's what
-	// the command is meant to cause. If AWS turns the command down because of a
-	// daily limit, the error wraps ErrLimit.
+	// just before calling it. The AWS SDK sends a command again by itself when an
+	// answer gets lost, which could cause a second crash, so its retries have to be
+	// off here. Fire returns an error only if the command was certainly refused. If
+	// it might have worked, after a timeout or a dropped connection, it returns nil
+	// and leaves the answer to Proof. If AWS refuses because of a daily limit, the
+	// error wraps ErrLimit.
 	Fire(ctx context.Context) error
 
 	// Proof waits until it can show that the crash really happened, and says how
