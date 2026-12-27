@@ -17,14 +17,15 @@ func TestKeepingUp(t *testing.T) {
 		replicas []replica
 		waiting  string // part of the error, or "" for healthy
 	}{
-		"close behind":       {[]replica{writer, reader}, ""},
-		"no reader yet":      {[]replica{writer}, "isn't replicating"},
-		"behind":             {with(func(r *replica) { r.lag = 1500 }), "1.5s behind"},
-		"silent":             {with(func(r *replica) { r.age = 300 }), "5m0s ago"},
-		"no lag reported":    {with(func(r *replica) { r.lag = -1 }), "hasn't reported"},
-		"no update time":     {with(func(r *replica) { r.age = -1 }), "hasn't reported"},
-		"old writer lingers": {[]replica{writer, {name: "aurora-2", writer: true}}, "calls itself the writer"},
-		"nothing at all":     {nil, "isn't replicating"},
+		"close behind":         {[]replica{writer, reader}, ""},
+		"no reader yet":        {[]replica{writer}, "isn't replicating"},
+		"behind":               {with(func(r *replica) { r.lag = 1500 }), "1.5s behind"},
+		"silent":               {with(func(r *replica) { r.age = 300 }), "5m0s ago"},
+		"quiet for 50 seconds": {with(func(r *replica) { r.age = 50 }), "50s ago"},
+		"no lag reported":      {with(func(r *replica) { r.lag = -1 }), "hasn't reported"},
+		"no update time":       {with(func(r *replica) { r.age = -1 }), "hasn't reported"},
+		"old writer lingers":   {[]replica{writer, {name: "aurora-2", writer: true}}, "calls itself the writer"},
+		"nothing at all":       {nil, "isn't replicating"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			err := keepingUp(c.replicas, "aurora-1", "aurora-2")

@@ -237,6 +237,16 @@ func TestDemotedDuringRead(t *testing.T) {
 		return err == nil && waiting
 	})
 	p.run(t, "ALTER SYSTEM SET default_transaction_read_only = on", "SELECT pg_reload_conf()")
+	// The reload is only asked for when that returns. Once a new connection is
+	// refused, the one that's reading has been told too.
+	eventually(t, "the server is read only", func() bool {
+		s, err := target.Open(within(t))
+		if err == nil {
+			s.Close()
+			return false
+		}
+		return strings.Contains(err.Error(), "read only")
+	})
 	if err := tx.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}

@@ -24,6 +24,10 @@ func TestOneRun(t *testing.T) {
 	settings := core.Defaults()
 	settings.WarmUp, settings.Settle, settings.Reread = 2*time.Second, 3*time.Second, 2*time.Second
 	settings.GiveUp = time.Minute
+	// Containers share this computer with other work, so a healthy write can take
+	// over a second. The default timeout would make that a failure before the crash.
+	settings.Writers, settings.Rate = 8, 400
+	settings.WriteTimeout = 10 * time.Second
 	batch := core.Batch{Target: "aurora", Setup: "default", Crash: core.InstanceCrash, Count: 1, Settings: settings}
 
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
@@ -55,10 +59,11 @@ func TestHealthyOnAWS(t *testing.T) {
 	p.run(t, auroraFunctions...)
 	p.run(t,
 		"CREATE TABLE replicas (server_id text, session_id text, replica_lag_in_msec float8, last_update_timestamp timestamptz)",
-		"INSERT INTO replicas VALUES ('aurora-1', 'MASTER_SESSION_ID', NULL, NULL), ('aurora-2', 'other', 15, now())",
+		"INSERT INTO replicas VALUES ('aurora-1', 'MASTER_SESSION_ID', NULL, NULL), ('aurora-2', 'other', 15, 'epoch')",
 		`CREATE FUNCTION aurora_replica_status()
 			RETURNS TABLE (server_id text, session_id text, replica_lag_in_msec float8, last_update_timestamp timestamptz)
-			LANGUAGE sql AS 'SELECT * FROM replicas'`,
+			LANGUAGE sql AS $$ SELECT server_id, session_id, replica_lag_in_msec,
+				CASE WHEN last_update_timestamp IS NOT NULL THEN clock_timestamp() END FROM replicas $$`,
 		"CREATE FUNCTION aurora_version() RETURNS text LANGUAGE sql AS $$ SELECT '17.11.0' $$")
 
 	made, _, err := New(t.Context(), p.config(p.c.Addr()))

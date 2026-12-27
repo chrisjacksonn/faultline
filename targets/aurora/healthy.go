@@ -9,8 +9,10 @@ import (
 )
 
 const (
-	maxLag       = time.Second // a reader this close can take over
-	maxStatusAge = time.Minute // older than this, the reader has stopped reporting
+	maxLag = time.Second // a reader this close can take over
+	// AWS's own example of this status is 1.8 seconds old. Past this, the reader
+	// has gone quiet, and its last lag says nothing about now.
+	maxStatusAge = 10 * time.Second
 )
 
 // replica is one instance as aurora_replica_status() sees it, from the writer.
@@ -54,10 +56,13 @@ func (t *target) Healthy(ctx context.Context) error {
 }
 
 func readReplicas(ctx context.Context, conn *pgx.Conn) ([]replica, error) {
-	// The writer's own lag and update time are NULL.
+	// The writer's own lag and update time are NULL. A report can arrive while
+	// this runs, and the reader's clock can be a little ahead, so the age is
+	// counted from clock_timestamp() and is never below 0, which -1 isn't.
 	rows, err := conn.Query(ctx, `SELECT server_id, session_id = 'MASTER_SESSION_ID',
 		coalesce(replica_lag_in_msec, -1)::float8,
-		coalesce(extract(epoch FROM now() - last_update_timestamp), -1)::float8
+		CASE WHEN last_update_timestamp IS NULL THEN -1
+			ELSE greatest(extract(epoch FROM clock_timestamp() - last_update_timestamp), 0) END::float8
 		FROM aurora_replica_status()`)
 	if err != nil {
 		return nil, err
