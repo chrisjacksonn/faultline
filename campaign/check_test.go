@@ -66,3 +66,31 @@ func TestCheckCommand(t *testing.T) {
 		}
 	}
 }
+
+// check is how anybody goes over a published log, so its line has to say what
+// somebody has to look at. Each case changes one line of the example log.
+func TestCheckSaysWhatToLookAt(t *testing.T) {
+	good, err := os.ReadFile(exampleLog(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := `{"t":900000000,"e":"read","p":2,"w":1,"k":2`
+	third := core.Value("fake-default-failover-0001", core.Write{W: 1, K: 2, N: 3})
+	for name, c := range map[string]struct{ old, new, says string }{
+		"missing in a stuck run": {`"s":"done"`, `"s":"stuck","err":"it didn't come back"`, "1 confirmed write missing"},
+		"a late write":           {last, last + `,"v":"` + third + `"`, "1 late write"},
+		"an untouched writer":    {`"e":"unknown","w":1,"k":1,"n":2,"err":"timed out"`, `"e":"ok","w":1,"k":1,"n":2`, "1 writer never noticed the crash"},
+	} {
+		text := strings.Replace(string(good), c.old, c.new, 1)
+		if text == string(good) {
+			t.Fatalf("%s: the log has no %s", name, c.old)
+		}
+		log := filepath.Join(t.TempDir(), "run.jsonl")
+		if err := os.WriteFile(log, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if got := command(t, "check", log); !strings.Contains(got, c.says) {
+			t.Errorf("%s: no %q in: %s", name, c.says, got)
+		}
+	}
+}
