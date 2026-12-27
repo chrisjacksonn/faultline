@@ -151,6 +151,9 @@ func parse(line []byte) (Record, error) {
 			return rec, fmt.Errorf("%s: %w", name, err)
 		}
 	}
+	if rec.E == EvStart && rec.T != 0 {
+		return rec, errors.New("t: a run starts at 0")
+	}
 	return rec, nil
 }
 

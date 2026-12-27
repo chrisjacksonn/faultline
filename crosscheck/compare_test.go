@@ -231,7 +231,8 @@ func setting(t *testing.T, name string, without int) int {
 	return n
 }
 
-func TestBothCheckersAgree(t *testing.T) {
+// needPython skips a test where there's nothing to compare the Go checker with.
+func needPython(t *testing.T) {
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skip("there's no python3 here, so there's nothing to compare the Go checker with")
 	}
@@ -239,13 +240,23 @@ func TestBothCheckersAgree(t *testing.T) {
 	if _, err := os.ReadFile("check.py"); err != nil {
 		t.Fatal(err)
 	}
-	seed, count := setting(t, "CROSSCHECK_SEED", 1), setting(t, "CROSSCHECK_LOGS", 300)
+}
 
+// build makes the faultline command, which is how the Go checker is run.
+func build(t *testing.T) string {
 	faultline := filepath.Join(t.TempDir(), "faultline")
 	run(t, "go", "build", "-o", faultline, "../cmd/faultline")
 	if t.Failed() {
 		t.FailNow()
 	}
+	return faultline
+}
+
+func TestBothCheckersAgree(t *testing.T) {
+	needPython(t)
+	seed, count := setting(t, "CROSSCHECK_SEED", 1), setting(t, "CROSSCHECK_LOGS", 300)
+
+	faultline := build(t)
 
 	// The logs that are judged as they are.
 	var whole []testLog
@@ -264,6 +275,7 @@ func TestBothCheckersAgree(t *testing.T) {
 	for i, data := range record(t) {
 		whole = append(whole, testLog{data, fmt.Sprintf("recorded log %d", i)})
 	}
+	// This one stays last, because it's too big to damage.
 	whole = append(whole, testLog{recordWithCommand(t, faultline, "old-value"), "faultline run"})
 
 	failed := &failures{count: map[string]int{}, smallest: map[string]testLog{}, text: map[string]string{}}

@@ -50,3 +50,19 @@ func TestReadLog(t *testing.T) {
 		}
 	}
 }
+
+// TestBrokenLines has lines that break the table in DESIGN.md. The golden logs have
+// more of them.
+func TestBrokenLines(t *testing.T) {
+	for what, line := range map[string]string{
+		"an end that doesn't say how":           `{"t":5,"e":"end"}`,
+		"a reason that isn't text":              `{"t":5,"e":"end","s":"failed","err":7}`,
+		"a time that isn't only digits":         `{"t":-0,"e":"beat"}`,
+		"a start without the number of writers": `{"t":0,"e":"start","run":{"id":"x","settings":{"reread":60000000000}}}`,
+		"a start that isn't at 0":               `{"t":1,"e":"start","run":{"id":"x","settings":{"writers":1,"reread":60000000000}}}`,
+	} {
+		if recs, err := ReadLog(strings.NewReader(line + "\n")); !errors.Is(err, ErrCut) || len(recs) > 0 {
+			t.Errorf("%s was read as %+v with the error %v, want no line and ErrCut", what, recs, err)
+		}
+	}
+}

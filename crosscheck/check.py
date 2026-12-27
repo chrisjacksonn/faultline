@@ -85,6 +85,8 @@ def parse(raw):
     if line.get(text) is not None and not has(line, text, str):
         return None
     if e == "start":
+        if line["t"] != 0:  # the table says so
+            return None
         run = line.get("run")
         if not has(line, "run", dict) or not has(run, "id", str) or not has(run, "settings", dict):
             return None

@@ -10,6 +10,11 @@
   "downtime": 5500000000,
   "worst": 7500000000,
   "total": 5500000000,
+  "writers": [
+    4500000000,
+    5500000000,
+    7500000000
+  ],
   "untouched": 0,
   "lost_writes": [
     {
@@ -23,5 +28,6 @@
       "n": 2
     }
   ],
+  "late_writes": null,
   "missing": 0
 }

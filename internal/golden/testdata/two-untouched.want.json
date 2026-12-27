@@ -1,0 +1,22 @@
+{
+  "shows": "two writers never had an unknown write",
+  "outcome": "valid",
+  "confirmed": 12,
+  "unknown": 1,
+  "keys": 6,
+  "lost": 0,
+  "lost_keys": 0,
+  "late": 0,
+  "downtime": 5500000000,
+  "worst": 7500000000,
+  "total": 0,
+  "writers": [
+    4500000000,
+    5500000000,
+    7500000000
+  ],
+  "untouched": 2,
+  "lost_writes": null,
+  "late_writes": null,
+  "missing": 0
+}

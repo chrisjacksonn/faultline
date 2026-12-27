@@ -10,7 +10,9 @@
   "downtime": 0,
   "worst": 0,
   "total": 0,
+  "writers": null,
   "untouched": 0,
   "lost_writes": null,
+  "late_writes": null,
   "missing": 1
 }

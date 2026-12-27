@@ -1,0 +1,18 @@
+{
+  "shows": "the start line is at 1 instead of 0, although nothing came before it",
+  "outcome": "invalid",
+  "confirmed": 0,
+  "unknown": 0,
+  "keys": 0,
+  "lost": 0,
+  "lost_keys": 0,
+  "late": 0,
+  "downtime": 0,
+  "worst": 0,
+  "total": 0,
+  "writers": null,
+  "untouched": 0,
+  "lost_writes": null,
+  "late_writes": null,
+  "missing": 0
+}

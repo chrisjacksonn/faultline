@@ -3,6 +3,7 @@ package checker
 import (
 	"bytes"
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/chrisjacksonn/faultline/internal/core"
@@ -13,7 +14,7 @@ import (
 func TestGolden(t *testing.T) {
 	for _, c := range golden.Cases() {
 		t.Run(c.Name, func(t *testing.T) {
-			res, _ := Check(bytes.NewReader(c.Log))
+			res, verdicts := Check(bytes.NewReader(c.Log))
 			if res.Outcome != c.Want.Outcome {
 				t.Fatalf("%s: got %s (%s), want %s", c.Shows, res.Outcome, res.Reason, c.Want.Outcome)
 			}
@@ -32,10 +33,24 @@ func TestGolden(t *testing.T) {
 			}
 			j := res.Judged
 			got := golden.Want{Outcome: res.Outcome, Confirmed: res.Confirmed, Unknown: res.Unknown, Keys: res.Keys, Lost: j.Lost,
-				LostKeys: j.LostKeys, Late: j.Late, Downtime: j.Downtime, Worst: j.Worst, Total: j.Total, Untouched: j.Untouched, LostWrites: j.LostWrites}
+				LostKeys: j.LostKeys, Late: j.Late, Downtime: j.Downtime, Worst: j.Worst, Total: j.Total, Writers: j.Writers, Untouched: j.Untouched,
+				LostWrites: called(verdicts, Lost), LateWrites: called(verdicts, Late)}
 			if !reflect.DeepEqual(got, c.Want) {
 				t.Errorf("%s:\n got %+v\nwant %+v", c.Shows, got, c.Want)
 			}
+			if !slices.Equal(j.LostWrites, got.LostWrites) {
+				t.Errorf("%s: the result lists %v as lost, and the verdicts say %v", c.Shows, j.LostWrites, got.LostWrites)
+			}
 		})
 	}
+}
+
+// called picks the writes that got this verdict.
+func called(verdicts []Verdict, class Class) (ids []core.Write) {
+	for _, v := range verdicts {
+		if v.Class == class {
+			ids = append(ids, v.Write)
+		}
+	}
+	return ids
 }

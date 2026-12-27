@@ -21,11 +21,15 @@ The JSON has the outcome (`valid`, `invalid` or `stuck`) and, unless the run is 
 1 2 4 lost
 ```
 
-The class is `confirmed`, `unknown`, `lost` or `late`. Only a valid run has writes to print. To compare the two checkers on one log by hand:
+The class is `confirmed`, `unknown`, `lost` or `late`. Only a valid run has writes to print.
+
+## Compare the two checkers on real logs
 
 ```
-diff <(go run ./cmd/faultline check --writes LOG) <(python3 crosscheck/check.py --writes LOG)
+CROSSCHECK_FILES="$PWD/runs-from-aws/*/*/*/logs/*.jsonl.gz" go test -count=1 -v -timeout 60m -run LogsFromOutside ./crosscheck
 ```
+
+It names each log on which they disagree about anything: valid, stuck or invalid, every number and the class of every write. Diffing what the two print with `--writes` isn't enough, because that shows no downtime, and nothing at all for a run that isn't valid.
 
 ## The test
 
@@ -39,6 +43,8 @@ CROSSCHECK_SEED=7 CROSSCHECK_LOGS=200000 go test -v -timeout 90m ./crosscheck
 
 The seed and a log's number decide how it's damaged. The recorded logs can differ a little from one run to the next, so when the checkers disagree, the test saves the smallest log of each kind and prints where.
 
+Another test takes one rule at a time out of `check.py`. Some log in `internal/golden` has to notice each time, or both checkers could have that rule wrong and still agree.
+
 ## What it must do
 
 - Follow DESIGN.md and nothing else. Never copy the Go checker: a difference between the two is only worth something if they were written apart.
@@ -47,9 +53,11 @@ The seed and a log's number decide how it's damaged. The recorded logs can diffe
 
 ## What it has found
 
-Writing the same checker twice found one mistake in the Go checker and six places where two careful people could read DESIGN.md differently. The mistake is fixed, the page settles all six, and each of them has a log in `internal/golden`.
+Writing the same checker twice found three mistakes in the Go checker and six places where two careful people could read DESIGN.md differently. The mistakes are fixed, the page settles all six, and each of them has a log in `internal/golden`.
 
-- **The mistake:** a line with another `e` has to be skipped, but the Go checker read a field called `E` on it as its `e`. A note could have ended the run.
+- **An `E` that isn't an `e`:** a line with another `e` has to be skipped, but the Go checker read a field called `E` on it as its `e`. A note could have ended the run.
+- **A `start` line at another time than 0** is damage, because the table says `t` is 0. The Go checker accepted it.
+- **A value with a write number too big for 64 bits** and the right checksum is a write that was never sent, so the run is invalid. The Go checker took it for a broken value and counted lost writes. The tool never writes such a log.
 - **Is a late write also a confirmed one?** Yes. A list with one word per write says `late`.
 - **Is `"v":null` a damaged line or a missing field?** A missing field.
 - **A read finds write 0, with the right checksum. Did it find nothing?** No. Nobody ever sends write 0, so the tool has a bug and the run is invalid. The other answer would have been a lost write.
@@ -57,8 +65,8 @@ Writing the same checker twice found one mistake in the Go checker and six place
 - **Is a read number 0 a missing read or a contradiction?** A contradiction, so the writes that are missing aren't counted either.
 - **How many confirmed writes are missing in a run that can't be judged?** The page didn't say what that number was.
 
-The page doesn't say what the counts of a damaged log should be, so they're only compared for logs that are whole and don't contradict themselves. Two more differences come from the languages and don't matter: zero bytes or other junk after the end of a gzip file, and numbers that don't fit in 64 bits.
+The page doesn't say what the counts of a damaged log should be, so they're only compared for logs that are whole and don't contradict themselves. One more difference comes from the languages and doesn't matter: zero bytes or other junk after the end of a gzip file.
 
 ## What only a real account can show
 
-The comparison has only seen handmade logs and logs of the pretend database. Running both checkers on the logs of the real campaign is what will show that they agree about those.
+The comparison has only seen handmade logs and logs of the pretend database. Running the command above on the logs of the real campaign is what will show that they agree about those.

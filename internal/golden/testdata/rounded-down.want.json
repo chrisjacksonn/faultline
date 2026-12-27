@@ -1,0 +1,23 @@
+{
+  "shows": "the average of the middle two ends in half a nanosecond, which is rounded down",
+  "outcome": "valid",
+  "confirmed": 16,
+  "unknown": 4,
+  "keys": 8,
+  "lost": 0,
+  "lost_keys": 0,
+  "late": 0,
+  "downtime": 6250000001,
+  "worst": 7500000000,
+  "total": 6250000001,
+  "writers": [
+    4500000000,
+    5500000000,
+    7500000000,
+    7000000003
+  ],
+  "untouched": 0,
+  "lost_writes": null,
+  "late_writes": null,
+  "missing": 0
+}

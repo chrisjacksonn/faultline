@@ -271,6 +271,9 @@ doesn't know is an error now.
 rule gives STOP, because nothing was lost and no downtime was twice the other. A typo in
 a path would have ended the project. Now it refuses to answer without results.
 
+It came back in another form. A folder where every run had failed isn't empty, so it
+gave STOP too. STOP now needs at least one valid run of each database.
+
 ### The terminal leaks too
 
 Logs leave out addresses, passwords and account numbers. The errors that the command
@@ -340,3 +343,71 @@ stopped and left six things behind. Now it says what failed and goes on.
 It doesn't prove that AWS does the same. moto is wrong about some things, for example
 about what happens to a route table when its subnet is deleted, and there the rehearsal
 went by the AWS documentation instead.
+
+### Two sessions, one name
+
+The guide for AWS says to keep each session in a folder of its own and to give them all to
+one report. Every folder counts its runs from 1, so the first run of both sessions was
+called `aurora-default-failover-0001`, and the report refused them, because it looked like
+one run that would be counted twice.
+
+That was the lucky way to find out. A run's name is also in all of its keys. When a second
+run with the same name was started on the same database, and stopped after 5 seconds, the
+first one came out valid with about 1,760 of its 2,010 confirmed writes lost. The database
+had done nothing wrong. There's a check for a second run, but it compares names. Now every
+name ends in five random characters, such as `aurora-default-failover-0007-k7q2m`.
+
+### 502 isn't 500
+
+One test makes Redis lose exactly 500 writes. It promotes the replica, lets the old primary
+confirm 500 more, and kills it. The checker said 502, and the next time 504. It was right.
+A few writes were already on their way when the replica was promoted, and the test hadn't
+counted them. Now it waits until nothing is on its way, and compares the list of lost
+writes instead of only how many there are.
+
+### A primary that isn't ready
+
+After a failover, a node says that it's the primary now. In a cluster it can go on turning
+writes away for about 2 more seconds, with the error CLUSTERDOWN. The tool looked for the
+first node that calls itself the primary, so it would have sent all its writers there to
+collect errors. Now it also asks whether the cluster is up.
+
+### Nearly in plain text
+
+The Redis library tries again in the background after a failed connection, whatever its
+settings say. So each connection gets its own function that connects, and it works only
+once. In the first version for MemoryDB that function was never handed over when TLS was on,
+and everything would have crossed the network in plain text, the password included. A test
+that expects TLS failed before anything had used it.
+
+### The biggest loss looked like a second run
+
+Two runs on one database at the same time would see each other's work as damage. So every
+run writes its name to a key of its own, and if another name is there at the end, the run
+is invalid.
+
+Now say the failover goes to a standby that stopped copying before the run began. That's
+the biggest loss there is, because everything the run wrote is gone. But the key has an
+earlier run's name in it then. In a test, 303 lost writes were filed under "another run was
+using this database", and the results didn't mention them. Now the key holds a time and a
+checksum too. Only a name that's undamaged and newer than our own is a second run. Anything
+else was the database, and it's judged.
+
+### What the hand-worked logs didn't notice
+
+The checker is tested on small logs whose answers were worked out by hand. There were 99 of
+them, and that looked thorough until the checker was broken on purpose: 54 broken versions
+still got every log right. One counted downtime from the proof of the crash, not from the
+crash command. In a run where the proof came late it said 0 seconds instead of 5.5.
+
+51 more logs notice all of them. Working out their answers also turned up two real mistakes.
+The checker took a log whose clock didn't start at 0, and it called a write lost when its
+number was too big to be one of ours. The first fix for that was wrong too, and the logs
+caught it a minute later.
+
+### A slow disk looks like a slow database
+
+The beat shows when the tool freezes. It didn't show a disk that takes a little long for
+every single line. A writer waits for the log twice between two confirmed writes, and a beat
+only once. So with 45 milliseconds a line, 0.2 seconds without a database came out as up to
+1.9, and no beat was missing. Now a line that takes longer than half a second ends the run.

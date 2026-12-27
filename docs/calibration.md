@@ -83,6 +83,6 @@ A stall of less than a second goes unnoticed, and downtime can be wrong by as mu
 
 Every number comes from a log, so one mistake in the checker would be a mistake in every result. That's why there are two, in two languages. The one in Python was written from [DESIGN.md](../DESIGN.md) without looking at the one in Go.
 
-`go test ./crosscheck` gives both the same logs, and they have to agree on the outcome, every number and what became of every write. They do, on 99 logs that were worked out by hand and on 7,500 damaged ones, with lines dropped, repeated, swapped or changed, times moved, or the file cut somewhere.
+`go test ./crosscheck` gives both the same logs, and they have to agree on the outcome, every number and what became of every write. They do, on 150 logs that were worked out by hand and on 7,500 damaged ones, with lines dropped, repeated, swapped or changed, times moved, or the file cut somewhere.
 
-Getting there turned up one mistake in the Go checker and six places in DESIGN.md that could be read two ways. [All of them are listed](../crosscheck/README.md#what-it-has-found).
+Getting there turned up three mistakes in the Go checker and six places in DESIGN.md that could be read two ways. [All of them are listed](../crosscheck/README.md#what-it-has-found).

@@ -1,0 +1,22 @@
+{
+  "shows": "the crash line is further down than lines that came after it",
+  "outcome": "valid",
+  "confirmed": 12,
+  "unknown": 3,
+  "keys": 6,
+  "lost": 0,
+  "lost_keys": 0,
+  "late": 0,
+  "downtime": 5500000000,
+  "worst": 7500000000,
+  "total": 5500000000,
+  "writers": [
+    4500000000,
+    5500000000,
+    7500000000
+  ],
+  "untouched": 0,
+  "lost_writes": null,
+  "late_writes": null,
+  "missing": 0
+}

@@ -1,6 +1,7 @@
 package core
 
 import (
+	"math"
 	"strings"
 	"testing"
 )
@@ -18,7 +19,7 @@ func TestValue(t *testing.T) {
 	for i := range len(v) {
 		b := []byte(v)
 		b[i] ^= 1
-		if n, ok := WriteOf(run, 1, 2, string(b)); ok {
+		if n, ok := WriteOf(run, 1, 2, string(b)); n != 0 || ok {
 			t.Errorf("changing byte %d still reads as write %d: %q", i, n, b)
 		}
 	}
@@ -31,12 +32,20 @@ func TestValue(t *testing.T) {
 			t.Errorf("WriteOf(%q) = %d, want nothing", bad, n)
 		}
 	}
-	// Nobody sends write 0, and the checker has to be able to say so.
-	if n, ok := WriteOf(run, 1, 2, Value(run, Write{1, 2, 0})); n != 0 || !ok {
-		t.Errorf("WriteOf of write 0 = %d, %v, want 0, true", n, ok)
+	// Nobody sends write 0 or one with 30 digits, and the checker has to be able to say so.
+	number := func(digits string) (int, bool) {
+		text := Key(run, 1, 2) + "/" + digits
+		return WriteOf(run, 1, 2, text+"/"+checksum(text))
 	}
-	// The checksum is right here, but Value never writes a number with a zero in front.
-	if _, ok := WriteOf(run, 1, 2, run+"/1/2/04/"+strings.Repeat("0", 8)); ok {
-		t.Error("a number with a leading zero was accepted")
+	for digits, want := range map[string]int{"0": 0, "4": 4, strings.Repeat("9", 30): math.MaxInt} {
+		if n, ok := number(digits); n != want || !ok {
+			t.Errorf("WriteOf of write %s = %d, %v, want %d, true", digits, n, ok, want)
+		}
+	}
+	// These have the right checksum, but Value never writes a number like that.
+	for _, digits := range []string{"", "04", "00", "+4", "-4", "4_0", "0x4", "4.0", "٤"} {
+		if n, ok := number(digits); ok {
+			t.Errorf("%q was read as write %d", digits, n)
+		}
 	}
 }

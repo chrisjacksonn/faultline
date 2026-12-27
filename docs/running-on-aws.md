@@ -182,13 +182,12 @@ folder of its own, and `report` takes them all together.
 `check` works out every number again from the raw log. git ignores `runs-from-aws`:
 the logs hold no addresses, but the settings saved in the next step do.
 
-The second checker, in Python, has to say the same about every write. This prints the
-logs where it doesn't, so it should print nothing:
+The second checker, in Python, has to get the same outcome, numbers and lost writes from
+every log. This names each log where it doesn't:
 
 ```
-for log in runs-from-aws/$stack/*/*/logs/*.jsonl.gz; do
-  cmp -s <(bin/faultline check --writes "$log") <(python3 crosscheck/check.py --writes "$log") || echo "$log"
-done
+CROSSCHECK_FILES="$PWD/runs-from-aws/$stack/*/*/logs/*.jsonl.gz" \
+  go test -count=1 -v -timeout 60m -run LogsFromOutside ./crosscheck
 ```
 
 Go or stop, with one folder for each database:

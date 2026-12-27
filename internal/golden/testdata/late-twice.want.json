@@ -1,0 +1,33 @@
+{
+  "shows": "gone on two reads and back on the third is still one late write each",
+  "outcome": "valid",
+  "confirmed": 12,
+  "unknown": 3,
+  "keys": 6,
+  "lost": 0,
+  "lost_keys": 0,
+  "late": 2,
+  "downtime": 5500000000,
+  "worst": 7500000000,
+  "total": 5500000000,
+  "writers": [
+    4500000000,
+    5500000000,
+    7500000000
+  ],
+  "untouched": 0,
+  "lost_writes": null,
+  "late_writes": [
+    {
+      "w": 3,
+      "k": 2,
+      "n": 4
+    },
+    {
+      "w": 3,
+      "k": 2,
+      "n": 5
+    }
+  ],
+  "missing": 0
+}

@@ -1,0 +1,33 @@
+{
+  "shows": "a value from another key of the same writer counts as nothing",
+  "outcome": "valid",
+  "confirmed": 12,
+  "unknown": 3,
+  "keys": 6,
+  "lost": 2,
+  "lost_keys": 1,
+  "late": 0,
+  "downtime": 5500000000,
+  "worst": 7500000000,
+  "total": 5500000000,
+  "writers": [
+    4500000000,
+    5500000000,
+    7500000000
+  ],
+  "untouched": 0,
+  "lost_writes": [
+    {
+      "w": 1,
+      "k": 1,
+      "n": 1
+    },
+    {
+      "w": 1,
+      "k": 1,
+      "n": 2
+    }
+  ],
+  "late_writes": null,
+  "missing": 0
+}

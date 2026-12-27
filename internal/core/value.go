@@ -29,23 +29,26 @@ func Key(run string, w, k int) string {
 // a CRC-32 checksum of the text before it as eight hex digits.
 func Value(run string, id Write) string {
 	s := Key(run, id.W, id.K) + "/" + strconv.Itoa(id.N)
-	return fmt.Sprintf("%s/%08x", s, crc32.ChecksumIEEE([]byte(s)))
+	return s + "/" + checksum(s)
 }
 
 // WriteOf returns the write number inside a value that was read back from writer
 // w's kth key. It returns false if the text isn't exactly what Value makes for
 // that key, which means the value is corrupted or belongs to another key. Write 0
-// comes back as it is: nobody ever sends it, so finding it means a bug in the tool
-// and not a loss.
+// and a number too big for an int, which comes back as the biggest int, are fine
+// here: nobody ever sends them, so finding one means a bug in the tool and not a loss.
 func WriteOf(run string, w, k int, value string) (n int, ok bool) {
 	rest, ok := strings.CutPrefix(value, Key(run, w, k)+"/")
 	if !ok {
 		return 0, false
 	}
-	num, _, _ := strings.Cut(rest, "/")
-	n, err := strconv.Atoi(num)
-	if err != nil || n < 0 || value != Value(run, Write{W: w, K: k, N: n}) {
+	num, sum, _ := strings.Cut(rest, "/")
+	digits := num != "" && strings.Trim(num, "0123456789") == "" && (num[0] != '0' || num == "0")
+	if !digits || sum != checksum(value[:len(value)-len(sum)-1]) {
 		return 0, false
 	}
+	n, _ = strconv.Atoi(num)
 	return n, true
 }
+
+func checksum(text string) string { return fmt.Sprintf("%08x", crc32.ChecksumIEEE([]byte(text))) }

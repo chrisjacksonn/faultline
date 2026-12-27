@@ -9,7 +9,7 @@ Faultline writes to a database, crashes it on purpose, and answers two questions
 3. After 10 seconds of clean writing, send the crash command and keep writing.
 4. A write that fails or takes longer than 1 second is unknown. Its writer drops the connection and needs a new one. The writers that wait share one try every 0.1 seconds, so they can't overload a server that's only just back, and each try looks up which server takes writes now. Once one of them has a write confirmed, the others try at once. Each carries on with a new key, so a late write can't land on top of a confirmed one.
 5. Stop writing once the crash is proven, every writer has noticed it, and none has had an unknown write for 30 seconds. Stop after 15 minutes in any case. If some writer hasn't had a write confirmed for 30 seconds by then, the run is stuck.
-6. Read every key back. Wait for the standby to be healthy too, at least 60 seconds and at most 15 minutes, and read everything again in case the failover undid itself. If a confirmed write is gone, read once more 60 seconds later, so one stale answer can't look like a loss.
+6. Read every key back. Wait for the standby to be healthy too, at least 60 seconds and at most 15 minutes, and read everything again in case the failover undid itself. If a confirmed write is gone, that answer may just have been stale, so read once more 60 seconds later. The last read decides.
 7. Judge the log, save a small summary, and move the cleanup deadline on AWS to 4 hours from now.
 
 Nothing ever sends a write twice, not even the database driver. A checker doesn't need these numbers. It only goes by the log.
@@ -50,10 +50,12 @@ Here is a run with one writer, without its `beat` lines and most of its first li
 {"t":44020000000,"e":"read","w":1,"k":2,"p":1,"v":"aurora-default-failover-0007/1/2/4/a25990f8"}
 {"t":104030000000,"e":"read","w":1,"k":1,"p":2,"v":"aurora-default-failover-0007/1/1/3/3e7bbb02"}
 {"t":104030000000,"e":"read","w":1,"k":2,"p":2}
-{"t":104040000000,"e":"end","s":"done"}
+{"t":164040000000,"e":"read","w":1,"k":1,"p":3,"v":"aurora-default-failover-0007/1/1/3/3e7bbb02"}
+{"t":164040000000,"e":"read","w":1,"k":2,"p":3}
+{"t":164050000000,"e":"end","s":"done"}
 ```
 
-Write 3 is unknown. It was saved after all, which is fine. Write 4 was there on the first read and gone on the second, so it's lost. Downtime is 14.01 - 9.51 = 4.5 seconds.
+Write 3 is unknown. It was saved after all, which is fine. Write 4 was there on the first read and gone on the last, so it's lost. Downtime is 14.01 - 9.51 = 4.5 seconds.
 
 ## Confirmed, unknown, lost
 

@@ -53,12 +53,12 @@
 {"t":19000000000,"e":"beat"}
 {"t":20000000000,"e":"beat"}
 {"t":20000000000,"e":"read","w":1,"k":1,"p":1,"v":"fake-default-failover-0001/1/1/2/1813b340"}
+{"t":20000000000,"e":"read","w":1,"k":1,"p":1,"v":"fake-default-failover-0001/1/1/2/1813b340"}
 {"t":20000000000,"e":"read","w":1,"k":2,"p":1,"v":"fake-default-failover-0001/1/2/5/843198ba"}
 {"t":20000000000,"e":"read","w":2,"k":1,"p":1,"v":"fake-default-failover-0001/2/1/2/5fb3c990"}
 {"t":20000000000,"e":"read","w":2,"k":2,"p":1,"v":"fake-default-failover-0001/2/2/5/c391e26a"}
 {"t":20000000000,"e":"read","w":3,"k":1,"p":1,"v":"fake-default-failover-0001/3/1/2/62d3e020"}
 {"t":20000000000,"e":"read","w":3,"k":2,"p":1,"v":"fake-default-failover-0001/3/2/5/fef1cbda"}
-{"t":20500000000,"e":"read","w":1,"k":1,"p":1,"v":"fake-default-failover-0001/1/1/2/1813b340"}
 {"t":21000000000,"e":"beat"}
 {"t":22000000000,"e":"beat"}
 {"t":23000000000,"e":"beat"}
