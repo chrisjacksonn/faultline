@@ -4,6 +4,10 @@ import (
 	"context"
 	"slices"
 	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/aws/aws-sdk-go-v2/service/iam"
 )
 
 const arn = "arn:aws:"
@@ -64,5 +68,73 @@ func TestHalfAListIsNoList(t *testing.T) {
 		if got, err := f.clients().list(context.Background()); err == nil || got != nil {
 			t.Errorf("%s throttled: got %v and %v", method, got, err)
 		}
+	}
+}
+
+// deafIAM doesn't answer one of the calls that make the list.
+type deafIAM struct {
+	iamAPI
+	to string
+}
+
+func (d deafIAM) ListRoles(ctx context.Context, in *iam.ListRolesInput, _ ...func(*iam.Options)) (*iam.ListRolesOutput, error) {
+	if d.to == "ListRoles" {
+		return nil, throttled
+	}
+	return d.iamAPI.ListRoles(ctx, in)
+}
+
+func (d deafIAM) ListRoleTags(ctx context.Context, in *iam.ListRoleTagsInput, _ ...func(*iam.Options)) (*iam.ListRoleTagsOutput, error) {
+	if d.to == "ListRoleTags" {
+		return nil, throttled
+	}
+	return d.iamAPI.ListRoleTags(ctx, in)
+}
+
+func (d deafIAM) ListInstanceProfiles(ctx context.Context, in *iam.ListInstanceProfilesInput, _ ...func(*iam.Options)) (*iam.ListInstanceProfilesOutput, error) {
+	if d.to == "ListInstanceProfiles" {
+		return nil, throttled
+	}
+	return d.iamAPI.ListInstanceProfiles(ctx, in)
+}
+
+func (d deafIAM) ListInstanceProfileTags(ctx context.Context, in *iam.ListInstanceProfileTagsInput, _ ...func(*iam.Options)) (*iam.ListInstanceProfileTagsOutput, error) {
+	if d.to == "ListInstanceProfileTags" {
+		return nil, throttled
+	}
+	return d.iamAPI.ListInstanceProfileTags(ctx, in)
+}
+
+// A stack whose tags were half moved is only safe if the cleanup sees all of it.
+// Here one thing has the new deadline, and it's in the part that can't be read.
+func TestNothingIsDeletedFromHalfAList(t *testing.T) {
+	for call, kind := range map[string]string{
+		"GetResources":            "rds:cluster", // the second page of it
+		"ListRoles":               "iam:role",
+		"ListRoleTags":            "iam:role",
+		"ListInstanceProfiles":    "iam:instance-profile",
+		"ListInstanceProfileTags": "iam:instance-profile",
+	} {
+		t.Run(call, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := &fake{}
+				for _, id := range []string{"faultline-aurora-1", "faultline-aurora-2"} { // a page
+					f.make("rds:db", id, "aurora", from(-time.Hour))
+				}
+				f.make(kind, "faultline-aurora", "aurora", from(3*time.Hour))
+				c := f.clients()
+				if call == "GetResources" {
+					f.fail = map[string][]error{call: {nil, throttled}}
+				} else {
+					c.iam = deafIAM{c.iam, call}
+				}
+				if _, err := deleteExpired(t.Context(), c, t.Output()); err == nil {
+					t.Error("no error, so nobody knows that the list was cut short")
+				}
+				if len(f.calls) > 0 {
+					t.Errorf("the stack has 3 hours left, and yet: %q", f.calls)
+				}
+			})
+		})
 	}
 }

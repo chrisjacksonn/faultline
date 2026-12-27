@@ -9,6 +9,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/aws/aws-sdk-go-v2/service/iam"
 )
 
 // make puts a thing of one kind in a stack, with the ARN AWS would give it.
@@ -312,4 +314,88 @@ func TestAServerThatNeverGoesMakesNoise(t *testing.T) {
 			t.Error("hours past its deadline, still there, and no error")
 		}
 	})
+}
+
+// listedIAM still lists roles and profiles that every other call can't find, as
+// when another cleanup deletes them at the same time.
+type listedIAM struct {
+	iamAPI
+	list iamAPI
+}
+
+func (l listedIAM) ListRoles(ctx context.Context, in *iam.ListRolesInput, _ ...func(*iam.Options)) (*iam.ListRolesOutput, error) {
+	return l.list.ListRoles(ctx, in)
+}
+
+func (l listedIAM) ListRoleTags(ctx context.Context, in *iam.ListRoleTagsInput, _ ...func(*iam.Options)) (*iam.ListRoleTagsOutput, error) {
+	return l.list.ListRoleTags(ctx, in)
+}
+
+func (l listedIAM) ListInstanceProfiles(ctx context.Context, in *iam.ListInstanceProfilesInput, _ ...func(*iam.Options)) (*iam.ListInstanceProfilesOutput, error) {
+	return l.list.ListInstanceProfiles(ctx, in)
+}
+
+func (l listedIAM) ListInstanceProfileTags(ctx context.Context, in *iam.ListInstanceProfileTagsInput, _ ...func(*iam.Options)) (*iam.ListInstanceProfileTagsOutput, error) {
+	return l.list.ListInstanceProfileTags(ctx, in)
+}
+
+// The tagging service goes on listing things after they were deleted. The
+// cleanup has to see through that for every kind, or faultline sweep
+// --delete-expired never ends and the Lambda fails for nothing.
+func TestWhatIsGoneButStillListedIsNotLeft(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		listed, nothing := &fake{}, &fake{}
+		past := from(-3 * time.Hour) // overdue, so a mistake here is an error too
+		databases(listed, past)
+		network(listed, "all", past)
+		extras(listed, "all", past)
+		c := nothing.clients()
+		c.tagging = fakeTagging{listed}
+		c.iam = listedIAM{iamAPI: c.iam, list: fakeIAM{listed}}
+
+		if left, err := deleteExpired(t.Context(), c, t.Output()); left != 0 || err != nil {
+			t.Errorf("%d of %d things that are gone count as left: %v", left, len(listed.things), err)
+		}
+		var out strings.Builder
+		start := time.Now()
+		if err := sweep(t.Context(), c, true, &out); err != nil || time.Since(start) != 0 {
+			t.Errorf("sweep took %s for nothing: %v", time.Since(start), err)
+		}
+		if !strings.Contains(out.String(), "Nothing past its deadline is left.") {
+			t.Errorf("sweep doesn't say that it's done:\n%s", out.String())
+		}
+	})
+}
+
+// A role can also go between the list of roles and the question about its tags,
+// when two cleanups run at once. That's no reason to delete nothing.
+func TestARoleThatGoesWhileItIsListed(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f, before := &fake{}, &fake{}
+		f.make("rds:db", "faultline-aurora-1", "aurora", from(-time.Hour))
+		before.make("iam:role", "faultline-aurora-runner", "aurora", from(-time.Hour))
+		before.make("iam:instance-profile", "faultline-aurora-runner", "aurora", from(-time.Hour))
+		c := f.clients()
+		c.iam = goingIAM{c.iam, fakeIAM{before}}
+		if _, err := deleteExpired(t.Context(), c, t.Output()); err != nil {
+			t.Error(err)
+		}
+		if len(f.things) > 0 {
+			t.Error("the database is still there")
+		}
+	})
+}
+
+// goingIAM lists the roles and profiles of a moment ago.
+type goingIAM struct {
+	iamAPI
+	before iamAPI
+}
+
+func (g goingIAM) ListRoles(ctx context.Context, in *iam.ListRolesInput, _ ...func(*iam.Options)) (*iam.ListRolesOutput, error) {
+	return g.before.ListRoles(ctx, in)
+}
+
+func (g goingIAM) ListInstanceProfiles(ctx context.Context, in *iam.ListInstanceProfilesInput, _ ...func(*iam.Options)) (*iam.ListInstanceProfilesOutput, error) {
+	return g.before.ListInstanceProfiles(ctx, in)
 }

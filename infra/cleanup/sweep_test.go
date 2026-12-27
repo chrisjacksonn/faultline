@@ -167,3 +167,19 @@ func TestSweepGivesUpOnAListThatKeepsFailing(t *testing.T) {
 		}
 	})
 }
+
+// Sweep may only say that it's done when it is. A stack that it left alone
+// because of a mistake may well be past its deadline.
+func TestSweepDoesNotSayDoneAfterAMistake(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := &fake{}
+		f.make("rds:db", "faultline-aurora-1", "aurora", "yesterday")
+		var out strings.Builder
+		if err := sweep(t.Context(), f.clients(), true, &out); err == nil {
+			t.Error("no error")
+		}
+		if strings.Contains(out.String(), "Nothing past its deadline is left.") {
+			t.Errorf("says that it's done, with a database still there:\n%s", out.String())
+		}
+	})
+}

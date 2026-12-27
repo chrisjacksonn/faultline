@@ -102,6 +102,14 @@ locals {
         Condition = local.ours
       },
       {
+        # AWS lists a snapshot as required for this call, even when none is
+        # made. Alone this allows nothing: the cluster has to be allowed too.
+        Sid      = "DeleteClusterWithoutSnapshot"
+        Effect   = "Allow"
+        Action   = ["rds:DeleteDBCluster"]
+        Resource = ["arn:aws:rds:*:*:cluster-snapshot:*"]
+      },
+      {
         Sid      = "DeleteBuckets"
         Effect   = "Allow"
         Action   = local.bucket_actions
