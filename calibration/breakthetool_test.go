@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -95,7 +96,9 @@ func (c *command) shows(t *testing.T, file func() string, text string) bool {
 
 // startUntil starts the command and waits until its first run has logged the
 // line. On a very busy computer that run can end before it gets there, and then
-// there's nothing to break, so it starts over.
+// there's nothing to break, so it starts over. That's only when the command ended
+// well and its first run says that the computer was busy. A command that crashed
+// is a bug, even if it wouldn't crash the next time.
 func startUntil(t *testing.T, binary, line string) *command {
 	t.Helper()
 	for try := 1; ; try++ {
@@ -103,8 +106,8 @@ func startUntil(t *testing.T, binary, line string) *command {
 		if c.shows(t, c.log, line) {
 			return c
 		}
-		if try == 3 {
-			t.Fatalf("no first run got as far as %s:\n%s", line, c.output.String())
+		if !c.ProcessState.Success() || c.result() == "the result" || !again(try, readResultFile(t, c.result())) {
+			t.Fatalf("no first run got as far as %s, and the command %s:\n%s", line, c.ProcessState, c.output.String())
 		}
 		t.Logf("try %d never got as far as %s, so another:\n%s", try, line, c.output.String())
 	}
@@ -191,6 +194,47 @@ func TestBreakTheTool(t *testing.T) {
 		t.Parallel()
 		fullDisk(t, binary)
 	})
+}
+
+// crashesOnce is a faultline command with a bug that only shows now and then, as a race
+// does: the first time, it crashes before its run has logged a line. The next time it
+// gets as far as it should. $5 is the --out folder.
+const crashesOnce = `#!/bin/sh
+if mkdir "$0.first" 2>/dev/null; then
+	echo "fatal error: concurrent map writes" >&2
+	exit 2
+fi
+mkdir -p "$5/logs"
+echo '{"t":0,"e":"ok"}' >"$5/logs/fake-default-failover-0001-again.jsonl"
+exec sleep 30
+`
+
+// TestCrashOfTheToolIsNoStall has a tool that crashes all by itself. The tests that break
+// the tool start over if a busy computer spoiled its first run, and a crash mustn't look
+// like that.
+//
+// They fail the test they're called from. So this one runs itself once more, and looks at
+// how that ends.
+func TestCrashOfTheToolIsNoStall(t *testing.T) {
+	const inside = "FAULTLINE_CRASHED_TOOL"
+	if os.Getenv(inside) != "" {
+		tool := filepath.Join(t.TempDir(), "faultline")
+		if err := os.WriteFile(tool, []byte(crashesOnce), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		startUntil(t, tool, `"e":"ok"`)
+		return
+	}
+	t.Parallel()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	again := exec.CommandContext(t.Context(), self, "-test.v", "-test.run", "^"+t.Name()+"$")
+	again.Env = append(os.Environ(), inside+"=1")
+	if out, err := again.CombinedOutput(); err == nil {
+		t.Errorf("the faultline command crashed, and the tests carry on as if the computer had been busy:\n%s", out)
+	}
 }
 
 // busyOnce is the faultline command on a computer that's too busy during the first run:
@@ -341,7 +385,12 @@ func killed(t *testing.T, binary, line string) {
 // again says whether a test needs another run, because the computer was so busy that
 // it held this one up for a second all by itself. It gives up after a few.
 func again(try int, res core.Result) bool {
-	busy := strings.Contains(res.Reason, "for the log") || strings.Contains(res.Reason, "without a beat")
+	busy := slices.ContainsFunc([]string{
+		"for the log",
+		"without a beat",
+		"a write failed before the crash",
+		"a write was unknown before the crash command",
+	}, func(sign string) bool { return strings.Contains(res.Reason, sign) })
 	return busy && try < 4
 }
 
