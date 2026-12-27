@@ -39,6 +39,7 @@ func Main(ctx context.Context, parts Parts, args []string, stdout, stderr io.Wri
 	commands["run"] = Command{"crash a database again and again, and judge every crash", parts.run}
 	commands["check"] = Command{"judge raw logs again", check}
 	commands["report"] = Command{"print the results table", report}
+	commands["decide"] = Command{"the go or stop test for two databases", decide}
 
 	if len(args) == 0 || commands[args[0]].Run == nil {
 		fmt.Fprintln(stderr, "usage: faultline COMMAND [flags]")
