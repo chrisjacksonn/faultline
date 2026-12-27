@@ -84,7 +84,8 @@ type Batch struct {
 	Target   string    `json:"target"`
 	Setup    string    `json:"setup"`
 	Crash    CrashType `json:"crash"`
-	Count    int       `json:"count"` // how many valid or stuck runs to end up with; invalid runs are kept but don't count
+	Copy     int       `json:"copy,omitempty"` // tells apart databases with the same setup that run side by side, from 1; 0 if there's only one
+	Count    int       `json:"count"`          // how many valid or stuck runs to end up with; invalid runs are kept but don't count
 	Settings Settings  `json:"settings"`
 }
 
@@ -105,12 +106,24 @@ func (b Batch) Validate() error {
 	if b.Count < 1 {
 		return fmt.Errorf("count has to be at least 1, got %d", b.Count)
 	}
+	if b.Copy < 0 {
+		return fmt.Errorf("copy can't be negative, got %d", b.Copy)
+	}
 	return b.Settings.Validate(b.Target)
 }
 
 // Name is the part of the run ID that all runs in this batch share.
 func (b Batch) Name() string {
-	return fmt.Sprintf("%s-%s-%s", b.Target, b.Setup, b.Crash)
+	name := fmt.Sprintf("%s-%s-%s", b.Target, b.Setup, b.Crash)
+	if b.Copy > 0 {
+		name += fmt.Sprintf("-%d", b.Copy)
+	}
+	return name
+}
+
+// Run fills in what is known about the nth run before it starts.
+func (b Batch) Run(n int, tool string) RunInfo {
+	return RunInfo{Format: Format, ID: b.RunID(n), Target: b.Target, Setup: b.Setup, Crash: b.Crash, Copy: b.Copy, Tool: tool, Settings: b.Settings}
 }
 
 // RunID names the nth run of this batch, counting from 1. Numbers are never used

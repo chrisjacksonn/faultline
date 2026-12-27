@@ -17,8 +17,9 @@ type RunInfo struct {
 	Target   string    `json:"target"`
 	Setup    string    `json:"setup"`
 	Crash    CrashType `json:"crash"`
-	Started  time.Time `json:"started"` // UTC, only for people
-	Tool     string    `json:"tool"`    // the version of Faultline that ran it
+	Copy     int       `json:"copy,omitempty"` // which of several databases with the same setup, from 1
+	Started  time.Time `json:"started"`        // UTC, only for people
+	Tool     string    `json:"tool"`           // the version of Faultline that ran it
 	Settings Settings  `json:"settings"`
 	Info     Info      `json:"info"`
 }

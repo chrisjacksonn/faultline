@@ -1,5 +1,3 @@
-// Package campaign is the faultline command. It runs batches of crashes one
-// after another and judges each one.
 package campaign
 
 import (
@@ -19,7 +17,7 @@ import (
 
 // Job is everything one run needs.
 type Job struct {
-	Run      core.RunInfo // RunOnce fills in Format, Started and Info
+	Run      core.RunInfo // from core.Batch.Run; RunOnce fills in Started and Info
 	Target   core.Target
 	Injector core.Injector
 	LogPath  string   // where the raw log goes; it ends up at LogPath + ".gz"
@@ -61,7 +59,7 @@ func RunOnce(ctx context.Context, j Job) (core.Result, error) {
 		return core.Result{}, err
 	}
 	r := &run{Job: j, clock: core.NewClock(), log: log}
-	r.Run.Format, r.Run.Started, r.Run.Info = core.Format, r.clock.Started(), info
+	r.Run.Started, r.Run.Info = r.clock.Started(), info
 
 	end := core.Record{E: core.EvEnd, S: core.EndDone}
 	runErr := log.Append(core.Record{E: core.EvStart, Run: &r.Run})

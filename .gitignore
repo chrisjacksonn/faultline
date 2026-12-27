@@ -37,6 +37,7 @@ terraform.rc
 
 # Raw crash logs go out as a GitHub release, so only summaries live in the repo
 /logs/
+/runs/
 *.gz
 *.zst
 

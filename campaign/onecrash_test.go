@@ -35,7 +35,7 @@ func TestOneCrash(t *testing.T) {
 				settings.Writers, settings.Rate = 8, 400
 				batch := core.Batch{Target: "fake", Setup: setup, Crash: core.Failover, Count: 1, Settings: settings}
 				res, err := RunOnce(t.Context(), Job{
-					Run:      core.RunInfo{ID: batch.RunID(1), Target: "fake", Setup: setup, Crash: core.Failover, Settings: settings},
+					Run:      batch.Run(1, "test"),
 					Target:   db,
 					Injector: db.Injector(),
 					LogPath:  filepath.Join(t.TempDir(), "run.jsonl"),
