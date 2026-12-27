@@ -38,3 +38,29 @@ func TestPageCounts(t *testing.T) {
 		}
 	})
 }
+
+// TestPagesCountTheBugs compares the number of planted bugs with the pages that say
+// how many there are, and with the rows of the published table.
+func TestPagesCountTheBugs(t *testing.T) {
+	t.Parallel()
+	read := func(path string) string {
+		page, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(page)
+	}
+	for path, text := range map[string]string{
+		"README.md":    "in %d ways",
+		"../README.md": "%d bugs planted on purpose",
+	} {
+		if want := fmt.Sprintf(text, len(bugs)); !strings.Contains(read(path), want) {
+			t.Errorf("%s doesn't say %q", path, want)
+		}
+	}
+	_, table, _ := strings.Cut(read("../docs/calibration.md"), "bugs planted on purpose\n")
+	table, _, _ = strings.Cut(table, "\n## ")
+	if rows := strings.Count(table, "| yes |\n"); rows != len(bugs) {
+		t.Errorf("the table in docs/calibration.md has %d bugs, and %d are planted", rows, len(bugs))
+	}
+}
