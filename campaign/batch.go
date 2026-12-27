@@ -48,23 +48,28 @@ func (p Parts) run(ctx context.Context, args []string, stdout io.Writer) error {
 		return fmt.Errorf("%s has no crash called %q", b.Target, b.Crash)
 	}
 
-	logs, results := filepath.Join(*out, "logs"), filepath.Join(*out, "results", b.Name())
-	for _, dir := range []string{logs, results} {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return err
-		}
+	unlock, err := lockFolder(*out)
+	if err != nil {
+		return err
 	}
-	for n := 1; n <= b.Count; n++ {
+	defer unlock()
+	runs, err := openBatch(*out, b)
+	if err != nil {
+		return err
+	}
+	for runs.finished() < b.Count {
+		n := runs.next
 		res, err := RunOnce(ctx, Job{
 			Run: b.Run(n, version()), Target: target, Injector: injector,
-			LogPath: filepath.Join(logs, b.RunID(n)+".jsonl"),
+			LogPath: filepath.Join(runs.logs, b.RunID(n)+".jsonl"),
 		})
 		if err != nil {
 			return fmt.Errorf("%s: %w", b.RunID(n), err)
 		}
-		if err := save(filepath.Join(results, b.RunID(n)+".json"), res); err != nil {
+		if err := save(filepath.Join(runs.results, b.RunID(n)+".json"), res); err != nil {
 			return err
 		}
+		runs.add(n, res)
 		fmt.Fprintln(stdout, line(res))
 		if err := waitHealthy(ctx, target, b.Settings.GiveUp); err != nil {
 			return err
@@ -80,14 +85,6 @@ func line(r core.Result) string {
 	}
 	return fmt.Sprintf("%s  %s: %d confirmed, %d unknown, %d lost, down %.1fs (longest %.1fs)", r.Run.ID, r.Outcome,
 		r.Confirmed, r.Unknown, r.Judged.Lost, time.Duration(r.Judged.Downtime).Seconds(), time.Duration(r.Judged.Worst).Seconds())
-}
-
-func save(path string, res core.Result) error {
-	b, err := json.MarshalIndent(res, "", "  ")
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(path, append(b, '\n'), 0o644)
 }
 
 func waitHealthy(ctx context.Context, t core.Target, limit time.Duration) error {
