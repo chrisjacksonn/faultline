@@ -71,8 +71,14 @@ func (c *campaign) run(ctx context.Context, batches []core.Batch, from, state st
 		if err != nil {
 			return err
 		}
+		var lease core.Lease
+		if cfg.Region != "" && c.parts.Lease != nil {
+			if lease, err = c.parts.Lease(ctx, cfg.Region, cfg.Stack); err != nil {
+				return err
+			}
+		}
 		all = append(all, &batch{Batch: b, target: target, injector: injector,
-			secrets: secretsOf(cfg), client: client, reachable: reachable})
+			secrets: secretsOf(cfg), client: client, reachable: reachable, lease: lease})
 	}
 
 	unlock, err := lockFolder(c.out)
@@ -121,7 +127,12 @@ func (c *campaign) crashes(ctx context.Context, b *batch) error {
 		if c.maxUSD > 0 && c.spent > c.maxUSD {
 			return fmt.Errorf("the cost passed --max-usd, with about $%.2f spent at list prices", c.spent)
 		}
+		// Moving the deadline can leave a database busy for a while, so the health
+		// check comes after it and before the next crash.
 		if err := waitHealthy(ctx, b.target, healthLimit); err != nil {
+			return err
+		}
+		if err := timeLeft(ctx, b.lease); err != nil {
 			return err
 		}
 		n := b.next
@@ -159,6 +170,13 @@ func (c *campaign) crashes(ctx context.Context, b *batch) error {
 		}
 		b.add(n, res)
 		fmt.Fprintln(c.stdout, line(res))
+		// A stuck run doesn't move the deadline, so a stack that's really stuck
+		// still gets deleted.
+		if res.Outcome != core.Stuck {
+			if err := extend(ctx, b.lease); err != nil {
+				return err
+			}
+		}
 
 		switch {
 		case errors.Is(runErr, core.ErrLimit):

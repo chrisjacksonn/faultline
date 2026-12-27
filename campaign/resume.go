@@ -27,6 +27,7 @@ type batch struct {
 	secrets   []string                    // to keep out of the logs
 	client    map[string]string           // where the tool runs, for every result
 	reachable func(context.Context) error // checks the tool's own network
+	lease     core.Lease                  // the cleanup deadline of its stack; nil off AWS
 
 	logs, results string
 	done          []core.Result // every run so far, from this time and earlier ones

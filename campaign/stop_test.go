@@ -25,6 +25,7 @@ type trouble struct {
 	fired   int
 	price   core.Price
 	maxUSD  float64
+	lease   core.Lease
 }
 
 func (tr *trouble) Describe(ctx context.Context) (core.Info, error) {
@@ -71,7 +72,7 @@ func (tr *trouble) crashes(ctx context.Context, t *testing.T, count int) (*batch
 	t.Helper()
 	settings := core.Quick()
 	settings.Writers, settings.Rate = 2, 20
-	b := &batch{Batch: core.Batch{Target: "fake", Setup: "default", Crash: core.Failover, Count: count, Settings: settings}, target: tr, injector: tr}
+	b := &batch{Batch: core.Batch{Target: "fake", Setup: "default", Crash: core.Failover, Count: count, Settings: settings}, target: tr, injector: tr, lease: tr.lease}
 	if err := b.load(t.TempDir()); err != nil {
 		t.Fatal(err)
 	}
