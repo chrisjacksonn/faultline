@@ -44,3 +44,10 @@ logs/<run id>.jsonl.gz               its raw log
 - A full disk, a frozen tool and a lost network each give an invalid run and never a lost write.
 - Searching everything it writes for the address, the user name and the password finds nothing.
 - Tests cover each way of stopping, with `testing/synctest` so that the waits take no time.
+
+## What only a real account can show
+
+- That the runner can read and decrypt the SSM parameter that Terraform made, with the permissions it has.
+- That the metadata service there answers with the server type, zone and image.
+- That five connections a second to Systems Manager in the region keep answering within 1 second for hours, so that no run is invalid for a network that was fine. The check shows that the server reaches AWS, not that it reaches the database.
+- What the report's column about AWS's promise says with real databases, and whether its links lead to the right pages.

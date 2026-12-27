@@ -12,6 +12,8 @@ import (
 	"runtime/debug"
 	"slices"
 
+	"github.com/aws/aws-sdk-go-v2/feature/ec2/imds"
+
 	"github.com/chrisjacksonn/faultline/internal/core"
 )
 
@@ -22,7 +24,10 @@ type Parts struct {
 	Lease    func(ctx context.Context, region, stack string) (core.Lease, error)
 	Commands map[string]Command // more subcommands, by name
 
-	params parameters // nil means the real SSM, and tests put a pretend one here
+	// For tests. Nil means the real SSM, metadata service and network.
+	params   parameters
+	metadata *imds.Client
+	dial     dialer
 }
 
 // Command is one subcommand. Run gets the arguments after its name.

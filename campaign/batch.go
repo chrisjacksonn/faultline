@@ -52,6 +52,10 @@ func (p Parts) run(ctx context.Context, args []string, stdout io.Writer) (err er
 		return fmt.Errorf("%s has no crash called %q", b.Target, b.Crash)
 	}
 
+	client, reachable, err := p.surroundings(ctx, cfg)
+	if err != nil {
+		return err
+	}
 	unlock, err := lockFolder(*out)
 	if err != nil {
 		return err
@@ -63,8 +67,10 @@ func (p Parts) run(ctx context.Context, args []string, stdout io.Writer) (err er
 	}
 	for runs.finished() < b.Count {
 		n := runs.next
+		info := b.Run(n, version())
+		info.Client = client
 		res, err := RunOnce(ctx, Job{
-			Run: b.Run(n, version()), Target: target, Injector: injector,
+			Run: info, Target: target, Injector: injector, Reachable: reachable,
 			LogPath: filepath.Join(runs.logs, b.RunID(n)+".jsonl"), Secrets: secrets,
 		})
 		if err != nil {
