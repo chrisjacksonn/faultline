@@ -4,15 +4,20 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"html"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"github.com/chrisjacksonn/faultline/checker"
 	"github.com/chrisjacksonn/faultline/internal/core"
 	"github.com/chrisjacksonn/faultline/internal/results"
+	"github.com/chrisjacksonn/faultline/site"
 )
 
 const sec = int64(time.Second)
@@ -289,5 +294,198 @@ func TestReportClaimsNoMissingWrites(t *testing.T) {
 	r.Judged.Untouched = 1
 	if got := command(t, "report", saved(t, r)); !strings.Contains(got, "\n## Runs to look at\n") || strings.Contains(got, "writes were missing") {
 		t.Errorf("no write is missing, and the report says:\n%s", got)
+	}
+}
+
+// Outside its tables the report says that late writes aren't lost, keeps each reason
+// on one line, and names a killed run once, whichever folder its log is in.
+func TestReportSaysItOnceAndInWords(t *testing.T) {
+	t.Parallel()
+	late := made("elasticache", "valkey", 1, core.Valid, 5*sec, 0)
+	late.Judged.Late = 2
+	broken := made("elasticache", "valkey", 2, core.Invalid, 0, 0)
+	broken.Reason = "node 1 timed out\nnode 2 timed out"
+	first, second := saved(t, made("aurora", "default", 1, core.Valid, 5*sec, 0)), saved(t, late, broken)
+	// A kill can leave a log both compressed and not. It's still one crash.
+	const killed = "elasticache-valkey-failover-0003-abcde"
+	if err := os.Mkdir(filepath.Join(second, "logs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, ending := range []string{".jsonl", ".jsonl.gz"} {
+		if err := os.WriteFile(filepath.Join(second, "logs", killed+ending), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	saved := command(t, "report", first, second)
+	for _, line := range []string{
+		" back on the last one. They aren't lost.\n",
+		", invalid: node 1 timed out node 2 timed out\n",
+		"\n- " + killed + ": no result, log ",
+	} {
+		if n := strings.Count(saved, line); n != 1 {
+			t.Errorf("%q is there %d times in:\n%s", line, n, saved)
+		}
+	}
+	if logs := command(t, "report", "--logs", second); strings.Count(logs, "\n- "+killed) != 1 {
+		t.Errorf("--logs doesn't name %s once:\n%s", killed, logs)
+	}
+}
+
+var (
+	htmlRow  = regexp.MustCompile(`<tr><th scope="row">.*</tr>`)
+	htmlCell = regexp.MustCompile(`<t[hd][^>]*>(.*?)</t[hd]>`)
+	htmlLink = regexp.MustCompile(`<a href="([^"]*)">([^<]*)</a>`)
+)
+
+// The page and the report are built from the same results, so they have to show
+// the same numbers in the same words.
+func TestReportAndSiteAgree(t *testing.T) {
+	two := made("aurora", "default", 2, core.Valid, 7*sec, 2)
+	two.Judged.Total = 11 * sec
+	two.Judged.Late, two.Run.Settings.Writers = 3, 10
+	broken := made("mysql", "default", 2, core.Invalid, 0, 0)
+	broken.Missing, broken.Reason, broken.Log = 4, "the disk was full", "broken.jsonl.gz"
+	restart := made("aurora", "default", 9, core.Valid, 3*sec, 0)
+	restart.Run.Crash, restart.CostUSD = core.InstanceCrash, 2.5
+	first := made("aurora", "default", 1, core.Valid, 4*sec+sec/2, 0)
+	first.Run.Info.Promise = core.Promise{Kept: true, Words: "Aurora's own words", Source: "https://aws.example/aurora?a=1&b=2"}
+	dir := saved(t, first, two,
+		made("aurora", "default", 3, core.Invalid, 0, 0),
+		made("elasticache", "async", 1, core.Stuck, 0, 0),
+		made("mysql", "default", 1, core.Valid, 90*sec, 0), broken, restart,
+	)
+
+	page := t.TempDir()
+	if err := site.Command(t.Context(), []string{"--results", dir, "--out", page}, &strings.Builder{}); err != nil {
+		t.Fatal(err)
+	}
+	index, err := os.ReadFile(filepath.Join(page, "index.html"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var onPage [][]string
+	for _, tr := range htmlRow.FindAllString(string(index), -1) {
+		var cells []string
+		for _, m := range htmlCell.FindAllStringSubmatch(tr, -1) {
+			cells = append(cells, html.UnescapeString(htmlLink.ReplaceAllString(m[1], "[$2]($1)")))
+		}
+		onPage = append(onPage, cells)
+	}
+
+	report := command(t, "report", dir)
+	var inReport [][]string
+	for line := range strings.Lines(report) {
+		cells := strings.Split(strings.Trim(line, "| \n"), " | ")
+		if !strings.HasPrefix(line, "|") || cells[0] == "Database" || cells[0] == "---" {
+			continue
+		}
+		inReport = append(inReport, cells)
+	}
+	if !slices.EqualFunc(onPage, inReport, slices.Equal) || len(onPage) != 4 {
+		t.Errorf("the page says\n%q\nand the report says\n%q", onPage, inReport)
+	}
+	for _, both := range []string{
+		"PostgreSQL crashed and had to restart.",
+		"It adds up all of a writer's pauses that had a failed write in them,",
+		"about $2.50 at list prices",
+		"aurora default: Aurora's own words",
+		"4 confirmed writes missing in a run that can't be judged, log broken.jsonl.gz",
+		"Confirmed writes were missing from runs that can't be judged. That isn't a result, and a person has to look at their logs.",
+		"Warning: these runs didn't all use the same settings, so their downtimes can't be compared.",
+		"3 late writes",
+		broken.Run.ID + ", invalid: the disk was full",
+	} {
+		if !strings.Contains(html.UnescapeString(string(index)), both) || !strings.Contains(report, both) {
+			t.Errorf("%q has to be on the page and in the report", both)
+		}
+	}
+}
+
+// TestReportKeepsCrashTypesApart has one crash of each type, each with its own
+// downtime and lost writes. Only failovers may be compared with failovers, so each
+// of them has to end up under its own title and nowhere else.
+func TestReportKeepsCrashTypesApart(t *testing.T) {
+	t.Parallel()
+	var results []core.Result
+	for i, crash := range []core.CrashType{core.Failover, core.InstanceCrash, core.NodeCrash, core.PowerCut} {
+		r := made("aurora", "default", 1, core.Valid, int64(i+1)*10*sec, i)
+		r.Run = core.Batch{Target: "aurora", Setup: "default", Crash: crash, Settings: core.Defaults()}.Run(1, "test")
+		results = append(results, r)
+	}
+	got := command(t, "report", saved(t, results...))
+	for title, row := range map[string]string{
+		"Failover":       "| aurora | default | 1 | 0 lost in 1 crash | 20 | not recorded | 10.0 s | 11.0 s | 0 | 0 |",
+		"Instance crash": "| aurora | default | 1 | 1 lost in 1 crash | 20 | not recorded | 20.0 s | 21.0 s | 0 | 0 |",
+		"Node crash":     "| aurora | default | 1 | 2 lost in 1 crash | 20 | not recorded | 30.0 s | 31.0 s | 0 | 0 |",
+		"Power cut":      "| aurora | default | 1 | 3 lost in 1 crash | 20 | not recorded | 40.0 s | 41.0 s | 0 | 0 |",
+	} {
+		_, section, _ := strings.Cut(got, "\n## "+title+"\n")
+		section, _, _ = strings.Cut(section, "\n## ")
+		if !strings.Contains(section, row) || strings.Count(section, "| aurora |") != 1 {
+			t.Errorf("under %q there should be only %s, but there is:\n%s", title, row, section)
+		}
+	}
+}
+
+// TestReportShowsWhatAStuckRunMisses: confirmed writes were gone when a stuck run
+// was read back. A stuck run has no lost writes, so this line is the only place
+// where anybody can see it.
+func TestReportShowsWhatAStuckRunMisses(t *testing.T) {
+	t.Parallel()
+	stuck := made("aurora", "default", 1, core.Stuck, 0, 0)
+	stuck.Missing, stuck.Log = 3, "a.jsonl.gz"
+	got := command(t, "report", saved(t, stuck))
+	if want := "- aurora-default-failover-0001: 3 confirmed writes missing in a run that can't be judged, log a.jsonl.gz"; !strings.Contains(got, want) {
+		t.Errorf("no %q in:\n%s", want, got)
+	}
+}
+
+// TestReportSaysWhenAWSPromisesNothing: AWS's page says that a confirmed write can
+// get lost on this setup. A "yes" there would be a claim about AWS that is wrong.
+func TestReportSaysWhenAWSPromisesNothing(t *testing.T) {
+	t.Parallel()
+	r := made("elasticache", "valkey-async", 1, core.Valid, 5*sec, 3)
+	r.Run.Info.Promise = core.Promise{Kept: false, Words: "may be lost", Source: "https://docs.aws.amazon.com/lost"}
+	if got := command(t, "report", saved(t, r)); !strings.Contains(got, "| 3 lost in 1 crash | 20 | [no](https://docs.aws.amazon.com/lost) |") {
+		t.Errorf("no \"no\" next to the lost writes in:\n%s", got)
+	}
+}
+
+// TestReportSaysWhatIsPretend: rows of the pretend database look just like the real
+// ones, so the report has to tell them apart, and only when there are any.
+func TestReportSaysWhatIsPretend(t *testing.T) {
+	t.Parallel()
+	const says = "come from a pretend database in memory, not from a real one"
+	aurora := made("aurora", "default", 1, core.Valid, 5*sec, 0)
+	if got := command(t, "report", saved(t, aurora, made("fake", "undo", 1, core.Valid, 5*sec, 7))); !strings.Contains(got, says) {
+		t.Errorf("nothing says that the fake rows are made up:\n%s", got)
+	}
+	if got := command(t, "report", saved(t, aurora)); strings.Contains(got, says) {
+		t.Errorf("a report of real results talks about a pretend database:\n%s", got)
+	}
+}
+
+// check prints one line per log and run one per crash, also when the reason has
+// several, as when neither node of a MemoryDB cluster answers.
+func TestAReasonWithTwoLinesStaysOnOne(t *testing.T) {
+	t.Parallel()
+	log := exampleLog(t)
+	text, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stuck := strings.Replace(string(text), `"s":"done"`, `"s":"stuck","err":"expected one primary, found 0: node 1 timed out\nnode 2 timed out"`, 1)
+	if err := os.WriteFile(log, []byte(stuck), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res, _ := checker.Check(strings.NewReader(stuck))
+	for what, got := range map[string]string{
+		"check": strings.TrimSpace(command(t, "check", log)),
+		"run":   howItWent(res),
+	} {
+		if !strings.Contains(got, "node 2") || strings.Contains(got, "\n") {
+			t.Errorf("%s needs %d lines for one crash:\n%s", what, 1+strings.Count(got, "\n"), got)
+		}
 	}
 }
