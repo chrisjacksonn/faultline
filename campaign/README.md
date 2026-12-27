@@ -25,7 +25,7 @@ A run ID looks like `aurora-default-failover-0007-k7q2m`. The number counts with
 
 ## What it must do
 
-- **Settings:** `core.Defaults()` for real databases and `core.Quick()` for the pretend one. A plan file is a `core.Plan` in JSON, and anything it leaves out gets the default. Refuse settings that `core.Batch.Validate` refuses.
+- **Settings:** `core.Defaults()` for real databases and `core.Quick()` for the pretend one. A plan file is JSON with a list of `core.Batch` under `batches`, and anything it leaves out gets the default. Refuse settings that `core.Batch.Validate` refuses.
 - **Connecting:** `--config` is a JSON file holding a `core.Config`, or `ssm:` and the name of an encrypted SSM parameter holding the same JSON. The address, the user name and the password go to `eventlog.Create` as secrets, and never into output, results or errors. A parameter is only on AWS, so one without a region or TLS is refused. So is the JSON itself in place of a file name, without repeating it.
 - **Where it ran:** fill in `RunInfo.Client` with the operating system, the Go version and the version of every database driver, and on AWS also the server type, zone and image from the metadata service. AWS's terms only allow publishing a benchmark with everything someone needs to repeat it.
 - **Its own network:** on AWS, a beat needs a TCP connection to an AWS address in the same region that isn't the database. The run asks five times a second, gives every check 1 second, and lets them overlap. So a check has to be cheap and safe to run several times at once.

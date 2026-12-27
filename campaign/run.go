@@ -254,7 +254,7 @@ func (r *run) measure(ctx context.Context) error {
 	g.Stop()
 	sts := g.Status()
 	if crashErr == nil {
-		_, _, crashErr = r.clean(sts) // for the time since the last look
+		crashErr = r.trouble(sts) // since the last look
 	}
 
 	var keys []core.Write
@@ -331,26 +331,31 @@ func healthy(ctx context.Context, t core.Target) error {
 	return t.Healthy(ctx)
 }
 
-// clean returns since when every writer has been writing without an unknown
-// write, and false if one of them isn't. An error means that the run can't go on.
-func (r *run) clean(sts []writer.Status) (since int64, ok bool, err error) {
+// trouble is a reason to end the run that has nothing to do with the database: a
+// writer that can't go on, or a log that's too slow.
+func (r *run) trouble(sts []writer.Status) error {
 	r.mu.Lock()
-	err = r.slow
-	r.mu.Unlock()
-	if err != nil {
-		return 0, false, err
+	defer r.mu.Unlock()
+	if r.slow != nil {
+		return r.slow
 	}
-	ok = true
 	for _, st := range sts {
 		if st.Err != nil {
-			return 0, false, st.Err
+			return st.Err
 		}
-		if st.CleanSince == 0 {
-			ok = false
-		}
+	}
+	return nil
+}
+
+// clean returns since when every writer has been writing without an unknown
+// write, and false if one of them isn't.
+func clean(sts []writer.Status) (since int64, ok bool) {
+	ok = true
+	for _, st := range sts {
+		ok = ok && st.CleanSince != 0
 		since = max(since, st.CleanSince)
 	}
-	return since, ok, nil
+	return since, ok
 }
 
 // writing says whether every writer has had a write confirmed after this time.
@@ -380,10 +385,10 @@ func (r *run) warmUp(ctx context.Context, g *writer.Group) error {
 	s := r.Run.Settings
 	for {
 		sts := g.Status()
-		since, ok, err := r.clean(sts)
-		if err != nil {
+		if err := r.trouble(sts); err != nil {
 			return err
 		}
+		since, ok := clean(sts)
 		for _, st := range sts {
 			if st.LastUnknown != 0 {
 				return errors.New("a write failed before the crash")
@@ -402,14 +407,10 @@ func (r *run) warmUp(ctx context.Context, g *writer.Group) error {
 	}
 }
 
-// crash sends the crash command, then waits until there's proof that it worked,
-// every writer has noticed it, and they've all gone Settle without an unknown
-// write. After GiveUp it's enough that they're all writing. A database that
-// hiccups now and then is back, and calling it stuck would count as the longest
-// downtime there is.
+// crash sends the crash command and keeps everybody writing until the database is
+// back.
 func (r *run) crash(ctx context.Context, g *writer.Group, sent int64) error {
-	s := r.Run.Settings
-	proving, cancel := context.WithTimeout(ctx, s.GiveUp)
+	proving, cancel := context.WithTimeout(ctx, r.Run.Settings.GiveUp)
 	type outcome struct {
 		note string
 		err  error
@@ -418,44 +419,18 @@ func (r *run) crash(ctx context.Context, g *writer.Group, sent int64) error {
 	var wg sync.WaitGroup
 	defer func() { cancel(); wg.Wait() }() // a crash command must never outlive its run
 	wg.Go(func() {
-		// A command that gets no answer may still have worked. The server that was
-		// asked can be the one that crashed, so from then on it's up to the proof.
-		fire, stop := context.WithTimeout(proving, fireTimeout)
-		err := r.Injector.Fire(fire)
-		silent := fire.Err() != nil
-		stop()
-		if err != nil && !silent {
-			proof <- outcome{err: fmt.Errorf("sending the crash command: %w", err)}
-			return
-		}
-		note, err := r.Injector.Proof(proving)
-		if err != nil {
-			err = fmt.Errorf("proving the crash: %w", err)
-		}
+		note, err := fireAndProve(proving, r.Injector)
 		proof <- outcome{note, err}
 	})
 
-	proven := int64(0)
+	proven := int64(0) // when there was proof of the crash, or 0
 	for {
 		sts := g.Status()
-		since, ok, err := r.clean(sts)
-		if err != nil {
+		if err := r.trouble(sts); err != nil {
 			return err
 		}
-		now := r.clock.Now()
-		late := now - sent - int64(s.GiveUp) // how far it is past the limit
-		switch {
-		case ok && proven > 0 && (late >= 0 || noticed(sts, sent) && now-max(since, proven) >= int64(s.Settle)):
-			return nil
-		case late < 0: // it still has time
-		case !writing(sts, now-int64(s.Settle)):
-			return errStuck
-		case proven == 0:
-			return errors.New("the database takes writes, but nothing proves that the crash happened")
-		case late > int64(s.Settle):
-			// Everybody gets writes confirmed, but there was never a moment without a
-			// failed one. So it isn't stuck, and the checker says what's wrong with it.
-			return nil
+		if done, err := back(sts, sent, proven, r.clock.Now(), r.Run.Settings); done || err != nil {
+			return err
 		}
 		select {
 		case p := <-proof:
@@ -473,6 +448,49 @@ func (r *run) crash(ctx context.Context, g *writer.Group, sent int64) error {
 		case <-time.After(pollEvery):
 		}
 	}
+}
+
+// fireAndProve sends the crash command and waits for proof that it worked.
+func fireAndProve(ctx context.Context, i core.Injector) (note string, err error) {
+	// A command that gets no answer may still have worked. The server that was asked
+	// can be the one that crashed, so from then on it's up to the proof.
+	fire, stop := context.WithTimeout(ctx, fireTimeout)
+	defer stop()
+	if err := i.Fire(fire); err != nil && fire.Err() == nil {
+		return "", fmt.Errorf("sending the crash command: %w", err)
+	}
+	if note, err = i.Proof(ctx); err != nil {
+		return "", fmt.Errorf("proving the crash: %w", err)
+	}
+	return note, nil
+}
+
+// back decides when a database is back, so that the writers can stop. That's once
+// there's proof of the crash, every writer has noticed it, and they've all gone
+// Settle without an unknown write.
+//
+// After GiveUp it's enough that they're all writing. A database that hiccups now
+// and then is back, and calling it stuck would count as the longest downtime there
+// is.
+func back(sts []writer.Status, sent, proven, now int64, s core.Settings) (bool, error) {
+	since, ok := clean(sts)
+	late := now - sent - int64(s.GiveUp) // how far it is past the limit
+	if late < 0 {
+		quiet := now-max(since, proven) >= int64(s.Settle)
+		return proven > 0 && noticed(sts, sent) && ok && quiet, nil
+	}
+	switch {
+	case ok && proven > 0:
+		return true, nil
+	case !writing(sts, now-int64(s.Settle)):
+		return false, errStuck
+	case proven == 0:
+		return false, errors.New("the database takes writes, but nothing proves that the crash happened")
+	}
+	// Everybody gets writes confirmed, but one of them had a failed one just now. So
+	// wait for a better moment, but no longer than Settle. If none comes, it still
+	// isn't stuck, and the checker says what's wrong with it.
+	return late > int64(s.Settle), nil
 }
 
 // readBack reads every key, logs what it found, and says whether a confirmed write

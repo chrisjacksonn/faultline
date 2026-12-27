@@ -1,9 +1,7 @@
 package campaign
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"os"
 	"strings"
@@ -50,9 +48,7 @@ func loadConfig(ctx context.Context, from string, b core.Batch, params parameter
 	}
 
 	var cfg core.Config
-	dec := json.NewDecoder(bytes.NewReader(text))
-	dec.DisallowUnknownFields() // a misspelled "tls" must not quietly mean false
-	if err := dec.Decode(&cfg); err != nil {
+	if strictJSON(text, &cfg) != nil { // its reason can quote the text, password and all
 		return core.Config{}, fmt.Errorf("%s isn't a config in JSON, check its field names and types", from)
 	}
 	// Crashing one database while writing down another's name would be worse than

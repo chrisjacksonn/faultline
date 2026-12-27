@@ -97,25 +97,23 @@ func Median(ns []int64) int64 {
 
 // Row is one line of the results table: one crash type on one setup.
 type Row struct {
-	Target    string    `json:"target"`
-	Setup     string    `json:"setup"`
-	Crash     CrashType `json:"crash"`
-	Promise   Promise   `json:"promise"` // what AWS says about confirmed writes on this setup
-	Valid     int       `json:"valid"`
-	Stuck     int       `json:"stuck"`
-	Invalid   int       `json:"invalid"`
-	Unclear   int       `json:"unclear"`       // stuck or invalid runs with confirmed writes missing, for somebody to look at
-	Confirmed int       `json:"confirmed"`     // confirmed writes in the valid runs
-	Keys      int       `json:"keys"`          // keys they were on, each of which is one check
-	Lost      int       `json:"lost"`          // lost writes in the valid runs
-	LossyRuns int       `json:"lossy_runs"`    // valid runs that lost at least one write
-	Late      int       `json:"late"`          // late writes in the valid runs
-	Untouched int       `json:"untouched"`     // valid runs in which some writer never noticed the crash
-	Median    int64     `json:"median"`        // median of the runs' downtimes; Never if it falls on a stuck run
-	Worst     int64     `json:"worst"`         // longest downtime of any writer; Never if any run was stuck
-	Total     int64     `json:"total"`         // median of the runs' totals; Never if it falls on a stuck run
-	CostUSD   float64   `json:"cost_usd"`      // every run, including invalid ones
-	Downtimes []int64   `json:"downtimes_all"` // the numbers Median came from, shortest first
+	Target    string
+	Setup     string
+	Crash     CrashType
+	Promise   Promise // what AWS says about confirmed writes on this setup
+	Valid     int
+	Stuck     int
+	Invalid   int
+	Unclear   int     // stuck or invalid runs with confirmed writes missing, for somebody to look at
+	Keys      int     // keys with a confirmed write in the valid runs, each of which is one check
+	Lost      int     // lost writes in the valid runs
+	LossyRuns int     // valid runs that lost at least one write
+	Late      int     // late writes in the valid runs
+	Median    int64   // median of the runs' downtimes; Never if it falls on a stuck run
+	Worst     int64   // longest downtime of any writer; Never if any run was stuck
+	Total     int64   // median of the runs' totals; Never if it falls on a stuck run
+	CostUSD   float64 // every run, including invalid ones
+	Downtimes []int64 // the numbers Median came from, shortest first
 }
 
 // Table adds up results into one row per target, setup and crash type, in that
@@ -150,15 +148,11 @@ func Table(results []Result) []Row {
 			row.Worst = Never
 		case r.Outcome == Valid && r.Judged != nil:
 			row.Valid++
-			row.Confirmed += r.Confirmed
 			row.Keys += r.Keys
 			row.Lost += r.Judged.Lost
 			row.Late += r.Judged.Late
 			if r.Judged.Lost > 0 {
 				row.LossyRuns++
-			}
-			if r.Judged.Untouched > 0 {
-				row.Untouched++
 			}
 			row.Downtimes = append(row.Downtimes, r.Judged.Downtime)
 			totals[k] = append(totals[k], r.Judged.Total)
@@ -183,15 +177,20 @@ func Table(results []Result) []Row {
 // be for the go or stop test to say go. It was picked before any results.
 const GoRatio = 2
 
+// FarApart says whether one median downtime is at least GoRatio times the other.
+func FarApart(a, b int64) bool {
+	return a != b && max(a, b)/GoRatio >= min(a, b)
+}
+
 // Decision is the answer of the go or stop test.
 type Decision struct {
-	Go      bool     `json:"go"`
-	Lost    [2]int   `json:"lost"`    // lost writes, over every crash type
-	Medians [2]int64 `json:"medians"` // failover downtime only
-	Runs    [2]int   `json:"runs"`    // how many failovers each median came from
+	Go      bool
+	Lost    [2]int   // lost writes, over every crash type
+	Medians [2]int64 // failover downtime only
+	Runs    [2]int   // how many failovers each median came from
 
 	// Warnings are reasons to look closer before anybody trusts the answer.
-	Warnings []string `json:"warnings,omitempty"`
+	Warnings []string
 }
 
 // Decide is the go or stop test for two databases. It says go only if either one
@@ -209,7 +208,7 @@ func Decide(a, b []Result) Decision {
 		downtimes := failovers(results)
 		d.Runs[i], d.Medians[i] = len(downtimes), Median(downtimes)
 	}
-	d.Go = d.Lost[0]+d.Lost[1] > 0 || farApart(failovers(a), failovers(b))
+	d.Go = d.Lost[0]+d.Lost[1] > 0 || d.Runs[0] > 0 && d.Runs[1] > 0 && FarApart(d.Medians[0], d.Medians[1])
 	d.Warnings = warnings(sides, d)
 	return d
 }
@@ -226,10 +225,4 @@ func failovers(results []Result) (downtimes []int64) {
 		}
 	}
 	return downtimes
-}
-
-// farApart says whether one median is at least GoRatio times the other.
-func farApart(a, b []int64) bool {
-	lo, hi := min(Median(a), Median(b)), max(Median(a), Median(b))
-	return len(a) > 0 && len(b) > 0 && lo < hi && hi/GoRatio >= lo
 }

@@ -24,7 +24,7 @@ func warnings(sides [2][]Result, d Decision) (out []string) {
 			warn("The failovers didn't all use the same settings, so their downtimes can't be compared.")
 		}
 		// If only a lost write made it GO, the downtimes didn't decide anything.
-		if far := farApart(failovers(sides[0]), failovers(sides[1])); far == d.Go {
+		if far := FarApart(d.Medians[0], d.Medians[1]); far == d.Go {
 			// A server that refuses connections is noticed at once, and a silent one
 			// only when the first write times out. So a median this short can really be
 			// close to zero. Being shorter changes a STOP if it's the lower one, and a
@@ -36,7 +36,7 @@ func warnings(sides [2][]Result, d Decision) (out []string) {
 			if blur := s.WriteTimeout + 2*s.RetryPause; median < int64(blur) {
 				warn("A median under %s can come from how a server fails instead of how long it was down, and here that could change the answer.", blur)
 			}
-			for _, other := range otherAnswers(sides) {
+			for _, other := range otherAnswers(sides, far) {
 				warn("The downtimes give another answer for %s alone.", other)
 			}
 		}
@@ -72,7 +72,7 @@ func warnings(sides [2][]Result, d Decision) (out []string) {
 
 // otherAnswers lists the pairs of setups whose downtimes alone say something else
 // than all of them together, for when one side has more than one setup.
-func otherAnswers(sides [2][]Result) (pairs []string) {
+func otherAnswers(sides [2][]Result, together bool) (pairs []string) {
 	setups := [2]map[string][]Result{{}, {}}
 	for i, results := range sides {
 		for _, r := range results {
@@ -80,11 +80,10 @@ func otherAnswers(sides [2][]Result) (pairs []string) {
 			setups[i][name] = append(setups[i][name], r)
 		}
 	}
-	together := farApart(failovers(sides[0]), failovers(sides[1]))
 	for _, a := range slices.Sorted(maps.Keys(setups[0])) {
 		for _, b := range slices.Sorted(maps.Keys(setups[1])) {
 			x, y := failovers(setups[0][a]), failovers(setups[1][b])
-			if len(x) > 0 && len(y) > 0 && farApart(x, y) != together {
+			if len(x) > 0 && len(y) > 0 && FarApart(Median(x), Median(y)) != together {
 				pairs = append(pairs, a+" and "+b)
 			}
 		}

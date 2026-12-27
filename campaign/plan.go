@@ -20,8 +20,8 @@ func newBatch(target string) core.Batch {
 	return core.Batch{Target: target, Setup: "default", Crash: core.Failover, Count: 1, Settings: settings}
 }
 
-// readPlan reads a plan file, a core.Plan in JSON. Whatever it leaves out gets
-// the default.
+// readPlan reads a plan file: "batches", a list of core.Batch in JSON. Whatever it
+// leaves out gets the default.
 func readPlan(path string) ([]core.Batch, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -56,7 +56,7 @@ func readPlan(path string) ([]core.Batch, error) {
 }
 
 // strictJSON refuses a field it doesn't know. A misspelled "count" would
-// otherwise quietly mean one crash.
+// otherwise quietly mean one crash, and a misspelled "tls" that it's off.
 func strictJSON(data []byte, to any) error {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()

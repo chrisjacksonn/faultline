@@ -39,56 +39,27 @@ func (c *campaign) run(ctx context.Context, batches []core.Batch, from, state st
 	// AWS and the drivers put addresses and account numbers in their errors.
 	defer func() { err = hideSecrets(err, secrets) }()
 
-	var configs []core.Config
-	names := map[string]bool{}
-	for _, b := range batches {
-		if err := b.Validate(); err != nil {
-			return err
-		}
-		if names[b.Name()] {
-			return fmt.Errorf("two batches are called %s, so their runs would be mixed up", b.Name())
-		}
-		names[b.Name()] = true
-		if c.parts.Targets[b.Target] == nil {
-			return fmt.Errorf("there's no target called %q", b.Target)
-		}
-		cfg, err := loadConfig(ctx, from, b, c.parts.params)
-		if err != nil {
-			return err
-		}
-		cfg.StateDir = state
-		configs = append(configs, cfg)
+	configs, err := c.configs(ctx, batches, from)
+	for _, cfg := range configs {
 		secrets = append(secrets, secretsOf(cfg)...)
 	}
-	// Every batch has the same config, so they're all in one region.
-	if region := configs[0].Region; region != "" && !slices.Contains(pricedRegions, region) {
-		fmt.Fprintf(c.stdout, "The prices are for %s, so in %s the estimate and --max-usd are off.\n", strings.Join(pricedRegions, " and "), region)
+	if err != nil {
+		return err
 	}
-
 	var all []*batch
 	for i, b := range batches {
 		cfg := configs[i]
+		cfg.StateDir = state
 		target, injectors, err := c.parts.Targets[b.Target](ctx, cfg)
 		if err != nil {
 			return err
 		}
 		defer target.Close()
-		injector := injectors[b.Crash]
-		if injector == nil {
-			return fmt.Errorf("%s has no crash called %q", b.Target, b.Crash)
-		}
-		client, reachable, err := c.parts.surroundings(ctx, cfg)
+		ready, err := c.connected(ctx, b, cfg, target, injectors[b.Crash])
 		if err != nil {
 			return err
 		}
-		var lease core.Lease
-		if cfg.Region != "" && c.parts.Lease != nil {
-			if lease, err = c.parts.Lease(ctx, cfg.Region, cfg.Stack); err != nil {
-				return err
-			}
-		}
-		all = append(all, &batch{Batch: b, target: target, injector: injector,
-			secrets: secretsOf(cfg), client: client, reachable: reachable, lease: lease})
+		all = append(all, ready)
 	}
 
 	unlock, err := lockFolder(c.out)
@@ -124,6 +95,54 @@ func (c *campaign) run(ctx context.Context, batches []core.Batch, from, state st
 	return c.summary(ctx, all, stopped)
 }
 
+// configs checks the batches and finds out how to reach the database of each. It
+// also returns the ones it had when something was wrong, because they hold secrets.
+func (c *campaign) configs(ctx context.Context, batches []core.Batch, from string) (configs []core.Config, err error) {
+	names := map[string]bool{}
+	for _, b := range batches {
+		if err := b.Validate(); err != nil {
+			return configs, err
+		}
+		if names[b.Name()] {
+			return configs, fmt.Errorf("two batches are called %s, so their runs would be mixed up", b.Name())
+		}
+		names[b.Name()] = true
+		if c.parts.Targets[b.Target] == nil {
+			return configs, fmt.Errorf("there's no target called %q", b.Target)
+		}
+		cfg, err := loadConfig(ctx, from, b, c.parts.params)
+		if err != nil {
+			return configs, err
+		}
+		configs = append(configs, cfg)
+	}
+	// Every batch has the same config, so they're all in one region.
+	if region := configs[0].Region; region != "" && !slices.Contains(pricedRegions, region) {
+		fmt.Fprintf(c.stdout, "The prices are for %s, so in %s the estimate and --max-usd are off.\n", strings.Join(pricedRegions, " and "), region)
+	}
+	return configs, nil
+}
+
+// connected puts together everything a batch needs next to its database: the
+// crash, the tool's own surroundings, and the stack's deadline on AWS.
+func (c *campaign) connected(ctx context.Context, b core.Batch, cfg core.Config, target core.Target, injector core.Injector) (*batch, error) {
+	if injector == nil {
+		return nil, fmt.Errorf("%s has no crash called %q", b.Target, b.Crash)
+	}
+	client, reachable, err := c.parts.surroundings(ctx, cfg)
+	if err != nil {
+		return nil, err
+	}
+	var lease core.Lease
+	if cfg.Region != "" && c.parts.Lease != nil {
+		if lease, err = c.parts.Lease(ctx, cfg.Region, cfg.Stack); err != nil {
+			return nil, err
+		}
+	}
+	return &batch{Batch: b, target: target, injector: injector,
+		secrets: secretsOf(cfg), client: client, reachable: reachable, lease: lease}, nil
+}
+
 // waitHealthy waits until the database and its standby are ready for a crash.
 func waitHealthy(ctx context.Context, t core.Target, limit time.Duration) error {
 	deadline := time.Now().Add(limit)
@@ -143,22 +162,13 @@ func waitHealthy(ctx context.Context, t core.Target, limit time.Duration) error 
 
 // crashes runs what's left of one batch against a database that's connected.
 func (c *campaign) crashes(ctx context.Context, b *batch) error {
-	invalid := 0       // in a row, this time round
-	paid := time.Now() // the stack's hours are counted up to here
+	wasted := 0         // runs in a row that measured nothing
+	b.paid = time.Now() // the stack's hours are counted from here
 	for b.finished() < b.Count {
-		if c.maxUSD > 0 && c.spent > c.maxUSD {
-			return halt{errors.New("the estimate passed --max-usd"), "To carry on, run it again with a higher --max-usd."}
-		}
-		// Moving the deadline can leave a database busy for a while, so the health
-		// check comes after it and before the next crash.
-		if err := waitHealthy(ctx, b.target, healthLimit); err != nil {
+		if err := c.mayCrash(ctx, b); err != nil {
 			return err
 		}
-		if err := timeLeft(ctx, b.lease); err != nil {
-			return halt{err, newDeadline}
-		}
-		n := b.next
-		info := b.Run(n, version())
+		info := b.Run(b.next, version())
 		info.Client = b.client
 		log := filepath.Join(b.logs, info.ID+".jsonl")
 		injector := &sent{Injector: b.injector}
@@ -167,20 +177,10 @@ func (c *campaign) crashes(ctx context.Context, b *batch) error {
 			LogPath: log, Secrets: b.secrets,
 		})
 		if res.Outcome == "" {
-			// A log without a result can't be tried again under the same number.
-			// The next start of this batch judges it.
-			if _, err := os.Stat(log); err == nil {
-				return fmt.Errorf("%s left a log but no result: %w", info.ID, runErr)
+			if err := neverStarted(ctx, info.ID, log, runErr); err != nil {
+				return err
 			}
-			// Otherwise it never started, and the number is still free.
-			if errors.Is(runErr, core.ErrLimit) {
-				return halt{runErr, nextDay}
-			}
-			if ctx.Err() != nil {
-				return runErr
-			}
-			invalid++
-			if invalid == inARow {
+			if wasted++; wasted == inARow {
 				return fmt.Errorf("%s couldn't start %d times in a row: %w", info.ID, inARow, runErr)
 			}
 			fmt.Fprintf(c.stdout, "%s didn't start, trying again: %v\n", info.ID, hideSecrets(runErr, b.secrets))
@@ -189,24 +189,11 @@ func (c *campaign) crashes(ctx context.Context, b *batch) error {
 			}
 			continue
 		}
-
-		// The result goes on disk before anything else happens.
 		if res.Run.ID == "" {
 			res.Run = info
 		}
-		res.CostUSD = cost(res, time.Since(paid), injector.accepted)
-		paid, c.spent = time.Now(), c.spent+res.CostUSD
-		if err := save(filepath.Join(b.results, info.ID+".json"), res); err != nil {
-			return fmt.Errorf("saving the result of %s: %w", info.ID, err)
-		}
-		b.add(n, res)
-		fmt.Fprintln(c.stdout, c.progress(b, res))
-		// A stuck run doesn't move the deadline, so a stack that's really stuck
-		// still gets deleted.
-		if res.Outcome != core.Stuck {
-			if err := extend(ctx, b.lease); err != nil {
-				return halt{err, newDeadline}
-			}
+		if err := c.keep(ctx, b, res, injector.accepted); err != nil {
+			return err
 		}
 
 		switch {
@@ -221,9 +208,63 @@ func (c *campaign) crashes(ctx context.Context, b *batch) error {
 			return ctx.Err()
 		}
 		if res.Outcome != core.Invalid {
-			invalid = 0
-		} else if invalid++; invalid == inARow {
+			wasted = 0
+		} else if wasted++; wasted == inARow {
 			return fmt.Errorf("%d invalid runs in a row, the last one because: %s", inARow, res.Reason)
+		}
+	}
+	return nil
+}
+
+// mayCrash waits until the database is ready, and says no if the money or the
+// stack's time has run out.
+func (c *campaign) mayCrash(ctx context.Context, b *batch) error {
+	if c.maxUSD > 0 && c.spent > c.maxUSD {
+		return halt{errors.New("the estimate passed --max-usd"), "To carry on, run it again with a higher --max-usd."}
+	}
+	// Moving the deadline can leave a database busy for a while, so the health
+	// check comes after it and before the next crash.
+	if err := waitHealthy(ctx, b.target, healthLimit); err != nil {
+		return err
+	}
+	if err := timeLeft(ctx, b.lease); err != nil {
+		return halt{err, newDeadline}
+	}
+	return nil
+}
+
+// neverStarted returns nil if a run that has no result can be tried again.
+func neverStarted(ctx context.Context, id, log string, reason error) error {
+	// If it left a log, it can't have another try under the same number. The next
+	// start of this batch judges that log.
+	if _, err := os.Stat(log); err == nil {
+		return fmt.Errorf("%s left a log but no result: %w", id, reason)
+	}
+	// Otherwise it never started, and the number is still free.
+	if errors.Is(reason, core.ErrLimit) {
+		return halt{reason, nextDay}
+	}
+	if ctx.Err() != nil {
+		return reason
+	}
+	return nil
+}
+
+// keep saves the result of a crash, before anything else can go wrong. Then it
+// adds up the money, says how it went and moves the stack's deadline.
+func (c *campaign) keep(ctx context.Context, b *batch, res core.Result, accepted bool) error {
+	res.CostUSD = cost(res, time.Since(b.paid), accepted)
+	b.paid, c.spent = time.Now(), c.spent+res.CostUSD
+	if err := save(filepath.Join(b.results, res.Run.ID+".json"), res); err != nil {
+		return fmt.Errorf("saving the result of %s: %w", res.Run.ID, err)
+	}
+	b.add(b.next, res)
+	fmt.Fprintln(c.stdout, c.progress(b, res))
+	// A stuck run doesn't move the deadline, so a stack that's really stuck still
+	// gets deleted.
+	if res.Outcome != core.Stuck {
+		if err := extend(ctx, b.lease); err != nil {
+			return halt{err, newDeadline}
 		}
 	}
 	return nil

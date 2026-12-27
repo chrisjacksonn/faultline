@@ -117,9 +117,9 @@ func decide(_ context.Context, args []string, stdout io.Writer) error {
 // they get more digits until they don't.
 func printed(d core.Decision) [2]string {
 	a, b := time.Duration(d.Medians[0]), time.Duration(d.Medians[1])
-	digits, unit := 1, 100*time.Millisecond
+	far, digits, unit := core.FarApart(d.Medians[0], d.Medians[1]), 1, 100*time.Millisecond
 	if d.Medians[0] != core.Never && d.Medians[1] != core.Never {
-		for unit > time.Nanosecond && twice(a.Round(unit), b.Round(unit)) != twice(a, b) {
+		for unit > time.Nanosecond && core.FarApart(int64(a.Round(unit)), int64(b.Round(unit))) != far {
 			digits, unit = digits+1, unit/10
 		}
 	}
@@ -127,9 +127,4 @@ func printed(d core.Decision) [2]string {
 		fmt.Sprintf("%.*f s", digits, a.Round(unit).Seconds()),
 		fmt.Sprintf("%.*f s", digits, b.Round(unit).Seconds()),
 	}
-}
-
-// twice says whether one downtime is at least core.GoRatio times the other.
-func twice(a, b time.Duration) bool {
-	return a != b && max(a, b)/core.GoRatio >= min(a, b)
 }

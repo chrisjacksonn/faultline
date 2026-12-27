@@ -54,10 +54,10 @@ func TestTable(t *testing.T) {
 		other("a", InstanceCrash, Stuck),
 	})
 	want := []Row{
-		{Target: "a", Setup: "default", Crash: Failover, Valid: 3, Invalid: 1, Confirmed: 300, Keys: 60, Lost: 3, LossyRuns: 1,
+		{Target: "a", Setup: "default", Crash: Failover, Valid: 3, Invalid: 1, Keys: 60, Lost: 3, LossyRuns: 1,
 			Median: 4 * sec, Worst: 10 * sec, Total: 6 * sec, CostUSD: 2, Downtimes: []int64{2 * sec, 4 * sec, 9 * sec}},
 		{Target: "a", Setup: "default", Crash: InstanceCrash, Stuck: 1, Median: Never, Worst: Never, Total: Never, CostUSD: 0.5, Downtimes: []int64{Never}},
-		{Target: "b", Setup: "default", Crash: Failover, Valid: 1, Confirmed: 100, Keys: 20, Median: 5 * sec, Worst: 6 * sec, Total: 7 * sec, CostUSD: 0.5, Downtimes: []int64{5 * sec}},
+		{Target: "b", Setup: "default", Crash: Failover, Valid: 1, Keys: 20, Median: 5 * sec, Worst: 6 * sec, Total: 7 * sec, CostUSD: 0.5, Downtimes: []int64{5 * sec}},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("Table:\n got %+v\nwant %+v", got, want)

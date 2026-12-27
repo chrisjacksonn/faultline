@@ -98,11 +98,6 @@ type Batch struct {
 	Settings Settings  `json:"settings"`
 }
 
-// Plan is a list of batches to run one after another.
-type Plan struct {
-	Batches []Batch `json:"batches"`
-}
-
 var namePattern = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
 
 // Validate checks the names, the count and the settings.

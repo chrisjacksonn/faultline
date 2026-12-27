@@ -31,6 +31,7 @@ type batch struct {
 	done          []core.Result // every run so far, from this time and earlier ones
 	late          []core.Result // the ones that were only now found and judged
 	next          int           // the number of the next run, above any used before
+	paid          time.Time     // the stack's hours are counted up to here
 }
 
 // load reads what earlier runs of this batch left in the folder, so that it
