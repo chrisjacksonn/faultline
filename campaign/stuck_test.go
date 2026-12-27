@@ -91,7 +91,7 @@ func TestLateProof(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		s := newScripted().downFor(5 * time.Second)
-		s.proof = func(ctx context.Context) error { return sleep(ctx, 14*time.Minute+45*time.Second) }
+		s.proof = func(ctx context.Context) error { return core.Sleep(ctx, 14*time.Minute+45*time.Second) }
 		out := s.try(t.Context(), t, slow(), time.Hour)
 		if out.res.Outcome == core.Stuck {
 			t.Errorf("the database was back after 5 seconds, but the run is stuck: %s", out.res.Reason)
@@ -314,7 +314,7 @@ func TestUndoneBeforeTheProof(t *testing.T) {
 					if p.is(func() bool { return p.main == 2 && !p.down }) {
 						return "server 2 takes the writes now", nil
 					}
-					if err := sleep(ctx, 10*time.Second); err != nil {
+					if err := core.Sleep(ctx, 10*time.Second); err != nil {
 						return "", err
 					}
 				}
@@ -322,7 +322,7 @@ func TestUndoneBeforeTheProof(t *testing.T) {
 		},
 		"there was an event that said so": func(p *pair) func(context.Context) (string, error) {
 			return func(ctx context.Context) (string, error) {
-				if err := sleep(ctx, 40*time.Second); err != nil {
+				if err := core.Sleep(ctx, 40*time.Second); err != nil {
 					return "", err
 				}
 				return "", errors.New("Promoting previous primary again")

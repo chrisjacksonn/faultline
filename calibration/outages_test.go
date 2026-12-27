@@ -134,18 +134,7 @@ func (d *scripted) thaw(ctx context.Context) error {
 	if o == nil || o.how != freezes {
 		return nil
 	}
-	return wait(ctx, time.Until(d.crashed.Add(o.to)))
-}
-
-func wait(ctx context.Context, d time.Duration) error {
-	t := time.NewTimer(d)
-	defer t.Stop()
-	select {
-	case <-t.C:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
+	return core.Sleep(ctx, time.Until(d.crashed.Add(o.to)))
 }
 
 func (d *scripted) Open(ctx context.Context) (core.Session, error) {
@@ -162,7 +151,7 @@ func (d *scripted) Open(ctx context.Context) (core.Session, error) {
 	if err := d.thaw(ctx); err != nil {
 		return nil, err
 	}
-	if err := wait(ctx, d.login); err != nil {
+	if err := core.Sleep(ctx, d.login); err != nil {
 		return nil, err
 	}
 	return &connection{d, opened}, nil
@@ -177,7 +166,7 @@ func (c *connection) Close() error { return nil }
 
 func (c *connection) Write(ctx context.Context, key, value string) error {
 	d := c.db
-	if err := wait(ctx, writeTime); err != nil {
+	if err := core.Sleep(ctx, writeTime); err != nil {
 		return err
 	}
 	o := d.cutOff(c.opened)

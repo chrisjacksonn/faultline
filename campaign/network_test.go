@@ -111,7 +111,7 @@ func TestAShakyNetworkIsNotALostOne(t *testing.T) {
 				<-ctx.Done()
 				return nil, ctx.Err()
 			}
-			if err := sleep(ctx, 800*time.Millisecond); err != nil {
+			if err := core.Sleep(ctx, 800*time.Millisecond); err != nil {
 				return nil, err
 			}
 			ours, theirs := net.Pipe()

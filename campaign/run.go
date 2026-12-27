@@ -339,7 +339,7 @@ func (r *run) readEverything(ctx context.Context, keys []core.Write) error {
 	}
 	// Saying that a database lost data is the worst thing this tool can get wrong,
 	// so one stale answer isn't enough.
-	if err := sleep(ctx, s.Reread); err != nil {
+	if err := core.Sleep(ctx, s.Reread); err != nil {
 		return err
 	}
 	_, err = r.readBack(ctx, 3, keys, s.GiveUp)
@@ -374,7 +374,7 @@ func (r *run) standby(ctx context.Context) error {
 		} else if err == nil || waited >= s.GiveUp {
 			return nil
 		}
-		if err := sleep(ctx, pause); err != nil {
+		if err := core.Sleep(ctx, pause); err != nil {
 			return err
 		}
 	}
@@ -459,7 +459,7 @@ func (r *run) warmUp(ctx context.Context, g *writer.Group) error {
 		if now > int64(s.WarmUp+s.GiveUp) {
 			return errors.New("the writers couldn't get started")
 		}
-		if err := sleep(ctx, pollEvery); err != nil {
+		if err := core.Sleep(ctx, pollEvery); err != nil {
 			return err
 		}
 	}
@@ -614,19 +614,8 @@ func (r *run) read(ctx context.Context, names []string, deadline time.Time) (map
 		if time.Now().After(deadline) {
 			return nil, fmt.Errorf("%w while it was being read back: %v", errStuck, err)
 		}
-		if err := sleep(ctx, time.Second); err != nil {
+		if err := core.Sleep(ctx, time.Second); err != nil {
 			return nil, err
 		}
-	}
-}
-
-func sleep(ctx context.Context, d time.Duration) error {
-	t := time.NewTimer(d)
-	defer t.Stop()
-	select {
-	case <-t.C:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
 	}
 }

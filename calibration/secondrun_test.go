@@ -23,7 +23,7 @@ func (g getsReady) SetUp(ctx context.Context) error {
 	g.mu.Lock()
 	clear(g.rows)
 	g.mu.Unlock()
-	return wait(ctx, 10*time.Second)
+	return core.Sleep(ctx, 10*time.Second)
 }
 
 func (g getsReady) Prepare(context.Context) error { return core.ErrLimit }

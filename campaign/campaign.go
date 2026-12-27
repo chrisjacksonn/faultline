@@ -172,7 +172,7 @@ func waitHealthy(ctx context.Context, t core.Target, limit time.Duration) error 
 		if time.Now().After(deadline) {
 			return fmt.Errorf("the database wasn't healthy for %s: %w", limit, err)
 		}
-		if err := sleep(ctx, healthEvery); err != nil {
+		if err := core.Sleep(ctx, healthEvery); err != nil {
 			return err
 		}
 	}
@@ -202,7 +202,7 @@ func (c *campaign) crashes(ctx context.Context, b *batch) error {
 				return fmt.Errorf("%d runs in a row measured nothing, and the last one couldn't start: %w", inARow, runErr)
 			}
 			fmt.Fprintf(c.stdout, "%s didn't start, trying again: %v\n", info.ID, hideSecrets(runErr, b.secrets))
-			if err := sleep(ctx, healthEvery); err != nil {
+			if err := core.Sleep(ctx, healthEvery); err != nil {
 				return err
 			}
 			continue

@@ -79,7 +79,7 @@ func (d *wild) Close() error                                { return nil }
 func (d *wild) Prepare(context.Context) error               { return nil }
 
 func (d *wild) Proof(ctx context.Context) (string, error) {
-	return "wild", sleep(ctx, d.delay+d.length+d.prove)
+	return "wild", core.Sleep(ctx, d.delay+d.length+d.prove)
 }
 
 func (d *wild) Fire(context.Context) error {

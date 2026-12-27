@@ -92,7 +92,7 @@ func TestOneCrash(t *testing.T) {
 
 func after(d time.Duration, err error) func(context.Context) error {
 	return func(ctx context.Context) error {
-		if e := sleep(ctx, d); e != nil {
+		if e := core.Sleep(ctx, d); e != nil {
 			return e
 		}
 		return err

@@ -583,7 +583,7 @@ func (c *cable) reach(ctx context.Context) error {
 	case left == 0:
 		return nil
 	case c.late:
-		return wait(ctx, left)
+		return core.Sleep(ctx, left)
 	case c.silent:
 		<-ctx.Done()
 		return ctx.Err()

@@ -43,7 +43,7 @@ func newPair() *pair {
 			if p.is(func() bool { return p.main == 2 && !p.down }) {
 				return "server 2 takes the writes now", nil
 			}
-			if err := sleep(ctx, time.Second); err != nil {
+			if err := core.Sleep(ctx, time.Second); err != nil {
 				return "", err
 			}
 		}

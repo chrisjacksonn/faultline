@@ -21,7 +21,7 @@ One database, Aurora, and three crashes, one of each type. The commands are in [
 | `instance-crash` and `node-crash` | the `crashed` line in each log | the proof fits what AWS's own events say |
 | The numbers | downtime next to the times in AWS's events | they tell the same story |
 | Take it down | `terraform destroy`, then `bin/faultline sweep` | destroy works the first time, and an hour later only the cleanup is left |
-| Forget the next stack on purpose | once its results are copied, leave it alone for 4 and a half hours instead of taking it down. That costs less than a dollar | the cleanup has deleted all of it, its log says so, and `terraform destroy` finds nothing left to do |
+| Forget the next stack on purpose | once its results are copied, leave it alone for 5 hours instead of taking it down. That costs less than a dollar | the cleanup has deleted all of it, its log says so, and `terraform destroy` finds nothing left to do |
 
 ## Questions only AWS can answer
 

@@ -27,7 +27,7 @@ type lossy struct{ *cable }
 // arrives returns when something that's sent now is at the other end.
 func (l lossy) arrives(ctx context.Context, again time.Duration) error {
 	for sent := time.Now(); l.out() > 0; again *= 2 {
-		if err := wait(ctx, time.Until(sent.Add(again))); err != nil {
+		if err := core.Sleep(ctx, time.Until(sent.Add(again))); err != nil {
 			return err
 		}
 	}

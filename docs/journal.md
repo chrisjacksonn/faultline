@@ -670,3 +670,13 @@ times, and the log says which try it was.
 Soon after, a skeptic opened the script next to it. An ordinary failover can be turned down in
 the same way, and its author needed up to three more tries. We had fixed the power cut, and never
 looked whether the other crash has the same problem.
+
+### Two of the four duplicates weren't
+
+The tests had grown to more than twice the length of the code, so a reader listed the ones that
+check the same thing twice. Before one was deleted, the code was broken on purpose in every way that test was
+there for, and another test had to notice. In the part that runs the crashes, four were called
+duplicates. One of them was the only test that noticed a read hanging for minutes. Another was the
+only one with a database that dies just before the second read. The first one's check moved into
+another test, and the second one stayed. A third had tried settings that no other test did, so
+those moved too. About 750 lines are gone, and every mistake that was noticed before still is.

@@ -57,7 +57,7 @@ func keepTrying(ctx context.Context, call func(context.Context) error) error {
 		one, cancel := context.WithTimeout(context.WithoutCancel(ctx), leaseTimeout)
 		err := call(one)
 		cancel()
-		if err == nil || try == leaseTries || sleep(ctx, leasePause) != nil {
+		if err == nil || try == leaseTries || core.Sleep(ctx, leasePause) != nil {
 			return err
 		}
 	}

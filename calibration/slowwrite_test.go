@@ -31,7 +31,7 @@ type slowConnection struct {
 }
 
 func (c slowConnection) Write(ctx context.Context, key, value string) error {
-	if err := wait(ctx, c.longer); err != nil {
+	if err := core.Sleep(ctx, c.longer); err != nil {
 		return err
 	}
 	return c.Session.Write(ctx, key, value)

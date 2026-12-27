@@ -17,7 +17,7 @@ import (
 )
 
 // seeds is how many random runs each fault gets.
-const seeds = 6
+const seeds = 15
 
 // TestFindsWhatThePretendDatabaseLost does whole runs against the pretend
 // database, which knows what it really lost. The checker only gets the log, and
@@ -44,10 +44,15 @@ func TestFindsWhatThePretendDatabaseLost(t *testing.T) {
 				synctest.Test(t, func(t *testing.T) {
 					rng := rand.New(rand.NewPCG(seed, 2))
 					settings := core.Quick()
-					settings.Writers = 1 + rng.IntN(5)
-					settings.Rate = settings.Writers * (20 + rng.IntN(30))
-					settings.WritesPerKey = 2 + rng.IntN(6)
+					settings.Writers = 1 + rng.IntN(12)
+					settings.Rate = settings.Writers * (5 + rng.IntN(45))
+					settings.WritesPerKey = 1 + rng.IntN(9)
+					settings.WarmUp = 500*time.Millisecond + time.Duration(rng.IntN(int(2*time.Second)))
+					settings.Settle = 500*time.Millisecond + time.Duration(rng.IntN(int(2*time.Second)))
 					faults := c.faults
+					if faults.OldValue {
+						settings.WritesPerKey++ // or a key has no older value
+					}
 					if faults.DownFor == 0 {
 						faults.DownFor = 100*time.Millisecond + time.Duration(rng.IntN(int(3*time.Second)))
 					}

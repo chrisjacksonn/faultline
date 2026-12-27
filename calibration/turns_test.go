@@ -97,7 +97,7 @@ func (p *pair) Proof(ctx context.Context) (string, error) {
 		if done {
 			return "the replica was promoted", nil
 		}
-		if err := wait(ctx, 20*time.Millisecond); err != nil {
+		if err := core.Sleep(ctx, 20*time.Millisecond); err != nil {
 			return "", err
 		}
 	}

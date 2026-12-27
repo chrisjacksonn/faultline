@@ -26,10 +26,10 @@ func (d handover) Open(ctx context.Context) (core.Session, error) {
 	d.mu.Lock()
 	wakes := d.crashed.Add(d.wakes)
 	d.mu.Unlock()
-	if err := wait(ctx, time.Until(wakes)); err != nil {
+	if err := core.Sleep(ctx, time.Until(wakes)); err != nil {
 		return nil, err
 	}
-	if err := wait(ctx, d.login); err != nil {
+	if err := core.Sleep(ctx, d.login); err != nil {
 		return nil, err
 	}
 	return toOldServer{}, nil

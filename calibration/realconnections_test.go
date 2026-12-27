@@ -114,7 +114,7 @@ func (d *networked) Fire(context.Context) error {
 }
 
 func (d *networked) Proof(ctx context.Context) (string, error) {
-	return "the name leads to the other server", wait(ctx, d.down)
+	return "the name leads to the other server", core.Sleep(ctx, d.down)
 }
 
 // TestRealConnections checks that the outages in the other tests aren't a trick of
