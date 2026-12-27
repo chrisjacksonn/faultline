@@ -1,0 +1,23 @@
+{
+  "shows": "one wrong letter means nothing that was sent came back",
+  "outcome": "valid",
+  "confirmed": 12,
+  "unknown": 3,
+  "lost": 2,
+  "lost_keys": 1,
+  "late": 0,
+  "downtime": 5500000000,
+  "worst": 7500000000,
+  "lost_writes": [
+    {
+      "w": 1,
+      "k": 1,
+      "n": 1
+    },
+    {
+      "w": 1,
+      "k": 1,
+      "n": 2
+    }
+  ]
+}

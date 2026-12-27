@@ -1,0 +1,12 @@
+{
+  "shows": "only the newer write was missing on the first read",
+  "outcome": "valid",
+  "confirmed": 12,
+  "unknown": 3,
+  "lost": 0,
+  "lost_keys": 0,
+  "late": 1,
+  "downtime": 5500000000,
+  "worst": 7500000000,
+  "lost_writes": null
+}

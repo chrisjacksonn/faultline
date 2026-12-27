@@ -1,0 +1,12 @@
+{
+  "shows": "nothing is lost",
+  "outcome": "valid",
+  "confirmed": 12,
+  "unknown": 3,
+  "lost": 0,
+  "lost_keys": 0,
+  "late": 0,
+  "downtime": 5500000000,
+  "worst": 7500000000,
+  "lost_writes": null
+}

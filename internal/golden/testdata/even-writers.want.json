@@ -1,0 +1,12 @@
+{
+  "shows": "with four writers the median is the average of the middle two",
+  "outcome": "valid",
+  "confirmed": 16,
+  "unknown": 4,
+  "lost": 0,
+  "lost_keys": 0,
+  "late": 0,
+  "downtime": 6250000000,
+  "worst": 7500000000,
+  "lost_writes": null
+}

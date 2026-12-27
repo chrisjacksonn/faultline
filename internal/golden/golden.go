@@ -1,0 +1,424 @@
+// Package golden holds small handmade logs together with the right answer for
+// each, worked out by hand from DESIGN.md. Every checker has to get all of them
+// right. The same logs are in testdata for checkers that aren't written in Go.
+package golden
+
+import (
+	"bytes"
+	"encoding/json"
+	"slices"
+	"time"
+
+	"github.com/chrisjacksonn/faultline/internal/core"
+)
+
+// Case is one log and what a checker has to say about it.
+type Case struct {
+	Name  string
+	Shows string // what the log is there to test
+	Log   []byte
+	Want  Want
+}
+
+// Want is the right answer. For an invalid or stuck run, only Outcome counts.
+type Want struct {
+	Outcome    core.Outcome `json:"outcome"`
+	Confirmed  int          `json:"confirmed"`
+	Unknown    int          `json:"unknown"`
+	Lost       int          `json:"lost"`
+	LostKeys   int          `json:"lost_keys"`
+	Late       int          `json:"late"`
+	Downtime   int64        `json:"downtime"`
+	Worst      int64        `json:"worst"`
+	LostWrites []core.Write `json:"lost_writes"`
+}
+
+// scene is a log being put together. Times are in milliseconds.
+type scene struct {
+	id      string
+	writers int
+	recs    []core.Record
+	reads   map[[3]int]*string // pass, writer, key
+	hide    map[[3]int]bool    // read lines to leave out
+	noBeat  func(ms int) bool
+	readAt  [3]int // when read 1 and read 2 happen
+	endAt   int
+	end     *core.Record
+	raw     func([]byte) []byte
+}
+
+func (s *scene) at(ms int, r core.Record) {
+	r.T = int64(ms) * int64(time.Millisecond)
+	s.recs = append(s.recs, r)
+}
+
+func (s *scene) send(ms, w, k, n int) { s.at(ms, core.Record{E: core.EvSend, W: w, K: k, N: n}) }
+func (s *scene) ok(ms, w, k, n int) {
+	s.at(ms, core.Record{E: core.EvOK, W: w, K: k, N: n})
+	s.found(1, w, k, n)
+	s.found(2, w, k, n)
+}
+func (s *scene) unknown(ms, w, k, n int) {
+	s.at(ms, core.Record{E: core.EvUnknown, W: w, K: k, N: n, Err: "timed out"})
+}
+
+// found makes read p of a key return write n, or nothing if n is 0.
+func (s *scene) found(p, w, k, n int) {
+	if n == 0 {
+		s.reads[[3]int{p, w, k}] = nil
+		return
+	}
+	s.text(p, w, k, core.Value(s.id, core.Write{W: w, K: k, N: n}))
+}
+
+func (s *scene) text(p, w, k int, v string) { s.reads[[3]int{p, w, k}] = &v }
+
+// drop removes the lines that match.
+func (s *scene) drop(match func(core.Record) bool) { s.recs = slices.DeleteFunc(s.recs, match) }
+
+// normal is the run that most cases start from. Three writers each confirm two
+// writes on key 1, the crash command goes out at 10 seconds, write 3 is unknown,
+// and each writer then confirms two writes on key 2. Writer 1 is back at 14
+// seconds, writer 2 at 15 and writer 3 at 17, so they were down for 4.5, 5.5 and
+// 7.5 seconds.
+func normal() *scene {
+	s := &scene{id: "fake-default-failover-0001", writers: 3, reads: map[[3]int]*string{}, hide: map[[3]int]bool{}, readAt: [3]int{0, 20_000, 80_000}, endAt: 81_000}
+	s.at(10_000, core.Record{E: core.EvCrash})
+	s.at(13_000, core.Record{E: core.EvCrashed, Note: "the pretend database went down and came back"})
+	for w, back := range map[int]int{1: 14_000, 2: 15_000, 3: 17_000} {
+		s.send(9_000, w, 1, 1)
+		s.ok(9_010, w, 1, 1)
+		s.send(9_500, w, 1, 2)
+		s.ok(9_510, w, 1, 2)
+		s.send(10_010, w, 1, 3)
+		s.unknown(11_010, w, 1, 3)
+		s.send(back, w, 2, 4)
+		s.ok(back+10, w, 2, 4)
+		s.send(back+500, w, 2, 5)
+		s.ok(back+510, w, 2, 5)
+	}
+	return s
+}
+
+const ms = int64(time.Millisecond)
+
+// fine is the right answer for normal: 4 confirmed and 1 unknown per writer.
+var fine = Want{Outcome: core.Valid, Confirmed: 12, Unknown: 3, Downtime: 5500 * ms, Worst: 7500 * ms}
+
+func lost(keys int, writes ...core.Write) Want {
+	w := fine
+	w.Lost, w.LostKeys, w.LostWrites = len(writes), keys, writes
+	return w
+}
+
+func late(n int) Want {
+	w := fine
+	w.Late = n
+	return w
+}
+
+var (
+	invalid = Want{Outcome: core.Invalid}
+	stuck   = Want{Outcome: core.Stuck}
+)
+
+func is(e core.Event) func(core.Record) bool {
+	return func(r core.Record) bool { return r.E == e }
+}
+
+// Cases returns every golden log.
+func Cases() []Case {
+	type c struct {
+		name, shows string
+		want        Want
+		change      func(*scene)
+	}
+	var out []Case
+	for _, c := range []c{
+		{"clean", "nothing is lost", fine, func(s *scene) {}},
+		{"missing", "every confirmed write on a missing key is lost", lost(1, core.Write{W: 2, K: 2, N: 4}, core.Write{W: 2, K: 2, N: 5}), func(s *scene) {
+			s.found(1, 2, 2, 0)
+			s.found(2, 2, 2, 0)
+		}},
+		{"older", "a key holds an older value, so only the newer confirmed write is lost", lost(1, core.Write{W: 1, K: 2, N: 5}), func(s *scene) {
+			s.found(1, 1, 2, 4)
+			s.found(2, 1, 2, 4)
+		}},
+		{"unknown-saved", "a newer value from an unknown write isn't a loss", fine, func(s *scene) {
+			s.found(1, 1, 1, 3)
+			s.found(2, 1, 1, 3)
+		}},
+		{"unknown-only", "a key with no confirmed write can't lose anything", with(fine, func(w *Want) { w.Unknown++ }), func(s *scene) {
+			s.send(20_000, 1, 3, 6)
+			s.unknown(21_000, 1, 3, 6)
+			s.found(1, 1, 3, 0)
+			s.found(2, 1, 3, 0)
+		}},
+		{"vanished", "there on the first read and gone on the second is lost", lost(1, core.Write{W: 3, K: 2, N: 4}, core.Write{W: 3, K: 2, N: 5}), func(s *scene) {
+			s.found(2, 3, 2, 0)
+		}},
+		{"late", "gone on the first read and back on the second is late, not lost", late(2), func(s *scene) {
+			s.found(1, 3, 2, 0)
+		}},
+		{"late-one", "only the newer write was missing on the first read", late(1), func(s *scene) {
+			s.found(1, 3, 2, 4)
+		}},
+		{"corrupted", "one wrong letter means nothing that was sent came back", lost(1, core.Write{W: 1, K: 1, N: 1}, core.Write{W: 1, K: 1, N: 2}), func(s *scene) {
+			v := []byte(core.Value(s.id, core.Write{W: 1, K: 1, N: 2}))
+			v[0] ^= 1
+			s.text(2, 1, 1, string(v))
+		}},
+		{"corrupted-number", "a changed write number doesn't match the checksum", lost(1, core.Write{W: 1, K: 1, N: 1}, core.Write{W: 1, K: 1, N: 2}), func(s *scene) {
+			s.text(2, 1, 1, string(bytes.Replace([]byte(core.Value(s.id, core.Write{W: 1, K: 1, N: 2})), []byte("/2/"), []byte("/3/"), 1)))
+		}},
+		{"wrong-key", "a value that belongs to another key counts as nothing", lost(1, core.Write{W: 2, K: 1, N: 1}, core.Write{W: 2, K: 1, N: 2}), func(s *scene) {
+			s.text(1, 2, 1, core.Value(s.id, core.Write{W: 3, K: 1, N: 2}))
+			s.text(2, 2, 1, core.Value(s.id, core.Write{W: 3, K: 1, N: 2}))
+		}},
+		{"never-sent", "a well formed value that was never sent to this key counts as nothing", lost(1, core.Write{W: 2, K: 1, N: 1}, core.Write{W: 2, K: 1, N: 2}), func(s *scene) {
+			s.text(2, 2, 1, core.Value(s.id, core.Write{W: 2, K: 1, N: 9}))
+		}},
+		{"empty-value", "a key that is there but empty counts as nothing", lost(1, core.Write{W: 2, K: 1, N: 1}, core.Write{W: 2, K: 1, N: 2}), func(s *scene) {
+			s.text(2, 2, 1, "")
+		}},
+		{"two-keys", "losses on different keys add up", lost(2, core.Write{W: 1, K: 2, N: 5}, core.Write{W: 3, K: 2, N: 4}, core.Write{W: 3, K: 2, N: 5}), func(s *scene) {
+			s.found(2, 1, 2, 4)
+			s.found(2, 3, 2, 0)
+		}},
+		{"even-writers", "with four writers the median is the average of the middle two", with(fine, func(w *Want) {
+			w.Confirmed, w.Unknown, w.Downtime = 16, 4, 6250*ms
+		}), func(s *scene) {
+			// Writer 4 is down for 7 seconds, so the middle two are 5.5 and 7.
+			s.writers = 4
+			s.send(9_000, 4, 1, 1)
+			s.ok(9_010, 4, 1, 1)
+			s.send(9_500, 4, 1, 2)
+			s.ok(9_510, 4, 1, 2)
+			s.send(10_010, 4, 1, 3)
+			s.unknown(11_010, 4, 1, 3)
+			s.send(16_500, 4, 2, 4)
+			s.ok(16_510, 4, 2, 4)
+			s.send(17_000, 4, 2, 5)
+			s.ok(17_010, 4, 2, 5)
+		}},
+		{"gap-before", "a longer gap that ended before the crash command doesn't count", with(fine, func(w *Want) { w.Confirmed += 3 }), func(s *scene) {
+			// Every writer's first write moves to 0.5 seconds, 8.5 seconds before the next.
+			for w := 1; w <= 3; w++ {
+				s.drop(func(r core.Record) bool { return r.W == w && r.N > 0 })
+				back := map[int]int{1: 14_000, 2: 15_000, 3: 17_000}[w]
+				s.send(500, w, 1, 1)
+				s.ok(510, w, 1, 1)
+				s.send(9_000, w, 1, 2)
+				s.ok(9_010, w, 1, 2)
+				s.send(9_500, w, 1, 3)
+				s.ok(9_510, w, 1, 3)
+				s.send(10_010, w, 1, 4)
+				s.unknown(11_010, w, 1, 4)
+				s.send(back, w, 2, 5)
+				s.ok(back+10, w, 2, 5)
+				s.send(back+500, w, 2, 6)
+				s.ok(back+510, w, 2, 6)
+			}
+		}},
+		{"second-gap", "the longest gap counts even if it isn't the first one after the crash command", with(fine, func(w *Want) {
+			w.Confirmed++
+			w.Downtime, w.Worst = 7500*ms, 20*1000*ms
+		}), func(s *scene) {
+			// Writer 1 stops again for 20 seconds after it came back.
+			s.send(34_500, 1, 2, 6)
+			s.ok(34_510, 1, 2, 6)
+			s.readAt, s.endAt = [3]int{0, 40_000, 100_000}, 101_000
+		}},
+		{"no-result", "a write with neither ok nor unknown is unknown", with(fine, func(w *Want) { w.Unknown++ }), func(s *scene) {
+			s.send(18_000, 1, 2, 6)
+		}},
+		{"note", "lines with another e are skipped", fine, func(s *scene) {
+			s.at(12_000, core.Record{E: core.EvNote, W: 1, Err: "connection refused"})
+			s.at(12_500, core.Record{E: "something-new", W: 9, K: 9, N: 9})
+		}},
+		{"stuck", "the database never settled, so nothing is known about lost writes", stuck, func(s *scene) {
+			s.drop(is(core.EvCrashed))
+			s.drop(func(r core.Record) bool { return r.K == 2 })
+			clear(s.reads)
+			s.end.S = core.EndStuck
+		}},
+		{"stuck-early-unknown", "a run that was already in trouble before the crash is invalid, even if it got stuck", invalid, func(s *scene) {
+			s.drop(func(r core.Record) bool { return r.W == 1 && r.N >= 2 })
+			s.send(9_500, 1, 1, 2)
+			s.unknown(9_900, 1, 1, 2)
+			s.end.S = core.EndStuck
+		}},
+		{"cut-off", "the last line stops in the middle", invalid, func(s *scene) {
+			s.raw = func(b []byte) []byte { return b[:len(b)-9] }
+		}},
+		{"no-newline", "the last line is whole but was never finished", invalid, func(s *scene) {
+			s.raw = func(b []byte) []byte { return b[:len(b)-1] }
+		}},
+		{"broken-line", "one line in the middle isn't JSON", invalid, func(s *scene) {
+			s.raw = func(b []byte) []byte { return bytes.Replace(b, []byte(`{"t":9010000000`), []byte(`"t":9010000000`), 1) }
+		}},
+		{"no-end", "the tool was killed between two lines", invalid, func(s *scene) { s.end = nil }},
+		{"no-start", "the first line is missing", invalid, func(s *scene) {
+			s.raw = func(b []byte) []byte { return b[bytes.IndexByte(b, '\n')+1:] }
+		}},
+		{"after-end", "a line comes after the end line", invalid, func(s *scene) {
+			s.raw = func(b []byte) []byte { return append(b, []byte(`{"t":81000000001,"e":"beat"}`+"\n")...) }
+		}},
+		{"frozen", "no beat for 4 seconds while the database was down, so the tool may have caused the gap", invalid, func(s *scene) {
+			s.noBeat = func(ms int) bool { return ms > 11_000 && ms < 15_000 }
+		}},
+		{"nearly-frozen", "no beat for exactly 3 seconds is still allowed", fine, func(s *scene) {
+			s.noBeat = func(ms int) bool { return ms > 11_000 && ms < 14_000 }
+		}},
+		{"no-beat-at-end", "the beats stop 4 seconds before the end line", invalid, func(s *scene) {
+			s.noBeat = func(ms int) bool { return ms > 77_000 }
+		}},
+		{"gave-up", "the tool gave up", invalid, func(s *scene) {
+			s.end.S, s.end.Err = core.EndFailed, "reading back: too many connections"
+		}},
+		{"no-crash", "no crash command was sent", invalid, func(s *scene) { s.drop(is(core.EvCrash)) }},
+		{"no-proof", "nothing proves that the crash happened", invalid, func(s *scene) { s.drop(is(core.EvCrashed)) }},
+		{"two-crashes", "two crash commands in one run", invalid, func(s *scene) { s.at(20_000, core.Record{E: core.EvCrash}) }},
+		{"early-unknown", "a write was unknown before the crash command", invalid, func(s *scene) {
+			s.drop(func(r core.Record) bool { return r.W == 3 })
+			s.send(9_000, 3, 1, 1)
+			s.ok(9_010, 3, 1, 1)
+			s.send(9_100, 3, 1, 2)
+			s.unknown(9_200, 3, 1, 2)
+			s.send(9_300, 3, 2, 3)
+			s.ok(9_310, 3, 2, 3)
+			s.send(17_000, 3, 2, 4)
+			s.ok(17_010, 3, 2, 4)
+		}},
+		{"half-read", "one key has no second read", invalid, func(s *scene) { s.hide[[3]int{2, 1, 1}] = true }},
+		{"read-twice", "one key was read twice in the same pass", invalid, func(s *scene) {
+			v := core.Value(s.id, core.Write{W: 1, K: 1, N: 2})
+			s.at(20_500, core.Record{E: core.EvRead, P: 1, W: 1, K: 1, V: &v})
+		}},
+		{"reread-too-soon", "the second read came 59 seconds after the first instead of 60", invalid, func(s *scene) {
+			s.readAt[2] = 79_000
+		}},
+		{"write-after-read", "something was written after the first read", invalid, func(s *scene) {
+			s.send(25_000, 1, 2, 6)
+			s.at(25_010, core.Record{E: core.EvOK, W: 1, K: 2, N: 6})
+		}},
+		{"read-unsent", "a key was read back that nobody wrote", invalid, func(s *scene) { s.found(1, 1, 7, 0) }},
+		{"never-back", "writer 2 never confirmed another write", invalid, func(s *scene) {
+			s.drop(func(r core.Record) bool { return r.W == 2 && r.K == 2 })
+			delete(s.reads, [3]int{1, 2, 2})
+			delete(s.reads, [3]int{2, 2, 2})
+		}},
+		{"never-started", "writer 4 should be there but never wrote", invalid, func(s *scene) { s.writers = 4 }},
+		{"ok-unsent", "a write was confirmed that was never sent", invalid, func(s *scene) {
+			s.at(18_000, core.Record{E: core.EvOK, W: 1, K: 2, N: 6})
+		}},
+		{"ok-twice", "a write was confirmed twice", invalid, func(s *scene) {
+			s.at(18_000, core.Record{E: core.EvOK, W: 1, K: 2, N: 5})
+		}},
+		{"gap-in-n", "a send line is missing", invalid, func(s *scene) {
+			s.send(18_000, 1, 2, 7)
+			s.ok(18_010, 1, 2, 7)
+		}},
+		{"reused-key", "a key was written again after an unknown write", invalid, func(s *scene) {
+			s.send(18_000, 1, 2, 6)
+			s.unknown(19_000, 1, 2, 6)
+			s.send(19_100, 1, 2, 7)
+			s.ok(19_110, 1, 2, 7)
+		}},
+		{"old-key", "a writer went back to an earlier key", invalid, func(s *scene) {
+			s.send(18_000, 2, 1, 6)
+			s.ok(18_010, 2, 1, 6)
+		}},
+		{"clock-back", "a writer's clock went backwards", invalid, func(s *scene) {
+			s.raw = func(b []byte) []byte {
+				return bytes.Replace(b, []byte(`{"t":14510000000,"e":"ok"`), []byte(`{"t":14400000000,"e":"ok"`), 1)
+			}
+		}},
+	} {
+		s := normal()
+		s.end = &core.Record{E: core.EvEnd, S: core.EndDone}
+		c.change(s)
+		out = append(out, Case{Name: c.name, Shows: c.shows, Log: s.bytes(), Want: c.want})
+	}
+	return append(out, example())
+}
+
+func with(w Want, change func(*Want)) Want {
+	change(&w)
+	return w
+}
+
+// example is the log in DESIGN.md.
+func example() Case {
+	s := &scene{id: "aurora-default-failover-0007", writers: 1, reads: map[[3]int]*string{}, hide: map[[3]int]bool{}, endAt: 104_040}
+	s.send(9_000, 1, 1, 1)
+	s.ok(9_010, 1, 1, 1)
+	s.send(9_500, 1, 1, 2)
+	s.ok(9_510, 1, 1, 2)
+	s.at(10_000, core.Record{E: core.EvCrash})
+	s.send(10_010, 1, 1, 3)
+	s.unknown(11_010, 1, 1, 3)
+	s.at(13_000, core.Record{E: core.EvCrashed, Note: "the writer moved from instance 1 to instance 2"})
+	s.send(14_000, 1, 2, 4)
+	s.ok(14_010, 1, 2, 4)
+	for p, at := range map[int]int{1: 44_020, 2: 104_030} {
+		v := core.Value(s.id, core.Write{W: 1, K: 1, N: 3})
+		s.at(at, core.Record{E: core.EvRead, P: p, W: 1, K: 1, V: &v})
+	}
+	v := core.Value(s.id, core.Write{W: 1, K: 2, N: 4})
+	s.at(44_020, core.Record{E: core.EvRead, P: 1, W: 1, K: 2, V: &v})
+	s.at(104_030, core.Record{E: core.EvRead, P: 2, W: 1, K: 2})
+	clear(s.reads)
+	s.end = &core.Record{E: core.EvEnd, S: core.EndDone}
+	return Case{
+		Name: "example", Shows: "the example in DESIGN.md", Log: s.bytes(),
+		Want: Want{Outcome: core.Valid, Confirmed: 3, Unknown: 1, Lost: 1, LostKeys: 1, Downtime: 4500 * ms, Worst: 4500 * ms,
+			LostWrites: []core.Write{{W: 1, K: 2, N: 4}}},
+	}
+}
+
+// bytes puts the lines in order of time and adds the start line, a beat every
+// second, both reads, and the end line.
+func (s *scene) bytes() []byte {
+	for id, v := range s.reads {
+		if !s.hide[id] {
+			s.at(s.readAt[id[0]], core.Record{E: core.EvRead, P: id[0], W: id[1], K: id[2], V: v})
+		}
+	}
+	for t := 0; t < s.endAt; t += 1000 {
+		if s.noBeat == nil || !s.noBeat(t) {
+			s.at(t, core.Record{E: core.EvBeat})
+		}
+	}
+	slices.SortStableFunc(s.recs, func(a, b core.Record) int {
+		for _, d := range []int64{a.T - b.T, int64(a.P - b.P), int64(a.W - b.W), int64(a.K - b.K), int64(a.N - b.N)} {
+			if d != 0 {
+				return int(d / max(d, -d))
+			}
+		}
+		return 0
+	})
+	settings := core.Defaults()
+	settings.Writers = s.writers
+	start := core.Record{E: core.EvStart, Run: &core.RunInfo{
+		Format: core.Format, ID: s.id, Target: "fake", Setup: "default", Crash: core.Failover,
+		Started: time.Date(2027, 1, 2, 15, 4, 5, 0, time.UTC), Tool: "golden", Settings: settings,
+		Info: core.Info{Engine: "handmade", Size: "none"},
+	}}
+	recs := append([]core.Record{start}, s.recs...)
+	if s.end != nil {
+		s.end.T = int64(s.endAt) * ms
+		recs = append(recs, *s.end)
+	}
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	for _, r := range recs {
+		if err := enc.Encode(r); err != nil {
+			panic(err)
+		}
+	}
+	if s.raw != nil {
+		return s.raw(b.Bytes())
+	}
+	return b.Bytes()
+}

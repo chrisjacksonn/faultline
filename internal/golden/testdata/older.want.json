@@ -1,0 +1,18 @@
+{
+  "shows": "a key holds an older value, so only the newer confirmed write is lost",
+  "outcome": "valid",
+  "confirmed": 12,
+  "unknown": 3,
+  "lost": 1,
+  "lost_keys": 1,
+  "late": 0,
+  "downtime": 5500000000,
+  "worst": 7500000000,
+  "lost_writes": [
+    {
+      "w": 1,
+      "k": 2,
+      "n": 5
+    }
+  ]
+}

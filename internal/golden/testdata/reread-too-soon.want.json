@@ -1,0 +1,12 @@
+{
+  "shows": "the second read came 59 seconds after the first instead of 60",
+  "outcome": "invalid",
+  "confirmed": 0,
+  "unknown": 0,
+  "lost": 0,
+  "lost_keys": 0,
+  "late": 0,
+  "downtime": 0,
+  "worst": 0,
+  "lost_writes": null
+}

@@ -1,0 +1,18 @@
+{
+  "shows": "the example in DESIGN.md",
+  "outcome": "valid",
+  "confirmed": 3,
+  "unknown": 1,
+  "lost": 1,
+  "lost_keys": 1,
+  "late": 0,
+  "downtime": 4500000000,
+  "worst": 4500000000,
+  "lost_writes": [
+    {
+      "w": 1,
+      "k": 2,
+      "n": 4
+    }
+  ]
+}

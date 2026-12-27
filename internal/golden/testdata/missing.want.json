@@ -1,0 +1,23 @@
+{
+  "shows": "every confirmed write on a missing key is lost",
+  "outcome": "valid",
+  "confirmed": 12,
+  "unknown": 3,
+  "lost": 2,
+  "lost_keys": 1,
+  "late": 0,
+  "downtime": 5500000000,
+  "worst": 7500000000,
+  "lost_writes": [
+    {
+      "w": 2,
+      "k": 2,
+      "n": 4
+    },
+    {
+      "w": 2,
+      "k": 2,
+      "n": 5
+    }
+  ]
+}

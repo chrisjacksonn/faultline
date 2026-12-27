@@ -1,0 +1,12 @@
+{
+  "shows": "the longest gap counts even if it isn't the first one after the crash command",
+  "outcome": "valid",
+  "confirmed": 13,
+  "unknown": 3,
+  "lost": 0,
+  "lost_keys": 0,
+  "late": 0,
+  "downtime": 7500000000,
+  "worst": 20000000000,
+  "lost_writes": null
+}
