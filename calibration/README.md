@@ -1,0 +1,26 @@
+# calibration
+
+Tests whose right answer is known before the tool gives its own. [docs/calibration.md](../docs/calibration.md) has the results.
+
+| File | What it breaks | How the right answer is known |
+|---|---|---|
+| `bugs_test.go` | a pretend database, the log, or the tool's own network, in 20 ways | from what was planted |
+| `outages_test.go` | a pretend server that goes away for an exact time | from the script it follows |
+| `kills_test.go` | real databases in containers, with `docker kill` | from the database itself, or from what was sent |
+
+## What it must do
+
+- **Never ask the checker for the answer.** It comes from what was planted, from the database's own list of what it confirmed, or from reading the table directly.
+- **Be exact.** The same writes, and not only the same number of them.
+- **Fail without the bug.** Every planted bug is run a second time with nothing planted, and that has to come out clean.
+- **Whole runs.** Each test goes through `campaign.RunOnce`, from the first write to the verdict, the way a real crash does.
+
+## Running it
+
+`make check` includes everything except the containers. For those: `make docker-test PKG=./calibration/...`
+
+## What only a real account can show
+
+- Which of the four ways a real server looks from the outside during each kind of crash: refusing, silent, hanging up or frozen.
+- How long a real login and a real write take. Both add to the downtime.
+- That real drivers give up on a silent server as soon as a write runs out of time.

@@ -2,9 +2,9 @@
 // exactly as long as a script says, on testing/synctest's pretend clock, so an
 // outage of a minute takes no time and every number is exact.
 //
-// DESIGN.md says that downtime is about 0.1 seconds more than the database was
-// really away, and that an outage under a second can look like a whole one.
-// longestGap below is that statement as a formula.
+// DESIGN.md says that downtime is a little more than the database was really
+// away, and that an outage under a second can look like a whole one. longestGap
+// below is that statement as a formula.
 package calibration
 
 import (
