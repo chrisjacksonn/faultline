@@ -27,15 +27,19 @@ func (l *failsOnce) Append(r core.Record) error {
 }
 
 func TestLogFails(t *testing.T) {
-	for _, bad := range []core.Event{core.EvSend, core.EvOK} {
+	for _, bad := range []core.Event{core.EvSend, core.EvOK, core.EvUnknown} {
 		t.Run(string(bad), func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				log := &failsOnce{bad: bad}
 				var sent, sentAfter atomic.Int32
-				db := &scripted{write: func(context.Context, string) error {
+				db := &scripted{write: func(_ context.Context, key string) error {
 					sent.Add(1)
 					if log.failed.Load() {
 						sentAfter.Add(1)
+					}
+					// For the unknown line, writer 2 needs a write that fails.
+					if bad == core.EvUnknown && key == "fake-default-failover-0001/2/1" {
+						return errors.New("connection reset")
 					}
 					return nil
 				}}
@@ -66,4 +70,21 @@ func TestLogFails(t *testing.T) {
 			})
 		})
 	}
+}
+
+// TestNoKeyBeforeAWrite checks that a writer that never got to send anything
+// claims no keys. The run reads back every key a writer claims, and the checker
+// rejects a read of a key that nobody wrote.
+func TestNoKeyBeforeAWrite(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		db := &scripted{open: func(context.Context) error { return errors.New("connection refused") }}
+		g := start(t, 2, db, &memLog{})
+		time.Sleep(time.Second)
+		g.Stop()
+		for _, st := range g.Status() {
+			if st.Keys != 0 {
+				t.Errorf("writer %d claims %d keys", st.Writer, st.Keys)
+			}
+		}
+	})
 }

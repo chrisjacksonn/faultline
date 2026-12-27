@@ -146,8 +146,6 @@ func (g *Group) write(ctx context.Context, w int) {
 			g.drop(conn)
 		}
 	}()
-	g.update(w, func(st *Status) { st.Keys = 1 })
-
 	for !g.stopping(ctx) {
 		if conn == nil {
 			if conn = g.connect(ctx, &dial); conn == nil {
@@ -169,17 +167,18 @@ func (g *Group) write(ctx context.Context, w int) {
 		if onKey == s.WritesPerKey {
 			id.K++
 			onKey = 0
-			g.update(w, func(st *Status) { st.Keys = id.K })
 		}
 		id.N++
 		onKey++
 		if !g.record(w, core.Record{T: g.clock.Now(), E: core.EvSend, K: id.K, N: id.N}) {
 			return
 		}
+		g.update(w, func(st *Status) { st.Keys = id.K })
 		werr := g.send(ctx, conn, core.Key(g.run.ID, w, id.K), core.Value(g.run.ID, id))
 		rec := core.Record{T: g.clock.Now(), E: core.EvOK, K: id.K, N: id.N}
 		if werr != nil {
 			rec.E, rec.Err = core.EvUnknown, werr.Error()
+			conn = nil // send has seen to closing it
 		}
 		if !g.record(w, rec) {
 			return
@@ -194,7 +193,6 @@ func (g *Group) write(ctx context.Context, w int) {
 			continue
 		}
 		g.update(w, func(st *Status) { st.LastUnknown, st.CleanSince = rec.T, 0 })
-		conn = nil             // send has seen to closing it
 		onKey = s.WritesPerKey // the write may still land, so never touch this key again
 	}
 }
