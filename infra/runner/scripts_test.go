@@ -26,7 +26,8 @@ func TestServer(t *testing.T) {
 	// A batch starts and keeps running after the command that started it is gone.
 	s.sh("faultline-start main --target fake --count 2")
 	s.sh("faultline-start other --target fake --count 2")
-	s.waitFor(10*time.Second, "journalctl -u 'batch-*' -o cat | grep 'main: 1 of 2 done'")
+	// The command in the README for watching.
+	s.waitFor(10*time.Second, "journalctl -u 'batch-*' -n 20 --no-pager | grep 'main: 1 of 2 done'")
 	s.sh("systemctl is-active batch-main batch-other")
 	args := s.sh("journalctl -u batch-main -o cat")
 	want := "us-east-2 run --target fake --count 2 --config ssm:/faultline/test/main --out /var/lib/faultline/main --state /var/lib/faultline/state"

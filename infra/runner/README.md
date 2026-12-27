@@ -12,7 +12,9 @@ module "runner" {
 }
 ```
 
-`variables.tf` and `outputs.tf` are the agreement with the five database folders, so what's there can't change without asking. Still to add: `runner_instance_id`, `runner_zone` and `log_bucket`.
+A test that mocks the AWS provider has to give it three availability zones.
+
+`variables.tf` and `outputs.tf` are the agreement with the five database folders, so what's there can't change without asking.
 
 ## What it must do
 
@@ -27,9 +29,49 @@ module "runner" {
 - **Tags:** the provider in each database folder sets `project`, `stack` and `delete-after` on everything. This module has to leave nothing untagged, including the disk.
 - **Going away:** `terraform destroy` works first time, with files in the bucket.
 
+## Using it
+
+Build the binary with `make runner`, then `terraform apply` in a database folder. `terraform output runner` there shows the server's ID and the bucket.
+
+Start a batch, named after its entry in `databases` (`main` if there's one):
+
+```
+aws ssm send-command --instance-ids ID --document-name AWS-RunShellScript \
+  --parameters 'commands=["faultline-start main --target aurora --setup default --crash failover --count 25"]'
+```
+
+The command's output says if it didn't start. The rest happens on the server, where `aws ssm start-session --target ID` and `sudo -i` give a shell:
+
+```
+journalctl -u 'batch-*' -n 20 --no-pager   # latest progress
+systemctl stop batch-main                  # end the current run cleanly and stop
+```
+
+Copy the logs and results to your laptop after every batch, and during long ones. AWS blocks S3 if the spending limit is reached, and `terraform destroy` deletes the bucket.
+
+```
+aws s3 sync s3://BUCKET/runs runs-from-aws
+```
+
+- A new binary needs `make runner` and `terraform apply`. The next batch picks it up.
+- A change in `server/` replaces the server on the next apply, which ends whatever is running. A newer Amazon Linux image doesn't.
+- After a restart of the server, start the batch again with the same name. The log that was cut off is only copied once that has happened, because faultline judges it first.
+
 ## How we'll know it works
 
 - `make tf-check` passes, and so does `terraform validate` in all five database folders.
 - `terraform test` with a mocked provider checks the rules that matter: nothing open to the world, no NAT gateway, no public database subnet, encrypted parameters, and tags on everything.
 - The scripts in user data pass `shellcheck` and run in an Amazon Linux 2023 container.
 - What only a real account can show is listed in this file, so that the first real run checks it.
+
+`make docker-test PKG=./infra/runner/...` runs the scripts and services under systemd in an Amazon Linux 2023 container, where the `aws` command and `faultline` are pretend ones.
+
+## What only a real account can show
+
+- That the server comes up, runs its user data and appears in Session Manager with these permissions.
+- That the real `aws` command downloads the binary and copies only what `faultline-sync` means it to.
+- That every service accepts the runner's condition on the `stack` tag, so that a finished crash moves `delete-after` on the whole stack. Check the tags after the first crash. If one is refused, faultline stops the batch and says so.
+- That `send-command` finds `faultline-start` and the batch keeps going after the command is over.
+- That everything is tagged, including the disk and the network interface. The default route table, network ACL and security group that come with a VPC have no tags: nothing uses them, and they go with the VPC.
+- That `terraform destroy` works first time with files in the bucket.
+- That a `t4g.small` can be had in the first zone, and is fast enough not to add to the downtime it measures.
