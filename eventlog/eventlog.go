@@ -2,6 +2,7 @@
 package eventlog
 
 import (
+	"bytes"
 	"compress/gzip"
 	"crypto/sha256"
 	"encoding/hex"
@@ -11,6 +12,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 
@@ -22,7 +24,8 @@ type File struct {
 	mu      sync.Mutex
 	f       io.WriteCloser // the file, or a pretend one that fails in tests
 	secrets []string
-	err     error // the first error, returned forever after
+	runID   string // from the start line
+	err     error  // the first error, returned forever after
 }
 
 // Create starts a new log. It fails if the file already exists, compressed or
@@ -36,17 +39,24 @@ func Create(path string, secrets ...string) (*File, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Longest first, so that a user name inside a password can't break it up and
+	// leave the rest of the password behind.
+	secrets = slices.Clone(secrets)
+	slices.SortFunc(secrets, func(a, b string) int { return len(b) - len(a) })
 	return &File{f: f, secrets: secrets}, nil
 }
 
 // Append writes one whole line with a single system call.
 func (l *File) Append(r core.Record) error {
-	l.clean(&r)
-	line, err := json.Marshal(r)
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.err != nil {
 		return l.err
+	}
+	var line []byte
+	err := l.clean(&r)
+	if err == nil {
+		line, err = json.Marshal(r)
 	}
 	if err == nil {
 		_, err = l.f.Write(append(line, '\n'))
@@ -62,24 +72,72 @@ func (l *File) Close() error {
 	return l.f.Close()
 }
 
-func (l *File) clean(r *core.Record) {
+func (l *File) clean(r *core.Record) error {
 	r.Err = l.scrub(r.Err)
 	r.Note = l.scrub(r.Note)
-	if r.V != nil {
+	if r.V != nil && !l.written(*r) {
 		v := l.scrub(*r.V)
 		r.V = &v
 	}
 	if r.Run != nil {
-		run := *r.Run
-		run.Info.Engine = l.scrub(run.Info.Engine)
-		run.Info.Size = l.scrub(run.Info.Size)
-		settings := make(map[string]string, len(run.Info.Settings))
-		for k, v := range run.Info.Settings {
-			settings[k] = l.scrub(v)
+		run, err := l.cleanRun(*r.Run)
+		if err != nil {
+			return err
 		}
-		run.Info.Settings = settings
-		r.Run = &run
+		r.Run, l.runID = &run, run.ID
 	}
+	return nil
+}
+
+// cleanRun scrubs every piece of text in the start line. It goes through the
+// JSON, so that a field added later is covered without a change here.
+func (l *File) cleanRun(run core.RunInfo) (clean core.RunInfo, err error) {
+	text, err := json.Marshal(run)
+	if err != nil {
+		return clean, err
+	}
+	var fields any
+	dec := json.NewDecoder(bytes.NewReader(text))
+	dec.UseNumber() // keeps big numbers exact
+	if err := dec.Decode(&fields); err != nil {
+		return clean, err
+	}
+	if text, err = json.Marshal(l.scrubAll(fields)); err != nil {
+		return clean, err
+	}
+	if err := json.Unmarshal(text, &clean); err != nil {
+		return clean, err
+	}
+	// The tool made these itself, and the values are built from the ID, so
+	// secrets aren't looked for in them.
+	clean.ID, clean.Target, clean.Setup = Scrub(run.ID), Scrub(run.Target), Scrub(run.Setup)
+	clean.Crash, clean.Started = run.Crash, run.Started
+	return clean, nil
+}
+
+// scrubAll scrubs every string inside a piece of decoded JSON. The names of the
+// fields stay as they are.
+func (l *File) scrubAll(v any) any {
+	switch v := v.(type) {
+	case string:
+		return l.scrub(v)
+	case []any:
+		for i := range v {
+			v[i] = l.scrubAll(v[i])
+		}
+	case map[string]any:
+		for name := range v {
+			v[name] = l.scrubAll(v[name])
+		}
+	}
+	return v
+}
+
+// written says whether the value is exactly what a writer puts in this key. It
+// is then left alone, because the checker has to see it as it was.
+func (l *File) written(r core.Record) bool {
+	_, ok := core.WriteOf(l.runID, r.W, r.K, *r.V)
+	return ok
 }
 
 func (l *File) scrub(s string) string {
