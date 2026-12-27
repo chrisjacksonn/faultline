@@ -131,7 +131,15 @@ func TestBreakTheTool(t *testing.T) {
 			t.Parallel()
 			asked(t, binary, m.line)
 		})
+		t.Run("frozen for 1.5 seconds "+m.name, func(t *testing.T) {
+			t.Parallel()
+			frozenTooLong(t, binary, m.line)
+		})
 	}
+	t.Run("frozen for 0.4 seconds during the outage", func(t *testing.T) {
+		t.Parallel()
+		frozenBriefly(t, binary)
+	})
 }
 
 // The same command again has to keep the killed run as invalid, under its own
@@ -206,4 +214,47 @@ func asked(t *testing.T, binary, line string) {
 	c.finish(t)
 	noAnswer(t, readResultFile(t, c.result()), "the tool gave up", "context canceled")
 	noAnswer(t, checkLog(t, c.log()+".gz"), "the tool gave up")
+}
+
+// freeze stops the whole process, the way a stuck server or a paused virtual
+// machine would, and lets it go on.
+func (c *command) freeze(t *testing.T, line string, d time.Duration) {
+	t.Helper()
+	c.waitFor(t, c.log(), line)
+	if err := c.Process.Signal(syscall.SIGSTOP); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(d)
+	if err := c.Process.Signal(syscall.SIGCONT); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func frozenTooLong(t *testing.T, binary, line string) {
+	c := start(t, binary, t.TempDir())
+	c.freeze(t, line, 1500*time.Millisecond)
+	// The command goes on to another run, because this one doesn't count, so
+	// there's no need to wait for it to end.
+	c.waitFor(t, c.result(), `"outcome"`)
+	res := readResultFile(t, c.result())
+	noAnswer(t, res)
+	// A write that was waiting during the freeze can time out. Before the crash
+	// that alone ends the run, and then it's the reason that gets reported.
+	early := line == `"e":"ok"` && strings.Contains(res.Reason, "a write failed before the crash")
+	if !early && !strings.Contains(res.Reason, "without a beat") {
+		t.Errorf("the reason is %q", res.Reason)
+	}
+}
+
+// A freeze this short leaves no gap of a second between two beats, so the run
+// still counts.
+func frozenBriefly(t *testing.T, binary string) {
+	c := start(t, binary, t.TempDir())
+	c.freeze(t, `"e":"crash"`, 400*time.Millisecond)
+	c.waitFor(t, c.result(), `"outcome"`)
+	res := readResultFile(t, c.result())
+	if res.Outcome != core.Valid || res.Judged.Lost != 0 {
+		t.Fatalf("the run is %q (%s) with %+v", res.Outcome, res.Reason, res.Judged)
+	}
+	t.Logf("%d writes confirmed, none lost, down %s", res.Confirmed, time.Duration(res.Judged.Downtime))
 }
