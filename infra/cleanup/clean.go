@@ -41,8 +41,7 @@ func deletePass(ctx context.Context, c *clients, log io.Writer) (left, soon int,
 
 	type job struct {
 		resource
-		stack    stack
-		deadline time.Time
+		stack stack
 	}
 	var jobs []job
 	var errs []error
@@ -55,7 +54,7 @@ func deletePass(ctx context.Context, c *clients, log io.Writer) (left, soon int,
 			fmt.Fprintln(log, scrub(fmt.Sprintf("not yet: %s gets until %s, in case its deadline was just moved", s, s.deadline.Add(grace).UTC().Format(time.RFC3339))))
 		}
 		for _, r := range s.deletable(now) {
-			jobs = append(jobs, job{r, s, s.deadline})
+			jobs = append(jobs, job{r, s})
 		}
 	}
 	slices.SortStableFunc(jobs, func(a, b job) int { return cmp.Compare(kinds[a.kind].order, kinds[b.kind].order) })
@@ -73,7 +72,7 @@ func deletePass(ctx context.Context, c *clients, log io.Writer) (left, soon int,
 			continue
 		}
 		fmt.Fprintln(log, scrub(fmt.Sprintf("not yet: %s in %s: %v", j.resource, j.stack, err)))
-		if now.Sub(j.deadline) > overdue {
+		if now.Sub(j.stack.deadline) > overdue {
 			errs = append(errs, fmt.Errorf("%s in %s is overdue: %w", j.resource, j.stack, err))
 		}
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/elasticache"
@@ -132,17 +133,12 @@ func wrongState(err error) bool {
 }
 
 // errGone is for the few things that AWS doesn't answer "not found" about.
-var errGone = &goneError{}
-
-type goneError struct{}
-
-func (*goneError) Error() string     { return "already gone" }
-func (*goneError) ErrorCode() string { return "NotFound" }
+var errGone = &awsError{"NotFound", "already gone"}
 
 // Automated snapshots can't be deleted by hand. RDS removes them along with
 // their database, though the list may show them a while longer.
 func automated(r resource) error {
-	if len(r.id) > 4 && r.id[:4] == "rds:" {
+	if strings.HasPrefix(r.id, "rds:") {
 		return errGone
 	}
 	return nil

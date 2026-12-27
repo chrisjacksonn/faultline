@@ -17,11 +17,14 @@ import (
 	"github.com/aws/smithy-go"
 )
 
-// What the Lambda logs and what faultline sweep prints may be published. AWS
-// puts the account number in names and in every refusal.
-func TestNoAccountNumberIsPrinted(t *testing.T) {
+// What the Lambda logs and what faultline sweep prints may be published. AWS puts the
+// account number in names and in every refusal, and this one also names the organization
+// and its policy, as in the AWS Organizations guide.
+func TestNothingPrivateIsPrinted(t *testing.T) {
 	refusal := &smithy.GenericAPIError{Code: "AccessDenied",
-		Message: "User: arn:aws:sts::123456789012:assumed-role/faultline-cleanup/faultline-cleanup is not authorized"}
+		Message: "User: arn:aws:sts::123456789012:assumed-role/faultline-cleanup/faultline-cleanup is not authorized to perform: " +
+			"ssm:DeleteParameter with an explicit deny in a service control policy: " +
+			"arn:aws:organizations::123456789012:policy/o-exampleorgid/service_control_policy/p-examplepolicyid123"}
 	for name, c := range map[string]struct {
 		fail     map[string][]error
 		deadline time.Duration
@@ -53,8 +56,10 @@ func TestNoAccountNumberIsPrinted(t *testing.T) {
 					if !strings.Contains(printed, c.says) {
 						t.Errorf("this isn't about %q any more:\n%s", c.says, printed)
 					}
-					if strings.Contains(printed, "123456789012") {
-						t.Errorf("there's an account number in it:\n%s", printed)
+					for _, private := range []string{"123456789012", "exampleorgid", "examplepolicyid123"} {
+						if strings.Contains(printed, private) {
+							t.Errorf("%s is in it:\n%s", private, printed)
+						}
 					}
 				})
 			})

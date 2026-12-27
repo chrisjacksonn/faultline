@@ -61,10 +61,8 @@ func sweep(ctx context.Context, c *clients, remove bool, out io.Writer) error {
 		} else {
 			fmt.Fprintf(out, "%d things to check again in %s\n", left, between)
 		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(between):
+		if err := core.Sleep(ctx, between); err != nil {
+			return err
 		}
 	}
 }

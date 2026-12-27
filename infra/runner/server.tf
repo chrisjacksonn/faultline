@@ -76,7 +76,7 @@ resource "aws_instance" "runner" {
     volume_type = "gp3"
     volume_size = 20
     encrypted   = true
-    # Default tags don't reach the disk by themselves.
+    # Default tags reach the disk by themselves too, but only this can be tested.
     tags = data.aws_default_tags.this.tags
   }
 
@@ -99,7 +99,7 @@ resource "aws_instance" "runner" {
   ]
 }
 
-# Nor do they reach the network interface that comes with the server.
+# Default tags don't reach the network interface that comes with the server.
 resource "aws_ec2_tag" "interface" {
   for_each = data.aws_default_tags.this.tags
 
