@@ -3,9 +3,9 @@ package results
 import (
 	"encoding/json"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/chrisjacksonn/faultline/checker"
@@ -18,57 +18,65 @@ import (
 // its name is wrong.
 func Read(dirs ...string) (results []core.Result, left []string, err error) {
 	seen := map[string]bool{}
+	var logs []string
 	for _, dir := range dirs {
-		// The --out folder of faultline run also has other files in it, so only
-		// its results folder is read.
-		if info, err := os.Stat(filepath.Join(dir, "results")); err == nil && info.IsDir() {
-			dir = filepath.Join(dir, "results")
-		}
-		// WalkDir doesn't follow links, so a folder that is one would look empty.
-		dir, err := filepath.EvalSymlinks(dir)
+		paths, err := files(dir)
 		if err != nil {
 			return nil, nil, err
 		}
+		// The --out folder of faultline run also has other .json files in it. So next
+		// to a results folder, a file that isn't a result is left alone.
+		inResults := func(path string) bool { return strings.Contains(path, "/results/") }
+		isOut := slices.ContainsFunc(paths, inResults)
 		before := len(results)
-		err = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
-			if err != nil || d.IsDir() {
-				return err
-			}
-			if d.Type()&fs.ModeSymlink != 0 {
-				if info, err := os.Stat(path); err == nil && info.IsDir() {
-					return fmt.Errorf("%s is a link to a folder, which isn't read, so give that folder itself too", path)
-				}
+		for _, path := range paths {
+			if isLog(path) && filepath.Base(filepath.Dir(path)) == "logs" {
+				logs = append(logs, filepath.Base(path))
 			}
 			if filepath.Ext(path) != ".json" {
-				return nil
+				continue
 			}
-			b, err := os.ReadFile(path)
-			if err != nil {
-				return err
-			}
-			var r core.Result
-			if err := json.Unmarshal(b, &r); err != nil {
-				return fmt.Errorf("%s: %w", path, err)
-			}
+			r, err := read(path)
 			switch {
-			case r.Run.ID == "" || r.Outcome != core.Valid && r.Outcome != core.Invalid && r.Outcome != core.Stuck:
-				return fmt.Errorf("%s isn't a result file", path)
+			case err != nil && isOut && !inResults(path):
+				continue
+			case err != nil:
+				return nil, nil, err
 			case seen[r.Run.ID]:
-				return fmt.Errorf("%s: run %s is there twice, so it would be counted twice", path, r.Run.ID)
+				return nil, nil, fmt.Errorf("%s: run %s is there twice, so it would be counted twice", path, r.Run.ID)
 			}
 			seen[r.Run.ID] = true
 			results = append(results, r)
-			return nil
-		})
-		if err != nil {
-			return nil, nil, err
 		}
 		if len(results) == before && len(dirs) > 1 {
 			return nil, nil, fmt.Errorf("there are no results in %s", dir)
 		}
 	}
-	left, err = leftLogs(dirs, seen)
-	return results, left, err
+	// The tool was killed during a run without a result, and until the batch is started
+	// again the log is all there is.
+	for _, log := range logs {
+		id := strings.TrimSuffix(strings.TrimSuffix(log, ".gz"), ".jsonl")
+		if !seen[id] {
+			seen[id] = true // a kill can leave a log both compressed and not
+			left = append(left, fmt.Sprintf("%s: no result, log %s", id, log))
+		}
+	}
+	return results, left, nil
+}
+
+func read(path string) (core.Result, error) {
+	var r core.Result
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return r, err
+	}
+	if err := json.Unmarshal(b, &r); err != nil {
+		return r, fmt.Errorf("%s: %w", path, err)
+	}
+	if r.Run.ID == "" || r.Outcome != core.Valid && r.Outcome != core.Invalid && r.Outcome != core.Stuck {
+		return r, fmt.Errorf("%s isn't a result file", path)
+	}
+	return r, nil
 }
 
 // Judge doesn't read any results. It judges every raw log under the folders again, so
@@ -77,41 +85,28 @@ func Read(dirs ...string) (results []core.Result, left []string, err error) {
 func Judge(dirs ...string) (results []core.Result, left []string, err error) {
 	seen := map[string]bool{}
 	for _, dir := range dirs {
-		dir, err := filepath.EvalSymlinks(dir)
+		paths, err := files(dir)
 		if err != nil {
 			return nil, nil, err
 		}
 		before := len(results) + len(left)
-		err = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
-			if err != nil || d.IsDir() {
-				return err
+		for _, path := range paths {
+			// A kill can leave a log both compressed and not.
+			if !isLog(path) || slices.Contains(paths, path+".gz") {
+				continue
 			}
-			plain, zipped := strings.CutSuffix(path, ".gz")
-			if filepath.Ext(plain) != ".jsonl" {
-				return nil
-			}
-			if _, err := os.Stat(path + ".gz"); err == nil && !zipped {
-				return nil // a kill can leave a log both compressed and not
-			}
-			f, err := os.Open(path)
-			if err != nil {
-				return err
-			}
-			defer f.Close()
-			r, _ := checker.Check(f)
-			switch r.Log = filepath.Base(path); {
+			r, err := judge(path)
+			switch {
+			case err != nil:
+				return nil, nil, err
 			case r.Run.ID == "":
 				left = append(left, r.Log+": "+r.Reason)
-				return nil
+				continue
 			case seen[r.Run.ID]:
-				return fmt.Errorf("%s: run %s is there twice, so it would be counted twice", path, r.Run.ID)
+				return nil, nil, fmt.Errorf("%s: run %s is there twice, so it would be counted twice", path, r.Run.ID)
 			}
 			seen[r.Run.ID] = true
 			results = append(results, r)
-			return nil
-		})
-		if err != nil {
-			return nil, nil, err
 		}
 		if len(results)+len(left) == before {
 			return nil, nil, fmt.Errorf("there are no logs in %s", dir)
@@ -120,36 +115,46 @@ func Judge(dirs ...string) (results []core.Result, left []string, err error) {
 	return results, left, nil
 }
 
-// leftLogs names the logs of runs that aren't known yet, each one once. The tool was
-// killed during such a run, and until the batch is started again the log is all there
-// is. A folder can hold several --out folders, so every logs folder in it is looked at.
-func leftLogs(dirs []string, known map[string]bool) ([]string, error) {
-	var left []string
-	for _, dir := range dirs {
-		dir, err := filepath.EvalSymlinks(dir)
+func judge(path string) (core.Result, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return core.Result{}, err
+	}
+	defer f.Close()
+	r, _ := checker.Check(f)
+	r.Log = filepath.Base(path)
+	return r, nil
+}
+
+func isLog(path string) bool {
+	return filepath.Ext(strings.TrimSuffix(path, ".gz")) == ".jsonl"
+}
+
+// files finds every file in a folder and in the folders inside it. It follows links too,
+// which filepath.WalkDir would leave out without a word.
+func files(dir string) (paths []string, err error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	for _, e := range entries {
+		path := filepath.Join(dir, e.Name())
+		info, err := os.Stat(path)
 		if err != nil {
 			return nil, err
 		}
-		err = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
-			if err != nil || d.Name() != "logs" {
-				return err
-			}
-			logs, err := os.ReadDir(path) // which also works if logs is a link
+		switch {
+		case strings.HasPrefix(e.Name(), "._"):
+			// tar on a Mac adds one of these for every file. Nothing in it is ours.
+		case info.IsDir():
+			inside, err := files(path)
 			if err != nil {
-				return err
+				return nil, err
 			}
-			for _, log := range logs {
-				id, isLog := strings.CutSuffix(strings.TrimSuffix(log.Name(), ".gz"), ".jsonl")
-				if isLog && !known[id] {
-					known[id] = true // a kill can leave a log both compressed and not
-					left = append(left, fmt.Sprintf("%s: no result, log %s", id, log.Name()))
-				}
-			}
-			return nil
-		})
-		if err != nil {
-			return nil, err
+			paths = append(paths, inside...)
+		default:
+			paths = append(paths, path)
 		}
 	}
-	return left, nil
+	return paths, nil
 }

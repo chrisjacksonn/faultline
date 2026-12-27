@@ -297,7 +297,7 @@ aws memorydb describe-clusters --show-shard-details --output yaml > $folder/clus
 aws memorydb describe-events --duration 20160 --output yaml > $folder/events.yaml
 ```
 
-They're YAML because `report` takes every `.json` file in there for a result.
+They're YAML, so `report` can't take them for results.
 
 Did something cut a run off, such as a restart of the server or a paused project? Then its
 log is still only on the server, and it has no result. Start that batch again with
@@ -363,9 +363,11 @@ they hold addresses.
 mkdir -p results
 cp runs-from-aws/*/*/*/results/*/*.json results/
 for name in aurora mysql docdb memorydb elasticache; do
-  tar -cf "runs-from-aws/logs-$name.tar" runs-from-aws/$name/*/*/logs
+  COPYFILE_DISABLE=1 tar -cf "runs-from-aws/logs-$name.tar" runs-from-aws/$name/*/*/logs
 done
 ```
+
+`COPYFILE_DISABLE` keeps a Mac from packing a hidden file next to every log.
 
 The logs alone have to give the same tables as the results, except for the cost. If they
 don't, a run that was cut off still has no result, and step 5 says how to get it one:

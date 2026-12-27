@@ -241,15 +241,15 @@ func TestReportSkipsNoFolder(t *testing.T) {
 	if got := command(t, "report", good, linked); !strings.Contains(got, "aurora-default-failover-0002, stuck") {
 		t.Errorf("the linked results are missing:\n%s", got)
 	}
-	// A link further down isn't followed, so it has to be refused.
-	inside := t.TempDir()
-	if err := os.Symlink(moved, filepath.Join(inside, "more")); err != nil {
+	// So is a link next to other results.
+	if err := os.Symlink(moved, filepath.Join(good, "more")); err != nil {
 		t.Fatal(err)
 	}
-	for name, folder := range map[string]string{"it's empty": t.TempDir(), "it has a link to a folder in it": inside} {
-		if code, out, _ := cli(t.Context(), Parts{}, "report", good, folder); code != 1 || out != "" {
-			t.Errorf("%s: exit %d with:\n%s", name, code, out)
-		}
+	if got := command(t, "report", good); !strings.Contains(got, "aurora-default-failover-0002, stuck") {
+		t.Errorf("the results behind the link are missing:\n%s", got)
+	}
+	if code, out, _ := cli(t.Context(), Parts{}, "report", linked, t.TempDir()); code != 1 || out != "" {
+		t.Errorf("one of two folders is empty: exit %d with:\n%s", code, out)
 	}
 }
 

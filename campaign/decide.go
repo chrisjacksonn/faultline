@@ -23,8 +23,9 @@ func decide(_ context.Context, args []string, stdout io.Writer) error {
 		return fmt.Errorf("usage: faultline decide DIR-A DIR-B")
 	}
 	var sides [2][]core.Result
+	var leftOut []string // a warning for each side that has a run that isn't counted
 	for i, dir := range f.Args() {
-		found, _, err := results.Read(dir)
+		found, left, err := results.Read(dir)
 		if err != nil {
 			return err
 		}
@@ -33,6 +34,10 @@ func decide(_ context.Context, args []string, stdout io.Writer) error {
 			return fmt.Errorf("there are no results in %s", dir)
 		}
 		sides[i] = found
+		if len(left) > 0 {
+			leftOut = append(leftOut, fmt.Sprintf("%s has %s without a result, so this answer doesn't count it: %s. Run the batch again, or see faultline report --logs.",
+				[]string{"A", "B"}[i], results.Count(len(left), "log", "logs"), strings.Join(left, "; ")))
+		}
 	}
 	// One wrong folder name is enough to compare a database with itself.
 	first := map[string]bool{}
@@ -43,6 +48,10 @@ func decide(_ context.Context, args []string, stdout io.Writer) error {
 		if first[r.Run.ID] {
 			return fmt.Errorf("run %s is on both sides, and decide compares two databases", r.Run.ID)
 		}
+	}
+	// Two sessions of one database share no run, and would just look alike.
+	if both := databases(sides[0]); both == databases(sides[1]) {
+		return fmt.Errorf("both sides are %s, and decide compares two databases", both)
 	}
 
 	d := core.Decide(sides[0], sides[1])
@@ -59,7 +68,7 @@ func decide(_ context.Context, args []string, stdout io.Writer) error {
 		answer = "GO"
 	}
 	fmt.Fprintln(stdout, answer)
-	warnings := d.Warnings
+	warnings := append(d.Warnings, leftOut...)
 	if d.Runs[0] == 0 || d.Runs[1] == 0 {
 		warnings = append(warnings, "A side has no failovers that measured a downtime, so downtime wasn't compared.")
 	}
@@ -70,18 +79,15 @@ func decide(_ context.Context, args []string, stdout io.Writer) error {
 	fmt.Fprintln(stdout)
 	medians := printed(d)
 	for i, side := range []string{"A", "B"} {
-		var setups []string
 		outcomes := map[core.Outcome]int{}
 		lossy, usd := 0, 0.0
 		for _, r := range sides[i] {
-			setups = append(setups, r.Run.Target+"/"+r.Run.Setup)
 			outcomes[r.Outcome]++
 			usd += r.CostUSD
 			if r.Judged != nil && r.Judged.Lost > 0 {
 				lossy++
 			}
 		}
-		slices.Sort(setups)
 		lost := "no valid crashes"
 		if outcomes[core.Valid] > 0 {
 			lost = results.Lost(d.Lost[i], lossy, outcomes[core.Valid])
@@ -95,7 +101,7 @@ func decide(_ context.Context, args []string, stdout io.Writer) error {
 		default:
 			median = fmt.Sprintf("middle failover downtime %s in %s", medians[i], failovers)
 		}
-		fmt.Fprintf(stdout, "%s, %s: %s, %s", side, strings.Join(slices.Compact(setups), " and "), lost, median)
+		fmt.Fprintf(stdout, "%s, %s: %s, %s", side, databases(sides[i]), lost, median)
 		// Runs that measured nothing, or only that they got stuck, would otherwise
 		// be hidden behind the middle one.
 		for _, o := range []core.Outcome{core.Stuck, core.Invalid} {
@@ -110,6 +116,16 @@ func decide(_ context.Context, args []string, stdout io.Writer) error {
 	}
 	fmt.Fprintf(stdout, "\nGO means that a confirmed write was lost, or that one middle failover downtime is at least %d times the other. Lost writes count every crash type, downtime only failovers.\n", core.GoRatio)
 	return nil
+}
+
+// databases names what the runs of one side were made against.
+func databases(side []core.Result) string {
+	var names []string
+	for _, r := range side {
+		names = append(names, r.Run.Target+"/"+r.Run.Setup)
+	}
+	slices.Sort(names)
+	return strings.Join(slices.Compact(names), " and ")
 }
 
 // printed gives the two middle downtimes in words. Right at the limit, rounding
