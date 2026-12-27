@@ -34,6 +34,8 @@ terraform.rc
 .env
 .env.*
 *.pem
+# Amazon's public certificates, not a key
+!/internal/rdsca/global-bundle.pem
 
 # Raw crash logs go out as a GitHub release, so only summaries live in the repo
 /logs/
