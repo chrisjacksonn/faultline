@@ -522,3 +522,65 @@ helper first, and then it stopped for good.
 On GitHub's computers that part takes about a minute. This time it was still going after 22,
 when it was cut off. In a Linux container it hung in the third round. Now the test waits for
 the helper to finish, and 800 rounds in a row went through.
+
+### The rule that threw out the longest outages
+
+A slow disk can make an outage look longer than it was, because a writer waits for its log. So
+the tool adds up those waits, and throws the run out when they pass a second. That was fair to
+short outages and unfair to long ones. A writer logs a line now and then while the database is
+away. On a busy computer, 14 minutes of short waits also come to a second, although nobody was
+waiting for the disk when the database came back. The longest outages would have been missing
+from the results, and nobody would have known. It got worse with a database that never comes
+back at all. That run is supposed to count as stuck, which is also what stops the cleanup
+deadline from moving on. Now only waits within the same 5 seconds are added up.
+
+### Whoever empties it signs
+
+Every run empties the database first, and leaves its name in it. If somebody starts a second
+command on the same database by mistake, the first one finds the other name and knows that its
+writes weren't lost. There was a gap of a few milliseconds. If the second command was stopped
+right after it had emptied the database, it left no name. The first run then reported that all
+of its 1,203 confirmed writes were lost. Now the name goes in even after Ctrl-C, and if the
+database is away at that moment, the command waits and tries again.
+
+### A clock that's 5 hours ahead
+
+`faultline sweep --delete-expired` deletes every stack whose deadline has passed. It used to go
+by the clock of the computer it runs on. Say somebody sets a laptop's clock by hand in another
+time zone. Then a stack with 3 hours left looks overdue, and it's deleted with a batch still
+running on it. There's no warning, because AWS's library notices the wrong clock and quietly
+corrects its own signatures. Every answer from AWS has the time in it, so now that one counts.
+
+### Two clients for one kind of server
+
+ElastiCache and MemoryDB are both a Redis primary with a replica. Each had a client of its
+own, written from the same rules, and then the two grew apart. When the search for the new
+primary got better in one, nobody changed the other. With one silent server, ElastiCache's
+client asked 13 times in 2 seconds and MemoryDB's twice, and a single lost question could
+hold up every writer for a second. The same outage would have been measured 0.1 to 0.8
+seconds longer on MemoryDB, and everybody would have blamed the database.
+
+Now both use the same client, and a test puts them through the same outage and compares them.
+Sharing it brought a surprise. A search was allowed to go on until it finds something, which
+looked free. But after 7 seconds 50 searches are waiting, and the first good answer sent all
+of them to a small server that was only just back. In a simulation that added 1.2 seconds to
+the downtime. Now each answer lets go of one search that has waited, and of those that have
+only just begun.
+
+### Three red checks that weren't the tool's fault
+
+GitHub runs every test again on each push, on a slower computer with Linux. That found three
+things in one afternoon.
+
+- **A tie.** The test for writers taking turns failed about once in 170 runs, because its last
+  writer got its second try at the exact moment the pretend server came back. The outage in the
+  test is longer now. With the turns broken on purpose, the test still notices.
+- **A race in MongoDB's own driver (2.11.0).** When a client is closed, one of the driver's
+  background checks can still be running, and it reads a field that's just being replaced. It
+  can't hurt a run, because by then the driver ignores what the check found. But Go's race
+  detector fails whatever test is running at that moment. It only happens when the driver
+  drops an address from its list, so now it's only given addresses that stay on it.
+- **Go's idle threads.** A log that waits for the disk makes the database look slower than it
+  is. So a new test counts how often the program waits while it writes one. On a Mac that was
+  right. On Linux, Go's other threads go to sleep and wake up so often that it counted up to 97
+  waits for 100 lines, and took that for a slow log. Now it only counts the thread that writes.
