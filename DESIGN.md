@@ -30,7 +30,7 @@ One JSON object per line, and the file may be compressed with gzip. `t` is the t
 | `beat` | The tool runs and has a network, 5 times a second | |
 | `end` | The run is over | `s`: `done`, `stuck` or `failed`, and `err` |
 
-Skip any other `e` and any other field. Numbers are digits only, and the rest is text. One writer's lines are in order, but lines from different writers may not be, so before and after always mean a lower or a higher `t`. The key in the database is `id/w/k`. The value is `id/w/k/n/c`, where `c` is the CRC-32 of the text before `/c`, as 8 lower case hex digits.
+Skip any other `e` and any other field. Numbers are digits only, and the rest is text. One writer's lines are in order, but lines from different writers may not be, so before and after always mean a lower or a higher `t`. The key in the database is `id/w/k`. The value is `id/w/k/n/c`, with its numbers written as in the log, and `c` is the CRC-32 of the text before `/c`, as 8 lower case hex digits.
 
 Here is a run with one writer, without its `beat` lines and most of its first line:
 
@@ -62,13 +62,15 @@ Write 3 is unknown. It was saved after all, which is fine. Write 4 was there on 
 - **Lost:** the write was confirmed and is gone on the last read. To find out what's gone on a read, take `n` from the key's value, or 0 if the key is missing or the value isn't `id/w/k/n/c` with that key and the right checksum. Every confirmed write on that key with a higher `n` is gone.
 - **Late:** the write was confirmed, gone on an earlier read, and back on the last one. It's reported but it isn't lost.
 
+Lost and late writes are confirmed ones too, and count as such. A list with one word per write says `lost` or `late` for them.
+
 A newer write hides what became of the older ones on its key. So each key with a confirmed write is one check, and the number of those keys is reported too.
 
 ## Downtime
 
 A writer's downtime is the longest gap between two of its `ok` lines in a row that ends after the `crash` line. The crash's downtime is the median of its writers: with an even number, the average of the middle two, rounded down. The longest one is reported next to it.
 
-That's how long an application would have waited, including the search for the new server. It's a little more than the database was really away: up to 0.1 seconds until the next try, and the time it takes to log in and write. An outage under a second can look like a whole one, because a writer waits that long for a silent server.
+That's how long an application would have waited. It's a little more than the database was really away: up to 0.1 seconds until the next try, and the time it takes to find the new server, log in and write. An outage under a second can look like a whole one, because a writer waits that long for a silent server.
 
 Two more numbers are reported:
 
@@ -79,8 +81,8 @@ Two more numbers are reported:
 
 A run is **invalid** if something other than the database went wrong. It's never deleted or hidden, but it has no lost writes and no downtime. These are all the reasons:
 
-1. The log is damaged. The first line isn't `start`, the last line isn't `end`, the last line has no newline, or a line isn't a JSON object with the fields from the table, each once. Only `err`, `note` and `v` may be missing.
-2. The lines contradict each other. A writer has a number from 1 to `settings.writers`. Its `n` goes 1, 2, 3, its `k` starts at 1 and never skips a number or goes back, and its `t` never goes down. Every `send` gets exactly one `ok` or `unknown`, before that writer's next `send`. Nothing is sent to a key again after an unknown write. All writing is over when the first `read` comes. A key is read at most once in each read, and only if it was written. No read finds a write that was never sent to that key. There's one `start` and one `end`, and nothing comes before `start` or after `end`. There's one `crash` at most, and one `crashed` at most, which doesn't come before `crash`.
+1. The log is damaged. The first line isn't `start`, the last line isn't `end` or has no newline, or a line isn't a JSON object in UTF-8 with the fields from the table. Only `err`, `note` and `v` may be missing, and `null` is the same as missing. A name that's in an object twice is damage too, and so is half a character such as `\ud800`, even in a field you skip.
+2. The lines contradict each other. A writer has a number from 1 to `settings.writers`. Its `n` goes 1, 2, 3, its `k` starts at 1 and never skips a number or goes back, and its `t` never goes down. Every `send` gets exactly one `ok` or `unknown`, before that writer's next `send`. Nothing is sent to a key again after an unknown write. All writing is over when the first `read` comes. Reads count from 1. A key is read at most once in each, and only if it was written. No read finds a write that was never sent to that key, such as write 0. There's one `start` and one `end`, and nothing comes before `start` or after `end`. There's one `crash` at most, and one `crashed` at most, which doesn't come before `crash`.
 3. More than 1 second passes without a `beat`, counting from 0 until `end`, so the tool froze or lost its own network.
 4. `end` says `failed`, because the tool gave up.
 5. There's no `crash` line, or an `unknown` line comes before it.
@@ -89,3 +91,5 @@ A run is **invalid** if something other than the database went wrong. It's never
 8. A writer has no `ok` before the `crash` line, or none after it, or its last write is unknown.
 
 A run is **stuck** if `end` says `stuck` and reasons 1 to 5 don't apply. The database didn't take writes 15 minutes after the crash command, or it went away again and couldn't be read for 15 minutes. That's a real result, so it counts as the longest downtime there is, but it says nothing about lost writes. Every other run is **valid**.
+
+If confirmed writes were gone on the last read of an invalid or stuck run, as far as that read got, their number is reported so that somebody looks into it. With reason 1 or 2 it isn't, because nothing in that log can be trusted.

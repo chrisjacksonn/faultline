@@ -1,0 +1,27 @@
+{
+  "shows": "a value says 05 instead of 5, so it isn't one that was written, although its checksum is right",
+  "outcome": "valid",
+  "confirmed": 12,
+  "unknown": 3,
+  "keys": 6,
+  "lost": 2,
+  "lost_keys": 1,
+  "late": 0,
+  "downtime": 5500000000,
+  "worst": 7500000000,
+  "total": 5500000000,
+  "untouched": 0,
+  "lost_writes": [
+    {
+      "w": 3,
+      "k": 2,
+      "n": 4
+    },
+    {
+      "w": 3,
+      "k": 2,
+      "n": 5
+    }
+  ],
+  "missing": 0
+}

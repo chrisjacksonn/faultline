@@ -1,0 +1,16 @@
+{
+  "shows": "a key holds write 0 with the right checksum, but writes count from 1",
+  "outcome": "invalid",
+  "confirmed": 0,
+  "unknown": 0,
+  "keys": 0,
+  "lost": 0,
+  "lost_keys": 0,
+  "late": 0,
+  "downtime": 0,
+  "worst": 0,
+  "total": 0,
+  "untouched": 0,
+  "lost_writes": null,
+  "missing": 0
+}

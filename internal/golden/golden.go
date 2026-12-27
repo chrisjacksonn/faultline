@@ -6,6 +6,8 @@ package golden
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
+	"hash/crc32"
 	"maps"
 	"slices"
 	"time"
@@ -334,6 +336,17 @@ func Cases() []Case {
 		{"extra-field", "a field that isn't in the table for that line is skipped, whatever it holds", fine, func(s *scene) {
 			s.raw = change(`"e":"crash"}`, `"e":"crash","n":"x"}`)
 		}},
+		{"skipped-capital", "an E on a line that gets skipped isn't its e", fine, func(s *scene) {
+			s.raw = change(`{"t":13000000000,"e":"crashed"`, `{"t":12500000000,"e":"note","E":"crash"}`+"\n"+`{"t":13000000000,"e":"crashed"`)
+		}},
+		{"null-value", "a v that's null means the key wasn't there", lost(1, core.Write{W: 3, K: 2, N: 4}, core.Write{W: 3, K: 2, N: 5}), func(s *scene) {
+			s.found(2, 3, 2, 0)
+			s.raw = change(`"w":3,"k":2,"p":2}`, `"w":3,"k":2,"p":2,"v":null}`)
+		}},
+		{"zero-in-front", "a value says 05 instead of 5, so it isn't one that was written, although its checksum is right", lost(1, core.Write{W: 3, K: 2, N: 4}, core.Write{W: 3, K: 2, N: 5}), func(s *scene) {
+			text := core.Key(s.id, 3, 2) + "/05"
+			s.text(2, 3, 2, fmt.Sprintf("%s/%08x", text, crc32.ChecksumIEEE([]byte(text))))
+		}},
 		{"stuck", "the database never settled, so nothing is known about lost writes", stuck, func(s *scene) {
 			s.drop(is(core.EvCrashed))
 			s.drop(func(r core.Record) bool { return r.K == 2 })
@@ -393,6 +406,15 @@ func Cases() []Case {
 		}},
 		{"field-twice", "a line has two times", invalid, func(s *scene) {
 			s.raw = change(`{"t":9010000000,"e":"ok","w":1,`, `{"t":9010000000,"t":9010000001,"e":"ok","w":1,`)
+		}},
+		{"null-number", "a number that's null is missing", invalid, func(s *scene) {
+			s.raw = change(`{"t":9010000000,"e":"ok","w":1,"k":1,"n":1}`, `{"t":9010000000,"e":"ok","w":1,"k":1,"n":null}`)
+		}},
+		{"skipped-twice", "a field that gets skipped holds an object with the same name twice", invalid, func(s *scene) {
+			s.raw = change(`{"t":0,"e":"beat"}`, `{"t":0,"e":"beat","x":{"y":1,"y":2}}`)
+		}},
+		{"half-character", "a field that gets skipped holds half a character", invalid, func(s *scene) {
+			s.raw = change(`{"t":0,"e":"beat"}`, `{"t":0,"e":"beat","x":"\ud800"}`)
 		}},
 		{"negative-time", "a line is from before the run", invalid, func(s *scene) {
 			s.raw = change(`{"t":0,"e":"beat"}`, `{"t":0,"e":"beat"}`+"\n"+`{"t":-1,"e":"beat"}`)
@@ -507,6 +529,13 @@ func Cases() []Case {
 		{"late-result", "a write was confirmed after the first read had begun", invalid, func(s *scene) {
 			s.send(19_900, 1, 2, 6)
 			s.ok(20_100, 1, 2, 6)
+		}},
+		{"write-0", "a key holds write 0 with the right checksum, but writes count from 1", invalid, func(s *scene) {
+			s.text(2, 3, 2, core.Value(s.id, core.Write{W: 3, K: 2}))
+		}},
+		{"read-0", "there's a read 0, so the log contradicts itself and not even the missing writes count", invalid, func(s *scene) {
+			s.found(2, 3, 2, 0)
+			s.raw = change(`"w":1,"k":1,"p":1,`, `"w":1,"k":1,"p":0,`)
 		}},
 		{"read-unsent", "a key was read back that nobody wrote", invalid, func(s *scene) { s.found(1, 1, 7, 0) }},
 		{"never-back", "writer 2 never confirmed another write", invalid, func(s *scene) {
