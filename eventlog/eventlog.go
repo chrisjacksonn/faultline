@@ -18,7 +18,7 @@ import (
 // File is a raw log on disk. It implements core.Log.
 type File struct {
 	mu      sync.Mutex
-	f       *os.File
+	f       io.WriteCloser // the file, or a pretend one that fails in tests
 	secrets []string
 	err     error // the first error, returned forever after
 }
