@@ -188,3 +188,19 @@ func TestCtrlCKeepsTheRun(t *testing.T) {
 		}
 	})
 }
+
+// No cost is ever above NaN, and only a limit above zero counts as one. So both of these
+// would let a batch spend as much as it likes.
+func TestALimitThatLimitsNothingIsRefused(t *testing.T) {
+	t.Parallel()
+	for _, usd := range []string{"-5", "NaN"} {
+		connected := false
+		parts := Parts{Targets: map[string]core.NewFunc{"fake": func(context.Context, core.Config) (core.Target, map[core.CrashType]core.Injector, error) {
+			connected = true
+			return nil, nil, errors.New("too late")
+		}}}
+		if code, _, errs := cli(t.Context(), parts, "run", "--max-usd", usd, "--out", t.TempDir()); code == 0 || connected {
+			t.Errorf("--max-usd %s: exit %d with %q, and it connected: %t", usd, code, errs, connected)
+		}
+	}
+}

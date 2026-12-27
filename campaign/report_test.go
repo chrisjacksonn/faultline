@@ -271,3 +271,14 @@ func TestReportKeepsAPipeInsideItsCell(t *testing.T) {
 		t.Errorf("the setup broke the table:\n%s", got)
 	}
 }
+
+// The only run to look at has a writer that never noticed the crash. Nothing is missing
+// from it, so the report mustn't say so.
+func TestReportClaimsNoMissingWrites(t *testing.T) {
+	t.Parallel()
+	r := made("aurora", "default", 1, core.Valid, 5*sec, 0)
+	r.Judged.Untouched = 1
+	if got := command(t, "report", saved(t, r)); !strings.Contains(got, "\n## Runs to look at\n") || strings.Contains(got, "writes were missing") {
+		t.Errorf("no write is missing, and the report says:\n%s", got)
+	}
+}
