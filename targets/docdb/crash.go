@@ -85,6 +85,7 @@ func (f *failover) Fire(ctx context.Context) error {
 // the failover call shows the new one before anything has happened, so it's no
 // use as proof.
 func (f *failover) Proof(ctx context.Context) (string, error) {
+	last := "" // the primary that the database named the last time it answered
 	for {
 		now, err := f.ask(ctx)
 		if err == nil && now != f.from {
@@ -94,10 +95,15 @@ func (f *failover) Proof(ctx context.Context) (string, error) {
 			}
 			return note, nil
 		}
+		if err == nil {
+			last = now
+		}
 		select {
 		case <-ctx.Done():
-			seen := "it's still " + now
-			if err != nil {
+			// Time can run out in the middle of a question, and then its error
+			// says less than the answer before it did.
+			seen := "the last answer was that it's still " + last
+			if last == "" {
 				seen = err.Error()
 			}
 			return "", fmt.Errorf("no other instance said that it's the primary (%s): %w", seen, ctx.Err())

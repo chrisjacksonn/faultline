@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -237,6 +239,19 @@ func TestDescribe(t *testing.T) {
 	}
 }
 
+// --max-usd goes by this price, and TestDescribe only compares it with itself.
+func TestThePriceIsTheOneInTheReadme(t *testing.T) {
+	target, _, _ := onAWS(t)
+	info, err := target.Describe(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Two instances at 0.07566 and the runner at 0.024.
+	if math.Abs(info.Price.PerHour-0.17532) > 1e-9 || info.Price.PerMillionWrite != 0.40 {
+		t.Errorf("got %+v", info.Price)
+	}
+}
+
 // AWS promises to keep what DocumentDB confirmed. Without this, a report on a lost
 // write would say that nobody ever promised to keep it.
 func TestAWSPromisesToKeepConfirmedWrites(t *testing.T) {
@@ -260,6 +275,45 @@ func TestAServerThatGivesNoVersion(t *testing.T) {
 	}
 	if info.Engine != "DocumentDB 8.0.3" {
 		t.Errorf("got %q, want the version that AWS gives", info.Engine)
+	}
+}
+
+// primaryFirst is AWS with the primary at the top of the list, and each instance in a
+// zone of its own.
+type primaryFirst struct{ *fakeAWS }
+
+func (p primaryFirst) DescribeDBClusters(ctx context.Context, in *docdb.DescribeDBClustersInput, opts ...func(*docdb.Options)) (*docdb.DescribeDBClustersOutput, error) {
+	out, err := p.fakeAWS.DescribeDBClusters(ctx, in, opts...)
+	if err == nil && !aws.ToBool(out.DBClusters[0].DBClusterMembers[0].IsClusterWriter) {
+		slices.Reverse(out.DBClusters[0].DBClusterMembers)
+	}
+	return out, err
+}
+
+func (p primaryFirst) DescribeDBInstances(ctx context.Context, in *docdb.DescribeDBInstancesInput, opts ...func(*docdb.Options)) (*docdb.DescribeDBInstancesOutput, error) {
+	out, err := p.fakeAWS.DescribeDBInstances(ctx, in, opts...)
+	if err == nil {
+		out.DBInstances[0].AvailabilityZone = aws.String("the zone of " + aws.ToString(in.DBInstanceIdentifier))
+	}
+	return out, err
+}
+
+// The published page lists runs with any different setting as another setup, so each
+// failover must not turn one setup into the other.
+func TestAFailoverDoesntChangeTheDescription(t *testing.T) {
+	target, db, api := onAWS(t)
+	target.aws = primaryFirst{api}
+	before, err := target.Describe(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.failover(closes)
+	after, err := target.Describe(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(before, after) {
+		t.Errorf("before %v, after %v", before.Settings, after.Settings)
 	}
 }
 

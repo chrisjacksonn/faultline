@@ -83,6 +83,26 @@ func TestAFailoverThatNeverHappens(t *testing.T) {
 	}
 }
 
+// Time can run out in the middle of a question. What the database said before that is
+// still the reason.
+func TestProofSaysWhoIsStillThePrimaryWhenTimeRunsOut(t *testing.T) {
+	t.Parallel()
+	target, db, _ := onAWS(t)
+	f := &failover{target: target, from: "faultline-docdb-0"}
+	ctx, runOut := context.WithCancel(t.Context())
+	defer runOut()
+	var asked atomic.Int64
+	db.onHello = func() {
+		if asked.Add(1) > 3 {
+			runOut()
+			<-t.Context().Done()
+		}
+	}
+	if note, err := f.Proof(ctx); err == nil || !strings.Contains(err.Error(), "still faultline-docdb-0") {
+		t.Errorf("got %q, %v", note, err)
+	}
+}
+
 func TestAFailoverThatUndoesItself(t *testing.T) {
 	f, db, api := prepared(t)
 	api.failover = func() error {
@@ -267,5 +287,39 @@ func TestTheNoteOnlyHasEventsOfThisCrash(t *testing.T) {
 		if since := before.Sub(aws.ToTime(in.StartTime)); since > time.Minute {
 			t.Errorf("asked for events from %s before the crash", since.Round(time.Second))
 		}
+	}
+}
+
+// Nobody has seen yet whether an instance that's restarting stays on the list that
+// the other one gives. Proof asks for that list in the middle of a failover. If the
+// target forgets the one that's missing, no new connection finds it once it takes
+// writes, and the downtime is the client's own.
+func TestAnInstanceThatIsMissingForAMomentIsntForgotten(t *testing.T) {
+	t.Parallel()
+	for name, undone := range map[string]bool{"a failover": false, "one that undoes itself": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f, db, _ := prepared(t)
+			// Every run checks this first, so the target has seen both instances.
+			if err := f.target.Healthy(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if undone {
+				db.failover(closes)
+			}
+			db.restart()
+			if _, err := f.ask(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			db.failover(goesSilent)
+
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			s, err := f.target.Open(ctx)
+			if err != nil {
+				t.Fatalf("%s takes writes, and Open says: %v", instanceName(db.primaryNow()), err)
+			}
+			s.Close()
+		})
 	}
 }

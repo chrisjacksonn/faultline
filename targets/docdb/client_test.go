@@ -1,7 +1,13 @@
 package docdb
 
 import (
+	"context"
+	"crypto/tls"
+	"net"
+	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/chrisjacksonn/faultline/internal/core"
 )
@@ -55,5 +61,42 @@ func TestAnAttemptDoesntReadTheCertificatesAgain(t *testing.T) {
 	}
 	if n := testing.AllocsPerRun(10, func() { _, _ = target.options() }); n > 500 {
 		t.Errorf("the options for one attempt take %.0f allocations, so it read all the certificates again", n)
+	}
+}
+
+// strangers is the pretend cluster behind a certificate that Amazon didn't sign.
+type strangers struct {
+	*cluster
+	cert tls.Certificate
+}
+
+func (s strangers) DialContext(_ context.Context, _, address string) (net.Conn, error) {
+	if address == clusterEndpoint {
+		address = instanceA
+	}
+	here, there := net.Pipe()
+	go s.serve(address, tls.Server(there, &tls.Config{Certificates: []tls.Certificate{s.cert}}))
+	return here, nil
+}
+
+// Whoever can't show Amazon's certificate isn't the database, and must not get a login
+// or any writes.
+func TestAStrangersCertificateIsRefused(t *testing.T) {
+	server := httptest.NewUnstartedServer(nil)
+	server.StartTLS()
+	defer server.Close()
+	db := newCluster(t)
+	target := onCluster(db)
+	target.cfg.TLS = true
+	target.dialer = strangers{db, server.TLS.Certificates[0]}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	s, err := target.Open(ctx)
+	if err == nil {
+		s.Close()
+		t.Fatal("connected to a stranger")
+	}
+	if !strings.Contains(err.Error(), "certificate") {
+		t.Errorf("it failed for another reason: %v", err)
 	}
 }

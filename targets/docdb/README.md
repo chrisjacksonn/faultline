@@ -18,6 +18,7 @@ Setups: `default`.
   - The driver also keeps one connection to each instance, to ask who the primary is. That can't be turned off.
   - The driver replaces a dropped connection without a word, so the session shuts its own dialer the moment the driver tries.
   - Once the instances are known, a new client is given their addresses and not the cluster endpoint. With only the endpoint, it couldn't get past a silent old primary until DNS moved. With both, the driver drops the endpoint from its list, which can set off a data race in the driver when the client closes.
+  - An instance that has been named once is never forgotten. One that's restarting might be missing from the primary's list, and it can be the next primary.
   - `Open` gives up as soon as every server has said that it isn't the primary, like the other databases' drivers, instead of waiting out its deadline.
 - **Error 147** means "not the primary" here, and the driver doesn't know it.
 - **Proof:** a different instance now says that it's the primary, asked on a new connection. The API's answer to the failover call already shows the new writer before anything has happened, so it proves nothing. An event saying "Promoting previous primary again" goes in the note.
@@ -42,6 +43,7 @@ Everything above was tested with MongoDB 8, a pretend cluster and a pretend AWS.
 - How long a failover takes, whether the call returns before it happens, and what the events say.
 - What the old primary does: closes its connections, answers 147 or 10107, or goes silent.
 - That `hello` gives each instance's own address as `me` and in `hosts`, that the address starts with the instance identifier, and that each certificate matches it.
+- Whether an instance that's restarting stays in the other one's `hosts`.
 - That DocumentDB reports wire version 9 or higher, accepts the password, and accepts the `maxTimeMS` that the driver adds to a write with a deadline.
 - What `getEngineVersion` returns. If it has no `engineVersion`, the version AWS gives is used.
 - That a `db.t4g.medium` copes with 10 new clients a second during a failover, and with 20 at once when it's back. It allows 1000 connections.

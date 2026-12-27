@@ -24,13 +24,16 @@ type target struct {
 	dialer options.ContextDialer // nil but in tests, which dial a pretend cluster
 
 	mu    sync.Mutex
-	hosts []string // the instances' own addresses, as the database last gave them
+	hosts []string // the instances' own addresses, as far as the database has named them
 }
 
 // A new client that only knows the cluster endpoint depends on DNS to find the
 // primary after a failover, and DNS is late. An application that was already
 // connected knows every instance, so each new client is given those instead.
 // The driver still asks them who the primary is.
+//
+// None is ever forgotten. An instance that's restarting might be missing from the
+// list for a moment, and it can be the next primary.
 //
 // The endpoint has to be left out then. The driver drops it once an instance has
 // named them all, and closing the client no longer waits for the goroutine that
@@ -41,7 +44,11 @@ func (t *target) remember(h hello) {
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	t.hosts = h.Hosts
+	for _, host := range h.Hosts {
+		if !slices.Contains(t.hosts, host) {
+			t.hosts = append(t.hosts, host)
+		}
+	}
 }
 
 func (t *target) options() (*options.ClientOptions, error) {

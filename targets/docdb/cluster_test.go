@@ -50,8 +50,9 @@ type cluster struct {
 	onFind  func() // runs before a find is answered, without the lock
 	onHello func() // the same for a hello, but not for the first one of a connection
 
-	nameless    bool // the instances don't say which address is theirs
-	unversioned bool // getEngineVersion doesn't give a version
+	nameless    bool   // the instances don't say which address is theirs
+	unversioned bool   // getEngineVersion doesn't give a version
+	restarting  string // nobody gets through to this instance, and the other one leaves it off its list
 }
 
 func newCluster(t *testing.T) *cluster {
@@ -85,10 +86,15 @@ func (c *cluster) DialContext(ctx context.Context, network, addr string) (net.Co
 	if addr == clusterEndpoint {
 		addr = instanceA
 	}
-	ln := c.lns[addr]
+	ln, restarting := c.lns[addr], c.restarting
 	c.mu.Unlock()
-	if ln == nil {
+	if ln == nil || addr == restarting {
 		return nil, fmt.Errorf("no such host %s", addr)
+	}
+	if restarting != "" {
+		// The driver drops an instance that isn't on the primary's list. If it's still
+		// busy with that one when the client closes, that's a data race in the driver.
+		time.Sleep(50 * time.Millisecond)
 	}
 	var d net.Dialer
 	return d.DialContext(ctx, network, ln.Addr().String())
@@ -107,6 +113,7 @@ func (c *cluster) failover(old demotion) {
 	was := c.writer
 	c.writer = other(was)
 	c.silent = map[string]bool{was: old == goesSilent}
+	c.restarting = "" // it has to be up to take over
 	c.refusal = 10107
 	if old == answers147 {
 		c.refusal = 147
@@ -115,6 +122,15 @@ func (c *cluster) failover(old demotion) {
 	if old == closes {
 		c.drop(was)
 	}
+}
+
+// restart takes the replica away until the next failover.
+func (c *cluster) restart() {
+	c.mu.Lock()
+	replica := other(c.writer)
+	c.restarting = replica
+	c.mu.Unlock()
+	c.drop(replica)
 }
 
 // wakeUp ends a silence. What arrived during it is never answered.
@@ -287,9 +303,13 @@ func (c *cluster) answer(name string, cmd bson.Raw, docs []bson.Raw) bson.D {
 		if c.nameless {
 			me = ""
 		}
+		hosts := bson.A{instanceA, instanceB}
+		if c.restarting != "" {
+			hosts = bson.A{name}
+		}
 		return bson.D{
 			{Key: "isWritablePrimary", Value: primary}, {Key: "ismaster", Value: primary}, {Key: "secondary", Value: !primary},
-			{Key: "setName", Value: "rs0"}, {Key: "hosts", Value: bson.A{instanceA, instanceB}},
+			{Key: "setName", Value: "rs0"}, {Key: "hosts", Value: hosts},
 			{Key: "me", Value: me}, {Key: "primary", Value: c.writer},
 			{Key: "maxBsonObjectSize", Value: int32(16 << 20)}, {Key: "maxMessageSizeBytes", Value: int32(48_000_000)},
 			{Key: "maxWriteBatchSize", Value: int32(100_000)}, {Key: "logicalSessionTimeoutMinutes", Value: int32(30)},

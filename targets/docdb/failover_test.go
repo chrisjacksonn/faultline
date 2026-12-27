@@ -252,3 +252,23 @@ func TestADroppedConnectionIsNeverReplaced(t *testing.T) {
 		t.Errorf("%d different writes arrived, want only the first", values)
 	}
 }
+
+// The shared checks only close a connection on which a write has just failed, and then
+// the driver has nothing left to tell the server. On one that was fine until now it
+// says goodbye and waits for an answer.
+func TestCloseDoesntWaitForASilentServer(t *testing.T) {
+	t.Parallel()
+	db := newCluster(t)
+	s, err := onCluster(db).Open(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.failover(goesSilent)
+	start := time.Now()
+	if err := s.Close(); err != nil {
+		t.Error(err)
+	}
+	if took := time.Since(start); took > time.Second {
+		t.Errorf("it took %s", took)
+	}
+}
