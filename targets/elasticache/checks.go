@@ -37,6 +37,16 @@ func info(ctx context.Context, conn *redis.Conn, section string) (map[string]str
 // SetUp empties the database. It refuses one that may throw keys away, because
 // that would look like lost writes.
 func (t *Target) SetUp(ctx context.Context) error {
+	if t.aws != nil {
+		g, err := readGroup(ctx, t.aws.cache, t.cfg.IDs["group"])
+		if err != nil {
+			return err
+		}
+		// The setup says what a confirmed write means, so this has to match.
+		if g.durability != t.setup.durability {
+			return fmt.Errorf("durability is %q and this setup needs %q", g.durability, t.setup.durability)
+		}
+	}
 	// Both nodes, because the replica is the next primary.
 	for _, n := range t.finder.nodes {
 		err := t.onNode(n, func(conn *redis.Conn) error {
@@ -110,6 +120,15 @@ func (t *Target) ReadBack(ctx context.Context, keys []string) (map[string]string
 // that has its data. AWS can call a group available 10 minutes before a node
 // answers again, so this asks the nodes themselves.
 func (t *Target) Healthy(ctx context.Context) error {
+	if t.aws != nil {
+		g, err := readGroup(ctx, t.aws.cache, t.cfg.IDs["group"])
+		if err != nil {
+			return err
+		}
+		if err := g.ready(); err != nil {
+			return err
+		}
+	}
 	var primaries, replicas int
 	for _, r := range t.finder.look(ctx) {
 		switch {
@@ -152,7 +171,18 @@ func (t *Target) Describe(ctx context.Context) (core.Info, error) {
 		out.Settings["maxmemory_policy"] = memory["maxmemory_policy"]
 		return nil
 	})
-	return out, err
+	if err != nil || t.aws == nil {
+		return out, err
+	}
+	g, err := readGroup(ctx, t.aws.cache, t.cfg.IDs["group"])
+	if err != nil {
+		return core.Info{}, err
+	}
+	out.Size = fmt.Sprintf("2 x %s", g.nodeType)
+	out.Settings["durability"] = g.durability
+	out.Settings["multi_az"] = g.multiAZ
+	out.Settings["automatic_failover"] = g.failover
+	return out, nil
 }
 
 // engine names the server. Valkey also reports a redis_version, the version of

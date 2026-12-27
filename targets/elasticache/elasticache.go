@@ -10,6 +10,10 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/service/cloudtrail"
+	ec "github.com/aws/aws-sdk-go-v2/service/elasticache"
+	"github.com/aws/aws-sdk-go-v2/service/fis"
 	"github.com/redis/go-redis/v9/logging"
 
 	"github.com/chrisjacksonn/faultline/internal/core"
@@ -21,6 +25,7 @@ type Target struct {
 	setup  setup
 	server server
 	finder *finder
+	aws    *clients // nil off AWS
 }
 
 // New is this target's core.NewFunc.
@@ -32,13 +37,45 @@ func New(ctx context.Context, cfg core.Config) (core.Target, map[core.CrashType]
 		return nil, nil, fmt.Errorf("elasticache has no setup called %q, only %v", cfg.Setup, slices.Sorted(maps.Keys(setups)))
 	}
 	if cfg.Region != "" {
-		return nil, nil, errors.New("elasticache on AWS isn't built yet")
+		api, err := connectAWS(ctx, cfg.Region)
+		if err != nil {
+			return nil, nil, err
+		}
+		return newOnAWS(ctx, cfg, set, api)
 	}
 	nodes, err := listed(cfg.IDs["nodes"])
 	if err != nil {
 		return nil, nil, err
 	}
 	return newTarget(cfg, set, nodes), nil, nil
+}
+
+func connectAWS(ctx context.Context, region string) (*clients, error) {
+	c, err := config.LoadDefaultConfig(ctx, config.WithRegion(region))
+	if err != nil {
+		return nil, err
+	}
+	return &clients{ec.NewFromConfig(c), fis.NewFromConfig(c), cloudtrail.NewFromConfig(c)}, nil
+}
+
+// newOnAWS looks up the two nodes, which keep their names for as long as the
+// group exists, and offers both kinds of crash.
+func newOnAWS(ctx context.Context, cfg core.Config, set setup, api *clients) (core.Target, map[core.CrashType]core.Injector, error) {
+	id := cfg.IDs["group"]
+	if id == "" {
+		return nil, nil, errors.New(`a config on AWS needs IDs["group"]`)
+	}
+	g, err := readGroup(ctx, api.cache, id)
+	if err != nil {
+		return nil, nil, err
+	}
+	nodes := make([]node, len(g.nodes))
+	for i, m := range g.nodes {
+		nodes[i] = m.node
+	}
+	t := newTarget(cfg, set, nodes)
+	t.aws = api
+	return t, map[core.CrashType]core.Injector{core.Failover: newFailover(t), core.PowerCut: newPowercut(t)}, nil
 }
 
 // listed reads the node addresses that a config off AWS has to give.

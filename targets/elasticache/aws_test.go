@@ -1,0 +1,453 @@
+package elasticache
+
+import (
+	"context"
+	"errors"
+	"net"
+	"net/http"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/cloudtrail"
+	trailtypes "github.com/aws/aws-sdk-go-v2/service/cloudtrail/types"
+	ec "github.com/aws/aws-sdk-go-v2/service/elasticache"
+	"github.com/aws/aws-sdk-go-v2/service/elasticache/types"
+	"github.com/aws/aws-sdk-go-v2/service/fis"
+	fistypes "github.com/aws/aws-sdk-go-v2/service/fis/types"
+	smithyhttp "github.com/aws/smithy-go/transport/http"
+
+	"github.com/chrisjacksonn/faultline/internal/core"
+)
+
+// pretend is an AWS account with one replication group of two nodes, a and b.
+type pretend struct {
+	mu sync.Mutex
+
+	primary    string
+	epoch      int
+	addr       map[string]string
+	zone       map[string]string
+	status     string // of the group
+	nodeStatus string
+	durability types.EffectiveDurability
+
+	fireErr    error // what TestFailover or StartExperiment answers
+	ignore     bool  // accept the failover and never do it
+	experiment fistypes.ExperimentStatus
+	code       string // why the experiment failed
+	trail      []trailtypes.Event
+	earlier    []fistypes.ExperimentSummary
+
+	fired    int
+	template string
+	attempts int // how many tries the SDK was told to make
+}
+
+const takesOver = 20 * time.Second // from the command to the promotion
+
+func newPretend() *pretend {
+	return &pretend{
+		primary: "a", epoch: 1,
+		addr:       map[string]string{"a": "127.0.0.1:1", "b": "127.0.0.1:2"},
+		zone:       map[string]string{"a": "zone-1", "b": "zone-2"},
+		status:     "available",
+		nodeStatus: "available",
+		experiment: fistypes.ExperimentStatusRunning,
+	}
+}
+
+// target is what New would make on AWS, with the nodes pretended too.
+func (p *pretend) target(t *testing.T, stateDir string) (*Target, map[core.CrashType]core.Injector) {
+	t.Helper()
+	cfg := core.Config{Region: "nowhere-1", StateDir: stateDir, IDs: map[string]string{
+		"group": "g", "template-zone-1": "cut-zone-1", "template-zone-2": "cut-zone-2",
+	}}
+	target, injectors, err := newOnAWS(t.Context(), cfg, setups["valkey"], &clients{p, p, p})
+	if err != nil {
+		t.Fatal(err)
+	}
+	target.(*Target).finder.probe = p.probe
+	return target.(*Target), injectors
+}
+
+func (p *pretend) probe(_ context.Context, n node) (state, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if n.name == p.primary {
+		return state{primary: true, epoch: p.epoch}, nil
+	}
+	return state{linkUp: true, epoch: p.epoch}, nil
+}
+
+func (p *pretend) promote() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.primary = map[string]string{"a": "b", "b": "a"}[p.primary]
+	p.epoch++
+}
+
+func (p *pretend) complete() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.experiment = fistypes.ExperimentStatusCompleted
+}
+
+func (p *pretend) DescribeReplicationGroups(context.Context, *ec.DescribeReplicationGroupsInput, ...func(*ec.Options)) (*ec.DescribeReplicationGroupsOutput, error) {
+	return &ec.DescribeReplicationGroupsOutput{ReplicationGroups: []types.ReplicationGroup{{
+		Status:              &p.status,
+		CacheNodeType:       aws.String("cache.t4g.micro"),
+		EffectiveDurability: p.durability,
+		MultiAZ:             types.MultiAZStatusEnabled,
+		AutomaticFailover:   types.AutomaticFailoverStatusEnabled,
+		MemberClusters:      []string{"a", "b"},
+	}}}, nil
+}
+
+func (p *pretend) DescribeCacheClusters(_ context.Context, in *ec.DescribeCacheClustersInput, _ ...func(*ec.Options)) (*ec.DescribeCacheClustersOutput, error) {
+	name := *in.CacheClusterId
+	host, port, err := net.SplitHostPort(p.addr[name])
+	if err != nil {
+		return nil, err
+	}
+	number, err := strconv.Atoi(port)
+	if err != nil {
+		return nil, err
+	}
+	return &ec.DescribeCacheClustersOutput{CacheClusters: []types.CacheCluster{{
+		CacheClusterStatus:        &p.nodeStatus,
+		PreferredAvailabilityZone: aws.String(p.zone[name]),
+		CacheNodes:                []types.CacheNode{{Endpoint: &types.Endpoint{Address: &host, Port: aws.Int32(int32(number))}}},
+	}}}, nil
+}
+
+func (p *pretend) DescribeEvents(context.Context, *ec.DescribeEventsInput, ...func(*ec.Options)) (*ec.DescribeEventsOutput, error) {
+	return &ec.DescribeEventsOutput{Events: []types.Event{
+		{Message: aws.String("Test Failover API called for node group 0001")},
+		{Message: aws.String("Snapshot succeeded")},
+	}}, nil
+}
+
+func (p *pretend) TestFailover(_ context.Context, _ *ec.TestFailoverInput, opts ...func(*ec.Options)) (*ec.TestFailoverOutput, error) {
+	var o ec.Options
+	for _, f := range opts {
+		f(&o)
+	}
+	p.fired++
+	p.attempts = o.RetryMaxAttempts
+	if p.fireErr == nil && !p.ignore {
+		time.AfterFunc(takesOver, p.promote)
+	}
+	return &ec.TestFailoverOutput{}, p.fireErr
+}
+
+// StartExperiment cuts the power in the template's zone. It only matters if the
+// primary is there.
+func (p *pretend) StartExperiment(_ context.Context, in *fis.StartExperimentInput, opts ...func(*fis.Options)) (*fis.StartExperimentOutput, error) {
+	var o fis.Options
+	for _, f := range opts {
+		f(&o)
+	}
+	p.fired++
+	p.attempts = o.RetryMaxAttempts
+	p.template = *in.ExperimentTemplateId
+	if p.fireErr != nil {
+		return nil, p.fireErr
+	}
+	time.AfterFunc(takesOver, func() {
+		p.mu.Lock()
+		hit := p.experiment == fistypes.ExperimentStatusRunning && p.template == "cut-"+p.zone[p.primary]
+		p.mu.Unlock()
+		if hit {
+			p.promote()
+		}
+	})
+	return &fis.StartExperimentOutput{Experiment: &fistypes.Experiment{Id: aws.String("e1")}}, nil
+}
+
+func (p *pretend) GetExperiment(context.Context, *fis.GetExperimentInput, ...func(*fis.Options)) (*fis.GetExperimentOutput, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return &fis.GetExperimentOutput{Experiment: &fistypes.Experiment{State: &fistypes.ExperimentState{
+		Status: p.experiment,
+		Error:  &fistypes.ExperimentError{Code: &p.code, AccountId: aws.String("123456789012")},
+	}}}, nil
+}
+
+// Both lists come one item to a page.
+func (p *pretend) ListExperiments(_ context.Context, in *fis.ListExperimentsInput, _ ...func(*fis.Options)) (*fis.ListExperimentsOutput, error) {
+	items, next := page(p.earlier, in.NextToken)
+	return &fis.ListExperimentsOutput{Experiments: items, NextToken: next}, nil
+}
+
+func (p *pretend) LookupEvents(_ context.Context, in *cloudtrail.LookupEventsInput, _ ...func(*cloudtrail.Options)) (*cloudtrail.LookupEventsOutput, error) {
+	items, next := page(p.trail, in.NextToken)
+	return &cloudtrail.LookupEventsOutput{Events: items, NextToken: next}, nil
+}
+
+func page[T any](all []T, token *string) ([]T, *string) {
+	i, _ := strconv.Atoi(aws.ToString(token))
+	if i >= len(all) {
+		return nil, nil
+	}
+	if i+1 < len(all) {
+		return all[i : i+1], aws.String(strconv.Itoa(i + 1))
+	}
+	return all[i:], nil
+}
+
+// answered is an error that AWS sent back, with its HTTP status.
+func answered(status int, err error) error {
+	return &smithyhttp.ResponseError{Response: &smithyhttp.Response{Response: &http.Response{StatusCode: status}}, Err: err}
+}
+
+// crash does what the run does with an injector, and gives the proof 15 minutes.
+func crashOnce(t *testing.T, in core.Injector, between ...func()) (string, error) {
+	t.Helper()
+	if err := in.Prepare(t.Context()); err != nil {
+		return "", err
+	}
+	for _, f := range between {
+		f()
+	}
+	if err := in.Fire(t.Context()); err != nil {
+		return "", err
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Minute)
+	defer cancel()
+	return in.Proof(ctx)
+}
+
+func TestFailoverWorks(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := newPretend()
+		_, injectors := p.target(t, t.TempDir())
+		in := injectors[core.Failover]
+		// Twice, because the two nodes take turns.
+		for _, want := range []string{"from node a to node b", "from node b to node a"} {
+			start := time.Now()
+			note, err := crashOnce(t, in)
+			if err != nil || !strings.Contains(note, want) || !strings.Contains(note, "Test Failover API called") {
+				t.Errorf("want %q, got %q, %v", want, note, err)
+			}
+			if strings.Contains(note, "Snapshot") {
+				t.Errorf("the note has events that don't matter: %q", note)
+			}
+			if took := time.Since(start); took < takesOver {
+				t.Errorf("proof after %s, before anything had changed", took)
+			}
+		}
+		if p.attempts != 1 {
+			t.Errorf("the SDK may try TestFailover %d times", p.attempts)
+		}
+	})
+}
+
+func TestFailoverThatNeverHappens(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := newPretend()
+		p.ignore = true
+		_, injectors := p.target(t, t.TempDir())
+		if note, err := crashOnce(t, injectors[core.Failover]); !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("got %q, %v", note, err)
+		}
+	})
+}
+
+func TestPowerCut(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := newPretend()
+		_, injectors := p.target(t, t.TempDir())
+		in := injectors[core.PowerCut]
+		for _, c := range []struct{ template, note string }{
+			{"cut-zone-1", "zone zone-1, and the primary moved from node a to node b"},
+			{"cut-zone-2", "zone zone-2, and the primary moved from node b to node a"},
+		} {
+			note, err := crashOnce(t, in)
+			if err != nil || p.template != c.template || !strings.Contains(note, c.note) {
+				t.Errorf("template %s, note %q, %v", p.template, note, err)
+			}
+		}
+		if p.attempts != 1 {
+			t.Errorf("the SDK may try StartExperiment %d times", p.attempts)
+		}
+	})
+}
+
+// The power goes in the zone that the replica is in. The experiment completes
+// and nothing fails over.
+func TestPowerCutInTheWrongZone(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := newPretend()
+		target, injectors := p.target(t, t.TempDir())
+		target.cfg.IDs["template-zone-1"] = "cut-zone-2"
+		time.AfterFunc(3*time.Minute, p.complete)
+		if note, err := crashOnce(t, injectors[core.PowerCut]); !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("a completed experiment was taken as proof: %q, %v", note, err)
+		}
+	})
+}
+
+// The primary moves after Prepare looked, so the cut will miss it. The other
+// node being the primary proves nothing then.
+func TestPrimaryMovesBeforeThePowerCut(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := newPretend()
+		_, injectors := p.target(t, t.TempDir())
+		note, err := crashOnce(t, injectors[core.PowerCut], p.promote)
+		if err == nil || !strings.Contains(err.Error(), "before the power could go") {
+			t.Errorf("got %q, %v", note, err)
+		}
+		time.Sleep(takesOver)
+	})
+}
+
+func TestExperimentThatFails(t *testing.T) {
+	for code, limit := range map[string]bool{"SomethingElse": false, "QuotaExceededFailure": true} {
+		t.Run(code, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				p := newPretend()
+				p.experiment, p.code = fistypes.ExperimentStatusFailed, code
+				_, injectors := p.target(t, t.TempDir())
+				start := time.Now()
+				_, err := crashOnce(t, injectors[core.PowerCut])
+				if err == nil || errors.Is(err, core.ErrLimit) != limit {
+					t.Fatalf("got %v", err)
+				}
+				if strings.Contains(err.Error(), "123456789012") {
+					t.Errorf("the error holds the account number: %v", err)
+				}
+				if took := time.Since(start); took > time.Minute {
+					t.Errorf("it waited %s although the experiment had failed", took)
+				}
+				time.Sleep(takesOver)
+			})
+		})
+	}
+}
+
+func TestAnswersToTheCrashCommand(t *testing.T) {
+	for name, c := range map[string]struct {
+		crash core.CrashType
+		err   error
+		fails bool
+		limit bool
+	}{
+		"failover refused":     {core.Failover, answered(400, &types.InvalidReplicationGroupStateFault{}), true, false},
+		"failover limit":       {core.Failover, answered(400, &types.APICallRateForCustomerExceededFault{}), true, true},
+		"failover timed out":   {core.Failover, context.DeadlineExceeded, false, false},
+		"failover server down": {core.Failover, answered(503, errors.New("unavailable")), false, false},
+		"power cut refused":    {core.PowerCut, answered(400, errors.New("no such template")), true, false},
+		"power cut limit":      {core.PowerCut, answered(402, &fistypes.ServiceQuotaExceededException{}), true, true},
+		"power cut timed out":  {core.PowerCut, context.DeadlineExceeded, false, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newPretend()
+			p.fireErr = c.err
+			_, injectors := p.target(t, t.TempDir())
+			in := injectors[c.crash]
+			if err := in.Prepare(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			err := in.Fire(t.Context())
+			if (err != nil) != c.fails || errors.Is(err, core.ErrLimit) != c.limit {
+				t.Errorf("Fire returned %v", err)
+			}
+			if p.fired != 1 {
+				t.Errorf("the command was sent %d times", p.fired)
+			}
+		})
+	}
+}
+
+func TestFailoverLimit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := newPretend()
+		event := func(ago time.Duration, detail string) trailtypes.Event {
+			return trailtypes.Event{EventTime: aws.Time(time.Now().Add(-ago)), CloudTrailEvent: &detail}
+		}
+		for i := range 14 {
+			p.trail = append(p.trail, event(time.Duration(i+1)*time.Hour, `{}`))
+		}
+		// One that AWS turned down, which doesn't count.
+		p.trail = append(p.trail, event(30*time.Minute, `{"errorCode":"InvalidReplicationGroupStateFault"}`))
+		dir := t.TempDir()
+		_, injectors := p.target(t, dir)
+		in := injectors[core.Failover]
+		if _, err := crashOnce(t, in); err != nil {
+			t.Fatalf("the 15th: %v", err)
+		}
+		// A new process, with what the last one left in the file.
+		_, injectors = p.target(t, dir)
+		if err := injectors[core.Failover].Prepare(t.Context()); !errors.Is(err, core.ErrLimit) {
+			t.Errorf("the 16th: %v", err)
+		}
+		if err := in.Fire(t.Context()); !errors.Is(err, core.ErrLimit) || p.fired != 1 {
+			t.Errorf("Fire over the limit returned %v after %d commands", err, p.fired)
+		}
+	})
+}
+
+func TestPowerCutLimit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := newPretend()
+		ran := func(ago time.Duration) {
+			p.earlier = append(p.earlier, fistypes.ExperimentSummary{CreationTime: aws.Time(time.Now().Add(-ago))})
+		}
+		ran(25 * time.Hour) // too long ago to count
+		for i := range 19 {
+			ran(time.Duration(i+1) * time.Hour)
+		}
+		dir := t.TempDir()
+		_, injectors := p.target(t, dir)
+		// Looking doesn't use any of the limit up.
+		for range 3 {
+			if err := injectors[core.PowerCut].Prepare(t.Context()); err != nil {
+				t.Fatalf("with 19 used: %v", err)
+			}
+		}
+		if _, err := crashOnce(t, injectors[core.PowerCut]); err != nil {
+			t.Fatalf("the 20th: %v", err)
+		}
+		if err := injectors[core.PowerCut].Prepare(t.Context()); !errors.Is(err, core.ErrLimit) {
+			t.Errorf("the 21st: %v", err)
+		}
+	})
+}
+
+func TestHealthyAsksAWSToo(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		for name, spoil := range map[string]func(*pretend){
+			"":                 func(*pretend) {},
+			"modifying":        func(p *pretend) { p.status = "modifying" },
+			"rebooting":        func(p *pretend) { p.nodeStatus = "rebooting cluster nodes" },
+			"in the same zone": func(p *pretend) { p.zone["b"] = "zone-1" },
+		} {
+			p := newPretend()
+			target, _ := p.target(t, t.TempDir())
+			spoil(p)
+			err := target.Healthy(t.Context())
+			if (name == "") != (err == nil) || err != nil && !strings.Contains(err.Error(), name) {
+				t.Errorf("%q: %v", name, err)
+			}
+		}
+	})
+}
+
+func TestSetUpNeedsTheRightDurability(t *testing.T) {
+	p := newPretend()
+	p.durability = types.EffectiveDurabilityAsync
+	target, _ := p.target(t, t.TempDir())
+	if err := target.SetUp(t.Context()); err == nil || !strings.Contains(err.Error(), "durability") {
+		t.Errorf("a durable group as the valkey setup: %v", err)
+	}
+	p.durability = ""
+	target.setup = setups["valkey-sync"]
+	if err := target.SetUp(t.Context()); err == nil || !strings.Contains(err.Error(), "durability") {
+		t.Errorf("a group without durability as valkey-sync: %v", err)
+	}
+}

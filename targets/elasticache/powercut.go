@@ -1,0 +1,149 @@
+package elasticache
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/fis"
+	"github.com/aws/aws-sdk-go-v2/service/fis/types"
+
+	"github.com/chrisjacksonn/faultline/internal/core"
+	"github.com/chrisjacksonn/faultline/internal/limit"
+)
+
+// FIS allows this many replication groups to be hit in a day, for the account
+// and region.
+const powerCutsADay = 20
+
+// powercut takes the power away from the zone that the primary is in.
+type powercut struct {
+	t        *Target
+	count    *limit.File
+	old      node
+	template string
+	id       string // of the experiment, empty if the answer to the start got lost
+	fired    time.Time
+}
+
+func newPowercut(t *Target) *powercut {
+	name := "elasticache-power-cut-" + t.cfg.Region
+	return &powercut{t: t, count: limit.New(t.cfg.StateDir, name, powerCutsADay, 24*time.Hour)}
+}
+
+func (p *powercut) Prepare(ctx context.Context) error {
+	found, err := experimentsSince(ctx, p.t.aws.fis, time.Now().Add(-24*time.Hour))
+	if err != nil {
+		return fmt.Errorf("asking FIS about earlier experiments: %w", err)
+	}
+	if err := p.count.Merge(found); err != nil {
+		return err
+	}
+	if err := p.count.Check(time.Now()); err != nil {
+		return err
+	}
+	if p.old, err = p.t.finder.newest(ctx); err != nil {
+		return err
+	}
+	// The primary moves after every crash, and there is one template for each
+	// zone, so pick the one for where it is now.
+	g, err := readGroup(ctx, p.t.aws.cache, p.t.cfg.IDs["group"])
+	if err != nil {
+		return err
+	}
+	var zone string
+	for _, n := range g.nodes {
+		if n.name == p.old.name {
+			zone = n.zone
+		}
+	}
+	p.template, p.id = p.t.cfg.IDs["template-"+zone], ""
+	if p.template == "" {
+		return fmt.Errorf("there's no FIS template for zone %q, where the primary is", zone)
+	}
+	return nil
+}
+
+// experimentsSince returns when experiments were created. That counts ones that
+// aren't power cuts too, which only makes it stop early.
+func experimentsSince(ctx context.Context, api fisAPI, since time.Time) ([]time.Time, error) {
+	var found []time.Time
+	in := &fis.ListExperimentsInput{}
+	for {
+		out, err := api.ListExperiments(ctx, in)
+		if err != nil {
+			return nil, err
+		}
+		for _, e := range out.Experiments {
+			if e.CreationTime != nil && e.CreationTime.After(since) {
+				found = append(found, *e.CreationTime)
+			}
+		}
+		if out.NextToken == nil {
+			return found, nil
+		}
+		in.NextToken = out.NextToken
+	}
+}
+
+func (p *powercut) Fire(ctx context.Context) error {
+	p.fired = time.Now()
+	if err := p.count.Use(p.fired); err != nil {
+		return err
+	}
+	out, err := p.t.aws.fis.StartExperiment(ctx, &fis.StartExperimentInput{ExperimentTemplateId: &p.template},
+		func(o *fis.Options) { o.RetryMaxAttempts = 1 })
+	var tooMany *types.ServiceQuotaExceededException
+	switch {
+	case errors.As(err, &tooMany):
+		return fmt.Errorf("%w: %w", core.ErrLimit, err)
+	case refused(err):
+		return err
+	case err == nil && out.Experiment != nil:
+		p.id = aws.ToString(out.Experiment.Id)
+	}
+	return nil
+}
+
+// Proof waits for the other node to take over. What the experiment says about
+// itself proves nothing, because the power goes some time after it starts, and
+// an experiment that finds nothing to hit still completes.
+func (p *powercut) Proof(ctx context.Context) (string, error) {
+	// The power takes most of a minute to go. If the other node is already the
+	// primary, it took over for some other reason and the cut will miss it.
+	if n, err := p.t.finder.newest(ctx); err == nil && n.name != p.old.name {
+		return "", fmt.Errorf("the primary moved from node %s to node %s before the power could go", p.old.name, n.name)
+	}
+	now, err := p.t.waitForPromotion(ctx, p.old, p.failed)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("the power was cut in zone %s, and the primary moved from node %s to node %s%s",
+		p.old.zone, p.old.name, now.name, p.t.events(ctx, p.fired)), nil
+}
+
+// failed returns an error if the experiment ended without doing its job.
+func (p *powercut) failed(ctx context.Context) error {
+	if p.id == "" {
+		return nil
+	}
+	out, err := p.t.aws.fis.GetExperiment(ctx, &fis.GetExperimentInput{Id: &p.id})
+	if err != nil || out.Experiment == nil || out.Experiment.State == nil {
+		return nil // keep watching the database
+	}
+	state := out.Experiment.State
+	if state.Status != types.ExperimentStatusFailed && state.Status != types.ExperimentStatusCancelled {
+		return nil
+	}
+	// Only the code: the rest of the error holds the account number.
+	code := ""
+	if state.Error != nil {
+		code = aws.ToString(state.Error.Code)
+	}
+	if code == "QuotaExceededFailure" {
+		return fmt.Errorf("%w: FIS turned the experiment down", core.ErrLimit)
+	}
+	return fmt.Errorf("the FIS experiment %s without the primary moving: %s", state.Status, code)
+}
