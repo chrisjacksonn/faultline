@@ -28,6 +28,10 @@ type Server struct {
 const (
 	limit = 400 * time.Millisecond // the deadline that the tests give a call
 	slack = 600 * time.Millisecond // how late a call may come back after its deadline
+
+	// backgroundReconnect is longer than the MongoDB driver waits before it
+	// replaces a connection that dropped.
+	backgroundReconnect = 1500 * time.Millisecond
 )
 
 // Run runs every check. They take turns, because they share one server.
@@ -172,6 +176,14 @@ func staysDead(t *testing.T, b *bench) {
 		t.Errorf("read back %v, want only the write from before the connection dropped", got)
 	}
 	b.write(b.open(), "test/1/3", "new connection")
+
+	// Some drivers connect again by themselves a moment later.
+	time.Sleep(backgroundReconnect)
+	if err := b.quickly("Write long after the connection dropped", func(ctx context.Context) error {
+		return other.Write(ctx, "test/2/2", "after")
+	}); err == nil {
+		t.Error("a write long after the connection dropped was confirmed, so something reconnected in the background")
+	}
 }
 
 // silent is what a server that lost power looks like: connections stay open and

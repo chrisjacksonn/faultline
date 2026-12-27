@@ -36,6 +36,7 @@ func TestBatch(t *testing.T) {
 		"less than a write each":  func(b *Batch) { b.Settings.Rate = b.Settings.Writers - 1 },
 		"a short second read":     func(b *Batch) { b.Settings.Reread = time.Minute - 1 },
 		"no write timeout":        func(b *Batch) { b.Settings.WriteTimeout = 0 },
+		"settling too soon":       func(b *Batch) { b.Settings.Settle = b.Settings.WriteTimeout },
 		"giving up before it can": func(b *Batch) { b.Settings.GiveUp = b.Settings.Settle },
 		"no settings":             func(b *Batch) { b.Settings = Settings{} },
 	} {

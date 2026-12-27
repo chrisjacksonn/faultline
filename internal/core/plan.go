@@ -43,7 +43,7 @@ func Defaults() Settings {
 func Quick() Settings {
 	s := Defaults()
 	s.WarmUp = 500 * time.Millisecond
-	s.Settle = 500 * time.Millisecond
+	s.Settle = 1200 * time.Millisecond
 	s.GiveUp = 30 * time.Second
 	s.Reread = 500 * time.Millisecond
 	return s
@@ -69,6 +69,9 @@ func (s Settings) Validate(target string) error {
 	need(s.WritesPerKey >= 1, "needs at least 1 write per key, got %d", s.WritesPerKey)
 	need(s.WriteTimeout > 0 && s.OpenTimeout > 0 && s.RetryPause > 0, "timeouts and pauses have to be above zero")
 	need(s.WarmUp > 0 && s.Settle > 0 && s.Reread > 0, "warm up, settle and reread have to be above zero")
+	// A write that hangs only shows when it times out, so until then its writer
+	// looks fine.
+	need(s.Settle > s.WriteTimeout, "settle (%s) has to be longer than the write timeout (%s)", s.Settle, s.WriteTimeout)
 	need(s.GiveUp > s.Settle, "give up (%s) has to be longer than settle (%s)", s.GiveUp, s.Settle)
 	if target != "fake" {
 		need(s.Reread >= time.Minute, "a real database needs 60 seconds between the two reads, got %s", s.Reread)

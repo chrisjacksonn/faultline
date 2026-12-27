@@ -140,7 +140,8 @@ func (c *Container) Kill() {
 }
 
 // Signal sends a signal to the container's main process, such as SIGSTOP to
-// freeze it and SIGCONT to let it carry on.
+// freeze it and SIGCONT to let it carry on. Some images, such as Valkey's, start a
+// small helper first that doesn't pass SIGSTOP on, so check that it really froze.
 func (c *Container) Signal(name string) {
 	c.t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
