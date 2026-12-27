@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Faultline: what databases lose when they crash</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+<h1>Faultline</h1>
+<p class="lead">It writes to a database, crashes it on purpose, and measures two things: which confirmed writes were lost, and how long writes stopped.</p>
+</header>
+<main>
+<section id="results">
+<h2>Results</h2>
+{{if not .Crashes}}
+<p>No results yet.</p>
+{{else}}
+{{if .Pretend}}<p class="warning">Rows for the target "fake" come from a pretend database in memory, not from a real one.</p>{{end}}
+{{range .Crashes}}
+<h3>{{.Title}}</h3>
+<table>
+<thead><tr><th>Database</th><th>Setup</th><th class="num">Crashes</th><th>Lost writes</th><th class="num">Middle downtime</th><th class="num">Longest downtime</th><th class="num">Stuck</th><th class="num">Invalid</th></tr></thead>
+<tbody>
+{{range .Rows}}<tr><th scope="row">{{.Target}}</th><td data-label="Setup">{{.Setup}}</td><td class="num" data-label="Crashes">{{.Crashes}}</td><td data-label="Lost writes"{{if .HasLost}} class="bad"{{end}}>{{.Lost}}</td><td class="num" data-label="Middle downtime">{{.Median}}</td><td class="num" data-label="Longest downtime">{{.Worst}}</td><td class="num" data-label="Stuck">{{.Stuck}}</td><td class="num" data-label="Invalid">{{.Invalid}}</td></tr>
+{{end}}</tbody>
+</table>
+{{end}}
+<p class="small">Crashes counts the valid ones. Middle downtime is the median crash, and a crash's own downtime is its median writer's. Longest is the worst writer in any crash. A stuck run never settled, so it counts as the longest downtime there is. An invalid run went wrong for a reason other than the database and is counted only here.</p>
+{{end}}
+</section>
+<section id="method">
+<h2>How it was measured</h2>
+<p>Each writer has one connection and sends each write once, with every automatic retry turned off. A write is logged before it is sent and again when the database confirms it. After the crash every key is read back twice, and the second read decides what was lost.</p>
+<p><a href="https://github.com/chrisjacksonn/faultline/blob/main/DESIGN.md">The rules in full (DESIGN.md)</a>, <a href="https://github.com/chrisjacksonn/faultline">the code</a> and <a href="https://github.com/chrisjacksonn/faultline/releases">the raw logs</a>.</p>
+{{range .Setups}}
+<details>
+<summary>{{.Name}}, {{.Runs}} {{if eq .Runs 1}}run{{else}}runs{{end}}</summary>
+<dl>
+{{range .Facts}}<div><dt>{{.Name}}</dt><dd>{{.Value}}</dd></div>
+{{end}}</dl>
+</details>
+{{end}}
+</section>
+</main>
+</body>
+</html>

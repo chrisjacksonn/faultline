@@ -1,0 +1,59 @@
+:root {
+  color-scheme: light dark;
+  --page: #fdfdfc;
+  --ink: #1a1a19;
+  --quiet: #62625e;
+  --rule: #e2e2de;
+  --confirmed: #8a8a85;
+  --accent: #c7370f;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --page: #151514;
+    --ink: #ededea;
+    --quiet: #a3a39e;
+    --rule: #33332f;
+    --confirmed: #76766f;
+    --accent: #ff7a4d;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0 auto;
+  max-width: 68rem;
+  padding: 3rem 1.25rem 5rem;
+  background: var(--page);
+  color: var(--ink);
+  font: 1rem/1.55 system-ui, sans-serif;
+  overflow-wrap: break-word;
+}
+h1 { font-size: 2.25rem; margin: 0; letter-spacing: -0.02em; }
+h2 { font-size: 1.35rem; margin: 3.5rem 0 1rem; }
+h3 { font-size: 1rem; margin: 2rem 0 0.5rem; }
+p { max-width: 42rem; }
+a { color: inherit; text-underline-offset: 0.15em; }
+.lead { font-size: 1.2rem; color: var(--quiet); margin: 0.5rem 0 0; }
+.small { font-size: 0.875rem; color: var(--quiet); }
+.warning { border-left: 3px solid var(--accent); padding-left: 0.75rem; }
+.bad { color: var(--accent); font-weight: 600; }
+
+table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+th, td { text-align: left; padding: 0.5rem 0.75rem 0.5rem 0; border-bottom: 1px solid var(--rule); }
+thead th { font-size: 0.8125rem; font-weight: 500; color: var(--quiet); vertical-align: bottom; }
+.num { text-align: right; }
+
+summary { cursor: pointer; padding: 0.4rem 0; }
+dl { margin: 0 0 1rem; font-size: 0.875rem; }
+dl div { display: flex; gap: 1rem; padding: 0.2rem 0; }
+dt { flex: 0 0 40%; color: var(--quiet); }
+dd { margin: 0; min-width: 0; }
+
+/* On a phone each row becomes a short list, so nothing scrolls sideways. */
+@media (max-width: 45rem) {
+  table, tbody, tr, th, td { display: block; }
+  thead { display: none; }
+  tr { border-bottom: 1px solid var(--rule); padding: 0.75rem 0; }
+  th, td { border: 0; padding: 0; }
+  td { display: flex; justify-content: space-between; gap: 1rem; }
+  td::before { content: attr(data-label); color: var(--quiet); font-weight: 400; }
+}
