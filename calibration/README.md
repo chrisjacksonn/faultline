@@ -9,6 +9,7 @@ Tests whose right answer is known before the tool gives its own. [docs/calibrati
 | `backtwice_test.go`, `handover_test.go`, `leftopen_test.go` | a server that comes back for one write, or an old one that wakes up next to the new one | from the script it follows |
 | `busyserver_test.go`, `slowwrite_test.go` | a server that needs long for logins or writes | from the script it follows |
 | `breakthetool_test.go`, `unsaved_test.go` | the tool: killed, stopped, frozen, its disk full, its network cut, a result it can't save | the database is honest, so nothing may ever be lost |
+| `turns_test.go` | the primary of two pretend Valkey servers, with the replica promoted 4 seconds later | from the replica, which counts how often it's asked |
 | `lostpackets_test.go` | the tool's own network, which loses packets for a moment | from how long Linux waits before it sends them again |
 | `kills_test.go` | real databases in containers, with `docker kill` | from the database itself, or from what was sent |
 
