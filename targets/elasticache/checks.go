@@ -134,6 +134,8 @@ func (t *Target) Healthy(ctx context.Context) error {
 		switch {
 		case r.err != nil:
 			return fmt.Errorf("a node doesn't answer: %w", r.err)
+		case r.state.down:
+			return errors.New("a node says that the cluster is down")
 		case r.state.primary:
 			primaries++
 		case r.state.linkUp:

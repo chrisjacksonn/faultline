@@ -64,6 +64,10 @@ func TestParseState(t *testing.T) {
 			t.Errorf("%s: got %+v, %v", name, got, err)
 		}
 	}
+	down, err := parseState([]any{"master"}, "cluster_state:fail\r\ncluster_my_epoch:7\r\n")
+	if err != nil || !down.down {
+		t.Errorf("a primary of a cluster that is down: got %+v, %v", down, err)
+	}
 	if _, err := parseState([]any{"master"}, "cluster_state:ok"); err == nil {
 		t.Error("CLUSTER INFO without an epoch was accepted")
 	}

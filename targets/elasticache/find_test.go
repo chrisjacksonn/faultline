@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -119,6 +120,71 @@ func TestAnOldPrimaryIsNotBelieved(t *testing.T) {
 		}
 		if n, err := f.primary(t.Context()); !errors.Is(err, errNoPrimary) {
 			t.Errorf("primary believed %q again: %v", n.name, err)
+		}
+		time.Sleep(probeTimeout)
+	})
+}
+
+// The run opens one connection before the writers start. An error there throws
+// the start away, and three in a row end the batch. The database takes writes in
+// both of these, and there are 10 seconds left to find that out.
+func TestOneOpenIsEnoughOnAHealthyDatabase(t *testing.T) {
+	find := func(t *testing.T, f *finder) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		if n, err := f.primary(ctx); err != nil || n.name != "a" {
+			t.Errorf("got %q, %v", n.name, err)
+		}
+	}
+	t.Run("the primary answers a little later than the replica", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			p, list := pair()
+			f := newFinder(list, func(ctx context.Context, n node) (state, error) {
+				if n.name == "a" {
+					time.Sleep(150 * time.Millisecond)
+				}
+				return p.probe(ctx, n)
+			})
+			find(t, f)
+			time.Sleep(probeTimeout)
+		})
+	})
+	t.Run("somebody else asked just before it was back", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			p, list := pair()
+			var gone atomic.Bool
+			f := newFinder(list, func(ctx context.Context, n node) (state, error) {
+				if n.name == "a" && gone.Load() {
+					return state{}, errors.New("connection refused")
+				}
+				return p.probe(ctx, n)
+			})
+			gone.Store(true)
+			if _, err := f.primary(t.Context()); !errors.Is(err, errNoPrimary) {
+				t.Fatalf("without a primary: %v", err)
+			}
+			gone.Store(false)
+			find(t, f)
+		})
+	})
+}
+
+// The replica is promoted while the writers still wait for the old primary, which
+// has gone silent. Waiting mustn't keep them from hearing about it.
+func TestAPromotionIsSeenWhileTheOtherNodeIsSilent(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p, list := pair()
+		f := newFinder(list, p.probe)
+		p.set("a", state{}, true)
+		const after = 250 * time.Millisecond
+		time.AfterFunc(after, func() { p.set("b", state{primary: true, epoch: 2}, false) })
+		start := time.Now()
+		if n, err := f.primary(t.Context()); err != nil || n.name != "b" {
+			t.Fatalf("got %q, %v", n.name, err)
+		}
+		if late := time.Since(start) - after; late > reuse+10*time.Millisecond {
+			t.Errorf("the new primary was found %s late", late)
 		}
 		time.Sleep(probeTimeout)
 	})

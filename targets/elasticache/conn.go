@@ -43,7 +43,48 @@ func (s server) dial(addr string) (*redis.Client, *redis.Conn) {
 		},
 	}
 	c := redis.NewClient(o)
+	c.AddHook(&hangUpOnCancel{})
 	return c, c.Conn()
+}
+
+// hangUpOnCancel closes the connection when the context of a command is
+// cancelled. The driver only looks at deadlines, so without this a call on a
+// silent server would go on until its own limit of 5 seconds. A closed
+// connection is no loss, because every connection here is used until it fails.
+type hangUpOnCancel struct {
+	socket atomic.Pointer[net.Conn]
+}
+
+func (h *hangUpOnCancel) hangUp() {
+	if c := h.socket.Load(); c != nil {
+		(*c).Close()
+	}
+}
+
+func (h *hangUpOnCancel) DialHook(next redis.DialHook) redis.DialHook {
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		c, err := next(ctx, network, addr)
+		if err == nil {
+			h.socket.Store(&c)
+		}
+		return c, err
+	}
+}
+
+func (h *hangUpOnCancel) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
+	return func(ctx context.Context, cmd redis.Cmder) error {
+		stop := context.AfterFunc(ctx, h.hangUp)
+		defer stop()
+		return next(ctx, cmd)
+	}
+}
+
+func (h *hangUpOnCancel) ProcessPipelineHook(next redis.ProcessPipelineHook) redis.ProcessPipelineHook {
+	return func(ctx context.Context, cmds []redis.Cmder) error {
+		stop := context.AfterFunc(ctx, h.hangUp)
+		defer stop()
+		return next(ctx, cmds)
+	}
 }
 
 // once returns a dialer that works a single time. DialerRetries isn't enough:
@@ -86,6 +127,7 @@ func (s *session) Close() error { return errors.Join(s.conn.Close(), s.client.Cl
 type state struct {
 	primary bool
 	linkUp  bool // a replica that is connected to its primary and has its data
+	down    bool // its cluster counts as down, so it refuses every write
 	epoch   int  // goes up with every promotion, so the newest primary has the highest
 }
 
@@ -127,5 +169,8 @@ func parseState(role any, clusterInfo string) (state, error) {
 		return state{}, fmt.Errorf("CLUSTER INFO has no epoch")
 	}
 	st.epoch = epoch
+	// A node that has just been promoted can say "master" for a few seconds
+	// before it takes a write.
+	st.down = strings.Contains(clusterInfo, "cluster_state:fail")
 	return st, nil
 }

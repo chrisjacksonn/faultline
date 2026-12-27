@@ -17,21 +17,20 @@ type node struct {
 }
 
 const (
-	// reuse is how long an answer is shared before the node is asked again.
+	// reuse is how long a question is shared before the node is asked again.
 	reuse = 100 * time.Millisecond
 	// probeTimeout is how long a node gets to answer. A node without power never does.
 	probeTimeout = time.Second
-	// patience is how long to wait for the other node once one has said it
-	// isn't the primary. The other one may be dead, and by the next try the
-	// first one may have been promoted.
-	patience = 100 * time.Millisecond
+	// patience is how long to go on looking once a node has answered without
+	// being the primary. The other one may just be slow, or it may be dead.
+	patience = 500 * time.Millisecond
 )
 
 var errNoPrimary = errors.New("no node says that it's the primary")
 
 // finder finds the primary for all the writers together. However many of them
-// are waiting, each node is only asked once at a time, so a small server that is
-// still starting isn't flooded.
+// are waiting, they ask each node no more than once in every reuse, so a small
+// server that is still starting isn't flooded.
 type finder struct {
 	nodes []node
 	probe func(context.Context, node) (state, error)
@@ -44,7 +43,7 @@ type finder struct {
 // reply is one question to one node. done is closed once the rest is filled in.
 type reply struct {
 	done  chan struct{}
-	at    time.Time
+	sent  time.Time
 	state state
 	err   error
 }
@@ -53,29 +52,22 @@ func newFinder(nodes []node, probe func(context.Context, node) (state, error)) *
 	return &finder{nodes: nodes, probe: probe, replies: map[string]*reply{}}
 }
 
-// question returns the question that is on its way to n, or one that was just
-// answered, and only asks again if there is neither.
+// question returns the last question to n if it was sent within reuse, and asks
+// again if it wasn't. That holds for an unanswered one too: it may have been sent
+// while the node was away, and then no answer will ever come.
 func (f *finder) question(n node) *reply {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if r := f.replies[n.name]; r != nil {
-		select {
-		case <-r.done:
-			if time.Since(r.at) < reuse {
-				return r
-			}
-		default:
-			return r
-		}
+	if r := f.replies[n.name]; r != nil && time.Since(r.sent) < reuse {
+		return r
 	}
-	r := &reply{done: make(chan struct{})}
+	r := &reply{done: make(chan struct{}), sent: time.Now()}
 	f.replies[n.name] = r
 	go func() {
 		// Not the caller's context: other writers are waiting for this answer too.
 		ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
 		defer cancel()
 		r.state, r.err = f.probe(ctx, n)
-		r.at = time.Now()
 		f.saw(r.state)
 		close(r.done)
 	}()
@@ -90,37 +82,54 @@ func (f *finder) saw(s state) {
 	}
 }
 
-// current says whether s is a primary that no other one has taken over from. An
-// old primary that was cut off can go on calling itself one.
+// current says whether s is a primary that takes writes and that no other one has
+// taken over from. An old primary that was cut off can go on calling itself one.
 func (f *finder) current(s state) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return s.primary && s.epoch >= f.epoch
+	return s.primary && !s.down && s.epoch >= f.epoch
 }
 
-// primary returns the first node that says it's the primary. It never waits for
-// a node that doesn't answer once another has said what it is.
+// primary returns the first node that says it's the primary. It keeps asking both,
+// because a replica can be promoted while the other node is waited for. It gives
+// up a while after the first answer, so a dead node can't hold it for long.
 func (f *finder) primary(ctx context.Context) (node, error) {
 	type answer struct {
 		n node
 		r *reply
 	}
-	answers := make(chan answer, len(f.nodes))
+	answers := make(chan answer)
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	wait := func(n node, r *reply) {
+		select {
+		case <-r.done:
+		case <-ctx.Done():
+			return
+		}
+		select {
+		case answers <- answer{n, r}:
+		case <-ctx.Done():
+		}
+	}
 	for _, n := range f.nodes {
-		r := f.question(n)
 		go func() {
-			select {
-			case <-r.done:
-				answers <- answer{n, r}
-			case <-ctx.Done():
+			tick := time.NewTicker(reuse)
+			defer tick.Stop()
+			for {
+				// An earlier question is still waited for, so a slow node is heard.
+				go wait(n, f.question(n))
+				select {
+				case <-tick.C:
+				case <-ctx.Done():
+					return
+				}
 			}
 		}()
 	}
 	var giveUp <-chan time.Time
 	failed := errNoPrimary
-	for range f.nodes {
+	for {
 		select {
 		case a := <-answers:
 			if a.r.err != nil {
@@ -137,7 +146,6 @@ func (f *finder) primary(ctx context.Context) (node, error) {
 			return node{}, ctx.Err()
 		}
 	}
-	return node{}, failed
 }
 
 // look asks every node right now and waits for all the answers. It's for the

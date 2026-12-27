@@ -119,7 +119,7 @@ func (t *Target) Open(ctx context.Context) (core.Session, error) {
 	client, conn := t.server.dial(n.addr)
 	s := &session{client, conn}
 	st, err := ask(ctx, conn)
-	if err == nil && !st.primary {
+	if err == nil && !t.finder.current(st) {
 		err = errNoPrimary
 	}
 	if err != nil {
