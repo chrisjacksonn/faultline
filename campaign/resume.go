@@ -2,6 +2,7 @@ package campaign
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -11,31 +12,39 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/chrisjacksonn/faultline/checker"
 	"github.com/chrisjacksonn/faultline/internal/core"
 )
 
-// batch is one batch and everything its folder already holds.
+// batch is one batch, the database it runs on and everything its folder already
+// holds.
 type batch struct {
 	core.Batch
+	target    core.Target
+	injector  core.Injector
+	secrets   []string                    // to keep out of the logs
+	client    map[string]string           // where the tool runs, for every result
+	reachable func(context.Context) error // checks the tool's own network
+
 	logs, results string
 	done          []core.Result // every run so far, from this time and earlier ones
 	next          int           // the number of the next run, above any used before
 }
 
-// openBatch reads what earlier runs of this batch left in the folder, so that it
+// load reads what earlier runs of this batch left in the folder, so that it
 // carries on where it stopped.
-func openBatch(out string, b core.Batch) (*batch, error) {
-	o := &batch{Batch: b, logs: filepath.Join(out, "logs"), results: filepath.Join(out, "results", b.Name()), next: 1}
+func (o *batch) load(out string) error {
+	o.logs, o.results, o.next = filepath.Join(out, "logs"), filepath.Join(out, "results", o.Name()), 1
 	for _, dir := range []string{o.logs, o.results} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return nil, err
+			return err
 		}
 	}
 	entries, err := os.ReadDir(o.results)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	for _, e := range entries {
 		n, ok := o.number(e.Name(), ".json")
@@ -46,11 +55,11 @@ func openBatch(out string, b core.Batch) (*batch, error) {
 		// the same number, so it's up to a person.
 		res, err := readResult(filepath.Join(o.results, e.Name()))
 		if err != nil {
-			return nil, fmt.Errorf("reading the result %s: %w", e.Name(), err)
+			return fmt.Errorf("reading the result %s: %w", e.Name(), err)
 		}
 		o.add(n, res)
 	}
-	return o, o.judgeKilled()
+	return o.judgeKilled()
 }
 
 // judgeKilled finds the logs that have no result, which means that the tool was
@@ -68,6 +77,12 @@ func (b *batch) judgeKilled() error {
 		if !ok || slices.ContainsFunc(b.done, func(r core.Result) bool { return r.Run.ID == b.RunID(n) }) {
 			continue
 		}
+		// The last thing the run wrote says how long it went on. Compressing the log
+		// below would change that.
+		var last time.Time
+		if info, err := e.Info(); err == nil {
+			last = info.ModTime()
+		}
 		res, zerr := judgeLeft(filepath.Join(b.logs, b.RunID(n)+".jsonl"))
 		if res.Outcome == "" {
 			return fmt.Errorf("judging the log of %s: %w", b.RunID(n), zerr)
@@ -82,6 +97,11 @@ func (b *batch) judgeKilled() error {
 		}
 		if res.Outcome != core.Invalid {
 			res.Outcome, res.Reason = core.Invalid, "the tool was killed before it saved the result"
+		}
+		// Whether the crash command was sent isn't known, so it's counted.
+		res.CostUSD = cost(res, last.Sub(res.Run.Started), true)
+		if res.Run.Started.IsZero() {
+			res.CostUSD = 0
 		}
 		if err := save(filepath.Join(b.results, b.RunID(n)+".json"), res); err != nil {
 			return err

@@ -6,13 +6,15 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/chrisjacksonn/faultline/internal/core"
 )
 
 // run is the faultline run command.
-func (p Parts) run(ctx context.Context, args []string, stdout io.Writer) (err error) {
+func (p Parts) run(ctx context.Context, args []string, stdout io.Writer) error {
 	var b core.Batch
 	f := flag.NewFlagSet("faultline run", flag.ContinueOnError)
 	f.StringVar(&b.Target, "target", "fake", "which database")
@@ -20,72 +22,43 @@ func (p Parts) run(ctx context.Context, args []string, stdout io.Writer) (err er
 	f.StringVar((*string)(&b.Crash), "crash", string(core.Failover), "how to crash it")
 	f.IntVar(&b.Copy, "copy", 0, "which one this is, if several with the same setup run side by side")
 	f.IntVar(&b.Count, "count", 1, "how many crashes")
-	out := f.String("out", "runs", "folder for the results and logs")
+	plan := f.String("plan", "", "a JSON file with several batches, instead of the flags for one")
 	from := f.String("config", "", "how to reach the database: a JSON file, or ssm: and an encrypted parameter")
+	out := f.String("out", "runs", "folder for the results and logs")
+	state := f.String("state", "", "folder for what databases count between runs (default: state inside --out)")
+	maxUSD := f.Float64("max-usd", 0, "stop when the estimated cost passes this many dollars; 0 means no limit")
 	if err := f.Parse(args); err != nil {
 		return err
 	}
-	b.Settings = core.Defaults()
-	if b.Target == "fake" {
-		b.Settings = core.Quick()
+	if !(*maxUSD >= 0) {
+		return fmt.Errorf("--max-usd can't be %v", *maxUSD)
 	}
-	if err := b.Validate(); err != nil {
-		return err
+	if f.NArg() > 0 {
+		return fmt.Errorf("don't know what to do with %q", f.Arg(0))
 	}
-	connect := p.Targets[b.Target]
-	if connect == nil {
-		return fmt.Errorf("there's no target called %q", b.Target)
-	}
-	cfg, err := loadConfig(ctx, *from, b, p.params)
-	if err != nil {
-		return hideSecrets(err, nil) // AWS puts account numbers in its errors
-	}
-	secrets := secretsOf(cfg)
-	defer func() { err = hideSecrets(err, secrets) }()
-	target, injectors, err := connect(ctx, cfg)
-	if err != nil {
-		return err
-	}
-	defer target.Close()
-	injector := injectors[b.Crash]
-	if injector == nil {
-		return fmt.Errorf("%s has no crash called %q", b.Target, b.Crash)
-	}
-
-	client, reachable, err := p.surroundings(ctx, cfg)
-	if err != nil {
-		return err
-	}
-	unlock, err := lockFolder(*out)
-	if err != nil {
-		return err
-	}
-	defer unlock()
-	runs, err := openBatch(*out, b)
-	if err != nil {
-		return err
-	}
-	for runs.finished() < b.Count {
-		n := runs.next
-		info := b.Run(n, version())
-		info.Client = client
-		res, err := RunOnce(ctx, Job{
-			Run: info, Target: target, Injector: injector, Reachable: reachable,
-			LogPath: filepath.Join(runs.logs, b.RunID(n)+".jsonl"), Secrets: secrets,
+	b.Settings = newBatch(b.Target).Settings
+	batches := []core.Batch{b}
+	if *plan != "" {
+		// A flag that the plan overrules would look like it worked.
+		var also []string
+		f.Visit(func(used *flag.Flag) {
+			if slices.Contains([]string{"target", "setup", "crash", "copy", "count"}, used.Name) {
+				also = append(also, "--"+used.Name)
+			}
 		})
-		if err != nil {
-			return fmt.Errorf("%s: %w", b.RunID(n), err)
+		if len(also) > 0 {
+			return fmt.Errorf("the plan already says what to run, so leave out %s", strings.Join(also, ", "))
 		}
-		if err := save(filepath.Join(runs.results, b.RunID(n)+".json"), res); err != nil {
-			return err
-		}
-		runs.add(n, res)
-		fmt.Fprintln(stdout, line(res))
-		if err := waitHealthy(ctx, target, b.Settings.GiveUp); err != nil {
+		var err error
+		if batches, err = readPlan(*plan); err != nil {
 			return err
 		}
 	}
-	return nil
+	if *state == "" {
+		*state = filepath.Join(*out, "state")
+	}
+	c := &campaign{parts: p, out: *out, stdout: stdout, maxUSD: *maxUSD}
+	return c.run(ctx, batches, *from, *state)
 }
 
 // line sums up one run in one line.
@@ -95,20 +68,4 @@ func line(r core.Result) string {
 	}
 	return fmt.Sprintf("%s  %s: %d confirmed, %d unknown, %d lost, down %.1fs (longest %.1fs)", r.Run.ID, r.Outcome,
 		r.Confirmed, r.Unknown, r.Judged.Lost, time.Duration(r.Judged.Downtime).Seconds(), time.Duration(r.Judged.Worst).Seconds())
-}
-
-func waitHealthy(ctx context.Context, t core.Target, limit time.Duration) error {
-	deadline := time.Now().Add(limit)
-	for {
-		err := healthy(ctx, t)
-		if err == nil || ctx.Err() != nil {
-			return ctx.Err()
-		}
-		if time.Now().After(deadline) {
-			return fmt.Errorf("not healthy after %s: %w", limit, err)
-		}
-		if err := sleep(ctx, healthEvery); err != nil {
-			return err
-		}
-	}
 }
