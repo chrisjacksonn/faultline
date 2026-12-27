@@ -52,13 +52,13 @@ func (t *target) sqlCrash(kind string) *sqlCrash {
 		if err != nil {
 			return nil, err // a nil *pgx.Conn would not be a nil commander
 		}
-		return conn, nil
+		return pgCommander{conn}, nil
 	}}
 }
 
-// connect makes a new connection. pgx looks the address up every time.
+// connect makes a new connection, looking the address up again.
 func (t *target) connect(ctx context.Context) (*pgx.Conn, error) {
-	return pgx.ConnectConfig(ctx, t.conn)
+	return dialOnce(ctx, t.conn)
 }
 
 // Open makes one writer's connection.
@@ -81,7 +81,7 @@ func (s session) Write(ctx context.Context, key, value string) error {
 	return err
 }
 
-func (s session) Close() error { return closeNow(s.conn) }
+func (s session) Close() error { return drop(s.conn) }
 
 // SetUp creates the table, empties it, and checks that a confirmed write means
 // what PostgreSQL promises by default.
@@ -90,7 +90,7 @@ func (t *target) SetUp(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	defer closeNow(conn)
+	defer drop(conn)
 	settings := []string{"synchronous_commit"}
 	// On Aurora the storage layer does the work of the other two, and AWS sets
 	// them. Describe still records what they are.
@@ -123,7 +123,7 @@ func (t *target) ReadBack(ctx context.Context, keys []string) (map[string]string
 	if err != nil {
 		return nil, err
 	}
-	defer closeNow(conn)
+	defer drop(conn)
 	rows, err := conn.Query(ctx, "SELECT key, value FROM faultline WHERE key = ANY($1)", keys)
 	if err != nil {
 		return nil, err

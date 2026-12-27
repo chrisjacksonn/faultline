@@ -4,8 +4,11 @@ package aurora
 
 import (
 	"context"
+	"io"
 	"maps"
+	"net"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -42,7 +45,7 @@ func startPostgres(t *testing.T) postgres {
 			if err != nil {
 				return err
 			}
-			return closeNow(c)
+			return drop(c)
 		},
 	})
 	return p
@@ -58,7 +61,7 @@ func (p postgres) run(t *testing.T, sql ...string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer closeNow(conn)
+	defer drop(conn)
 	for _, s := range sql {
 		if _, err := conn.Exec(ctx, s); err != nil {
 			t.Fatalf("%s: %v", s, err)
@@ -215,7 +218,7 @@ func TestDemotedDuringRead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer closeNow(blocker)
+	defer drop(blocker)
 	tx, err := blocker.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -254,15 +257,25 @@ func eventually(t *testing.T, what string, ok func() bool) {
 func TestSetUpRefusesUnsafeSettings(t *testing.T) {
 	t.Parallel()
 	p := startPostgres(t)
-	target := newTarget(t, p.config(p.c.Addr()))
+	db := newTarget(t, p.config(p.c.Addr()))
 	for _, name := range []string{"synchronous_commit", "fsync", "full_page_writes"} {
 		p.run(t, "ALTER SYSTEM SET "+name+" = off", "SELECT pg_reload_conf()")
 		eventually(t, "SetUp refuses "+name+" off", func() bool {
-			err := target.SetUp(within(t))
+			err := db.SetUp(within(t))
 			return err != nil && strings.Contains(err.Error(), name)
 		})
 		p.run(t, "ALTER SYSTEM RESET "+name, "SELECT pg_reload_conf()")
-		eventually(t, "SetUp accepts "+name+" on", func() bool { return target.SetUp(within(t)) == nil })
+		eventually(t, "SetUp accepts "+name+" on", func() bool { return db.SetUp(within(t)) == nil })
+	}
+
+	// On AWS the other two belong to Aurora's storage, and only the one that the
+	// user can change is checked.
+	onAWS := newTarget(t, p.config(p.c.Addr())).(*target)
+	onAWS.cfg.Region = "us-test-1"
+	p.run(t, "ALTER SYSTEM SET full_page_writes = off", "SELECT pg_reload_conf()")
+	eventually(t, "plain PostgreSQL refuses it", func() bool { return db.SetUp(within(t)) != nil })
+	if err := onAWS.SetUp(within(t)); err != nil {
+		t.Errorf("SetUp on AWS: %v", err)
 	}
 }
 
@@ -275,5 +288,49 @@ func TestTLSIsNeverDropped(t *testing.T) {
 	if s, err := newTarget(t, cfg).Open(within(t)); err == nil {
 		s.Close()
 		t.Fatal("connected without TLS although TLS was asked for")
+	}
+}
+
+// pgx would open a second connection to cancel a write that timed out. That's
+// extra traffic to a server that has just crashed, and it could reach the new one.
+func TestOneConnectionPerOpen(t *testing.T) {
+	t.Parallel()
+	p := startPostgres(t)
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	var accepted atomic.Int32
+	go func() {
+		for {
+			in, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			accepted.Add(1)
+			out, err := net.Dial("tcp", p.c.Addr())
+			if err != nil {
+				in.Close()
+				continue
+			}
+			go func() { io.Copy(out, in); out.Close() }()
+			go func() { io.Copy(in, out); in.Close() }()
+		}
+	}()
+
+	target := newTarget(t, p.config(listener.Addr().String()))
+	setUp(t, newTarget(t, p.config(p.c.Addr())))
+	s := open(t, target)
+	p.run(t, "CREATE FUNCTION slow() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(2); RETURN NEW; END $$",
+		"CREATE TRIGGER slow BEFORE INSERT ON faultline FOR EACH ROW EXECUTE FUNCTION slow()")
+	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+	defer cancel()
+	if err := s.Write(ctx, "a", "x"); err == nil {
+		t.Fatal("the write was confirmed before its trigger finished")
+	}
+	time.Sleep(time.Second) // long enough for pgx to dial again, if it could
+	if n := accepted.Load(); n != 1 {
+		t.Errorf("one open made %d connections", n)
 	}
 }

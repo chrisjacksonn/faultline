@@ -27,7 +27,7 @@ func (t *target) Healthy(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	defer closeNow(conn)
+	defer drop(conn)
 	if t.rds == nil {
 		return nil // not on AWS: a server that takes writes is all there is
 	}

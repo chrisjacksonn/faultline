@@ -6,17 +6,22 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
 const fireTimeout = 5 * time.Second
 
-// commander is the connection that a crash command is sent on. It's a *pgx.Conn
-// outside tests.
+// commander is the connection that a crash command is sent on. Tests pretend to
+// be it.
 type commander interface {
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
-	Close(ctx context.Context) error
+	Close() error
 }
+
+type pgCommander struct{ *pgx.Conn }
+
+func (c pgCommander) Close() error { return drop(c.Conn) }
 
 // sqlCrash asks the writer to crash itself with aurora_inject_crash.
 type sqlCrash struct {
@@ -30,7 +35,7 @@ type sqlCrash struct {
 
 func (c *sqlCrash) Prepare(ctx context.Context) error {
 	if c.conn != nil {
-		closeNow(c.conn) // left over from a run that never got as far as Fire
+		c.conn.Close() // left over from a run that never got as far as Fire
 		c.conn = nil
 	}
 	before, err := c.look(ctx)
@@ -51,7 +56,7 @@ func (c *sqlCrash) Fire(ctx context.Context) error {
 	defer cancel()
 	conn := c.conn
 	c.conn = nil
-	defer closeNow(conn)
+	defer conn.Close()
 	_, err := conn.Exec(ctx, "SELECT aurora_inject_crash($1)", c.kind)
 	return refusal(err)
 }

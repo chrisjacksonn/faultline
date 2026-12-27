@@ -24,7 +24,7 @@ func (t *target) look(ctx context.Context) (sighting, error) {
 	if err != nil {
 		return sighting{}, err
 	}
-	defer closeNow(conn)
+	defer drop(conn)
 	var s sighting
 	err = conn.QueryRow(ctx, `SELECT now(), aurora_db_instance_identifier(), pg_postmaster_start_time(),
 		(SELECT min(backend_start) FROM pg_stat_activity WHERE backend_type <> 'client backend')`).

@@ -19,6 +19,8 @@ const (
 	// It can also move the writer and move it straight back. Those tests saw a
 	// failover settle within 31 seconds.
 	watchFor = 30 * time.Second
+
+	failoverAnswer = 30 * time.Second
 )
 
 // failover is FailoverDBCluster, from the writer to the reader.
@@ -51,6 +53,10 @@ func (f *failover) Prepare(ctx context.Context) error {
 
 func (f *failover) Fire(ctx context.Context) error {
 	f.fired = time.Now()
+	// Proof can't start until this returns, so an answer that never comes mustn't
+	// hold it up. AWS answers before the failover is done.
+	ctx, cancel := context.WithTimeout(ctx, failoverAnswer)
+	defer cancel()
 	_, err := f.target.rds.FailoverDBCluster(ctx, &rds.FailoverDBClusterInput{
 		DBClusterIdentifier:        aws.String(f.target.cfg.IDs["cluster"]),
 		TargetDBInstanceIdentifier: aws.String(f.reader),

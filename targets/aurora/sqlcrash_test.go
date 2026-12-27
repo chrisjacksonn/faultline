@@ -35,7 +35,7 @@ func (p *pretendCommander) Exec(ctx context.Context, sql string, args ...any) (p
 	}
 }
 
-func (p *pretendCommander) Close(context.Context) error { p.open = false; return nil }
+func (p *pretendCommander) Close() error { p.open = false; return nil }
 
 // looks gives one answer for each look, and repeats the last one.
 type looks []struct {

@@ -26,6 +26,7 @@ type pretendRDS struct {
 	broken  error // returned by the calls that only look
 	asked   []*rds.FailoverDBClusterInput
 	retries aws.Retryer
+	hangs   bool // the failover call is never answered
 }
 
 func (p *pretendRDS) statusOf(name string) *string {
@@ -62,12 +63,16 @@ func (p *pretendRDS) DescribeEvents(context.Context, *rds.DescribeEventsInput, .
 	return out, p.broken
 }
 
-func (p *pretendRDS) FailoverDBCluster(_ context.Context, in *rds.FailoverDBClusterInput, opts ...func(*rds.Options)) (*rds.FailoverDBClusterOutput, error) {
+func (p *pretendRDS) FailoverDBCluster(ctx context.Context, in *rds.FailoverDBClusterInput, opts ...func(*rds.Options)) (*rds.FailoverDBClusterOutput, error) {
 	var o rds.Options
 	for _, f := range opts {
 		f(&o)
 	}
 	p.asked, p.retries = append(p.asked, in), o.Retryer
+	if p.hangs {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
 	return &rds.FailoverDBClusterOutput{}, nil
 }
 
@@ -107,6 +112,20 @@ func TestFailoverFire(t *testing.T) {
 	if _, off := api.retries.(aws.NopRetryer); !off {
 		t.Errorf("the SDK may still retry: %T", api.retries)
 	}
+}
+
+func TestFailoverFireWithNoAnswer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		api := &pretendRDS{writer: "aurora-1", hangs: true}
+		f := prepared(t, api, always("aurora-1"))
+		start := time.Now()
+		if err := f.Fire(t.Context()); err != nil {
+			t.Errorf("no answer isn't a refusal: %v", err)
+		}
+		if took := time.Since(start); took != 30*time.Second {
+			t.Errorf("Fire took %s", took)
+		}
+	})
 }
 
 func TestPrepareRefusesAClusterThatIsNotReady(t *testing.T) {

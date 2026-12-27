@@ -34,7 +34,7 @@ func (t *target) Describe(ctx context.Context) (core.Info, error) {
 	if err != nil {
 		return core.Info{}, err
 	}
-	defer closeNow(conn)
+	defer drop(conn)
 
 	info := core.Info{Region: t.cfg.Region, Size: "one server, not on AWS", Settings: map[string]string{}}
 	var version string
