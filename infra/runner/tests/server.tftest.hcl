@@ -29,6 +29,18 @@ run "one_small_server" {
   }
 }
 
+# With standard credits, AWS slows down a server that has been busy for a while. The
+# writes would wait on the runner then, and that would be counted as downtime of the
+# database. So T4g's own default has to stay, although the extra CPU costs a little.
+run "it_is_never_slowed_down" {
+  command = plan
+
+  assert {
+    condition     = alltrue([for c in aws_instance.runner.credit_specification : c.cpu_credits == "unlimited"])
+    error_message = "Without unlimited CPU credits, a slow runner looks like a database that's down."
+  }
+}
+
 run "the_disk_and_interface_are_tagged" {
   command = plan
 

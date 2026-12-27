@@ -47,6 +47,16 @@ run "the_server_may_do_its_job_and_nothing_else" {
   }
 }
 
+# Whoever can take on the server's role can read the databases' passwords and crash them.
+run "only_a_server_can_use_the_role" {
+  command = plan
+
+  assert {
+    condition     = jsondecode(aws_iam_role.runner.assume_role_policy).Statement[*].Principal == [{ Service = "ec2.amazonaws.com" }]
+    error_message = "The role is for EC2, and for nobody else."
+  }
+}
+
 # What a crash may call is checked in each database's folder.
 run "nothing_outside_this_stack" {
   assert {

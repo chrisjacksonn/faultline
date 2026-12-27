@@ -20,6 +20,20 @@ run "destroy_works_with_files_in_the_bucket" {
   }
 }
 
+# The cleanup may only delete buckets by name, because S3 doesn't look at their tags. And
+# it terminates a server without turning off any protection first.
+run "the_cleanup_can_delete_the_bucket_and_the_server" {
+  assert {
+    condition     = startswith(aws_s3_bucket.logs.bucket_prefix, one(regex("\"arn:aws:s3:::([a-z-]+)\\*\"", file("../cleanup/terraform/iam.tf"))))
+    error_message = "The cleanup may not delete a bucket with this name."
+  }
+
+  assert {
+    condition     = !aws_instance.runner.disable_api_termination && !aws_instance.runner.disable_api_stop
+    error_message = "A protected server would go on costing money in a stack that somebody forgot."
+  }
+}
+
 # Any file will do for the binary. The server refuses one that doesn't fit its
 # checksum, so both have to change with the file.
 run "the_binary_and_its_checksum_belong_together" {
