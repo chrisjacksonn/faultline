@@ -5,15 +5,7 @@ import (
 	"errors"
 	"net"
 	"testing"
-
-	"github.com/chrisjacksonn/faultline/internal/core"
 )
-
-const password = "test-only"
-
-func testConfig(addr string) core.Config {
-	return core.Config{Target: "mysql", Setup: "default", Stack: "test", Endpoint: addr, User: "root", Password: password, Database: "faultline"}
-}
 
 // A server that has blocked a computer sends error 1129 where its greeting
 // would be. This one does only that.

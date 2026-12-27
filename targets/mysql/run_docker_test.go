@@ -55,6 +55,7 @@ func checkWholeRun(t *testing.T, server *dockertest.Container) {
 		return elsewhere{c}, nil
 	}
 	db.aws, db.instanceID = rebooter{newPretend(), server, moved}, "faultline-mysql"
+	db.quiet = 0 // the container has only just started
 
 	settings := core.Quick()
 	settings.WarmUp, settings.Settle, settings.Reread = time.Second, 2*time.Second, time.Second

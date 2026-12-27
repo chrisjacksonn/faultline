@@ -6,6 +6,12 @@ import (
 	"github.com/chrisjacksonn/faultline/internal/core"
 )
 
+const password = "test-only"
+
+func testConfig(addr string) core.Config {
+	return core.Config{Target: "mysql", Setup: "default", Stack: "test", Endpoint: addr, User: "root", Password: password, Database: "faultline"}
+}
+
 func TestNewOnAWS(t *testing.T) {
 	cfg := core.Config{
 		Region: "us-east-2", Endpoint: "db.example.com:3306", Database: "faultline", TLS: true,

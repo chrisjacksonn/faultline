@@ -32,6 +32,10 @@ type target struct {
 	// look says which address the server is at and how long it has been up.
 	// It's a field so that tests can pretend to be the server.
 	look func(context.Context) (ip string, uptime time.Duration, err error)
+
+	quiet    time.Duration // how long after a failover before the next one
+	leftZone string        // the zone the primary was in before the last proven failover
+	leftAt   time.Time
 }
 
 // New is this target's core.NewFunc.
@@ -77,7 +81,7 @@ func newTarget(cfg core.Config) (*target, error) {
 		conf.TLS = tlsConf
 	}
 	var d net.Dialer
-	t := &target{cfg: cfg, conf: conf, dial: d.DialContext}
+	t := &target{cfg: cfg, conf: conf, dial: d.DialContext, quiet: 5 * time.Minute}
 	t.look = t.lookAtServer
 	return t, nil
 }
@@ -208,15 +212,6 @@ func (t *target) Open(ctx context.Context) (core.Session, error) {
 // Write is one statement, so with autocommit on it's also one transaction.
 func (s session) Write(ctx context.Context, key, value string) error {
 	return s.exec(ctx, "INSERT INTO faultline_kv (k, v) VALUES (?, ?) AS new ON DUPLICATE KEY UPDATE v = new.v", key, value)
-}
-
-// Healthy returns nil when the server takes writes.
-func (t *target) Healthy(ctx context.Context) error {
-	c, err := t.openConn(ctx)
-	if err != nil {
-		return err
-	}
-	return c.Close()
 }
 
 // Close has nothing to do, because every call closes what it opens.

@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+
 	"github.com/chrisjacksonn/faultline/internal/core"
 )
 
@@ -22,7 +24,20 @@ var settings = []string{
 	"sync_binlog",
 }
 
-// Describe reads the version and the settings from the running server.
+// List prices in us-east-1 and us-east-2, from the AWS price list of
+// 2026-12-18: https://aws.amazon.com/rds/mysql/pricing/
+var instancePerHour = map[string]float64{"db.t4g.micro": 0.032} // with a standby, for both servers
+
+const (
+	gp3PerGBMonth = 0.23 // with a standby
+	hoursPerMonth = 730
+	// The test server that every stack has: a t4g.small, its public address
+	// and 20 GB of disk. https://aws.amazon.com/ec2/pricing/on-demand/
+	runnerPerHour = 0.0168 + 0.005 + 20*0.08/hoursPerMonth
+)
+
+// Describe reads the version and the settings from the running server, and on
+// AWS what AWS says about the instance.
 func (t *target) Describe(ctx context.Context) (core.Info, error) {
 	c, err := t.openConn(ctx)
 	if err != nil {
@@ -41,5 +56,31 @@ func (t *target) Describe(ctx context.Context) (core.Info, error) {
 		}
 		info.Settings[name] = rows[0][0]
 	}
+	if t.aws != nil {
+		if err := t.describeInstance(ctx, &info); err != nil {
+			return core.Info{}, err
+		}
+	}
 	return info, nil
+}
+
+func (t *target) describeInstance(ctx context.Context, info *core.Info) error {
+	inst, err := t.instance(ctx)
+	if err != nil {
+		return err
+	}
+	class := aws.ToString(inst.DBInstanceClass)
+	price, known := instancePerHour[class]
+	if !known || !aws.ToBool(inst.MultiAZ) {
+		return fmt.Errorf("there's only a price for a db.t4g.micro with a standby, and this is a %s", class)
+	}
+	disk := aws.ToInt32(inst.AllocatedStorage)
+	info.Size = class + " with a standby"
+	info.Region = t.cfg.Region
+	info.Price.PerHour = price + float64(disk)*gp3PerGBMonth/hoursPerMonth + runnerPerHour
+	info.Settings["storage_type"] = aws.ToString(inst.StorageType)
+	info.Settings["allocated_storage_gb"] = fmt.Sprint(disk)
+	info.Settings["backup_retention_days"] = fmt.Sprint(aws.ToInt32(inst.BackupRetentionPeriod))
+	info.Settings["engine_lifecycle_support"] = aws.ToString(inst.EngineLifecycleSupport)
+	return nil
 }

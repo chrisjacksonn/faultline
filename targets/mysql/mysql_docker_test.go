@@ -102,6 +102,7 @@ func TestMySQL(t *testing.T) {
 	})
 
 	t.Run("Describe", func(t *testing.T) { checkDescribe(t, addr) })
+	t.Run("DescribeOnAWS", func(t *testing.T) { checkDescribeOnAWS(t, addr) })
 
 	t.Run("SharedChecks", func(t *testing.T) {
 		targettest.Run(t, targettest.Server{Addr: addr, Connect: func(t *testing.T, addr string) core.Target {

@@ -36,6 +36,10 @@ func newPretend() *pretend {
 		moveAfter:     40 * time.Second,
 		completeAfter: 70 * time.Second,
 		inst: types.DBInstance{
+			DBInstanceClass:           aws.String("db.t4g.micro"),
+			AllocatedStorage:          aws.Int32(20),
+			StorageType:               aws.String("gp3"),
+			BackupRetentionPeriod:     aws.Int32(1),
 			DBInstanceStatus:          aws.String("available"),
 			MultiAZ:                   aws.Bool(true),
 			AvailabilityZone:          aws.String("zone-a"),
@@ -47,7 +51,7 @@ func newPretend() *pretend {
 }
 
 func (p *pretend) target() *target {
-	return &target{aws: p, instanceID: "faultline-mysql", look: p.look}
+	return &target{aws: p, instanceID: "faultline-mysql", look: p.look, quiet: 5 * time.Minute}
 }
 
 func (p *pretend) flaky() error {

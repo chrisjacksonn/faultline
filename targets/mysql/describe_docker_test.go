@@ -4,8 +4,11 @@ package mysql
 
 import (
 	"fmt"
+	"math"
 	"strings"
 	"testing"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
 )
 
 // checkDescribe is part of TestMySQL, so that it shares the server.
@@ -24,5 +27,27 @@ func checkDescribe(t *testing.T, addr string) {
 	}
 	if s := fmt.Sprintf("%+v", info); strings.Contains(s, "127.0.0.1") || strings.Contains(s, password) {
 		t.Errorf("the description holds the address or the password: %s", s)
+	}
+}
+
+// checkDescribeOnAWS adds what AWS knows to what the server says.
+func checkDescribeOnAWS(t *testing.T, addr string) {
+	db := testTarget(addr)
+	p := newPretend()
+	db.aws, db.cfg.Region = p, "us-east-2"
+	info, err := db.Describe(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Size != "db.t4g.micro with a standby" || info.Region != "us-east-2" || info.Settings["backup_retention_days"] != "1" {
+		t.Errorf("got %+v", info)
+	}
+	// $0.0383 for the database and its disk, and $0.0240 for the runner.
+	if got := info.Price.PerHour; math.Abs(got-0.0623) > 0.0001 {
+		t.Errorf("the price is $%.4f an hour", got)
+	}
+	p.inst.DBInstanceClass = aws.String("db.m6g.large")
+	if _, err := db.Describe(t.Context()); err == nil {
+		t.Error("Describe made up a price for a size it doesn't know")
 	}
 }

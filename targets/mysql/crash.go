@@ -109,6 +109,7 @@ func (f *failover) Proof(ctx context.Context) (string, error) {
 			waiting = fmt.Sprintf("the address moved, but the server there has been up for %s, since before the crash", uptime)
 		default:
 			note := fmt.Sprintf("the address moved to another server, which had been up for %s, %s after the command", uptime, time.Since(f.fired).Round(time.Second))
+			f.t.leftZone, f.t.leftAt = f.oldZone, time.Now()
 			return note + f.completedEvent(ctx), nil
 		}
 		if time.Now().After(nextEvents) {
