@@ -7,7 +7,7 @@ func Create(path string, secrets ...string) (*File, error)
 func (l *File) Append(r core.Record) error
 func (l *File) Close() error
 func Compress(path string) (gz, sum string, err error)
-func Scrub(s string) string
+func Scrub(s string, secrets ...string) string
 ```
 
 ## What it must do
@@ -23,7 +23,9 @@ func Scrub(s string) string
 ## Choices worth knowing
 
 - A version such as `17.5.1.2` looks exactly like an IPv4 address. A private address or one with a port is always removed. Any other is kept only if it is the whole text, such as a setting's value, or comes right after a word like `version` or `PostgreSQL`.
-- In every line, addresses and ARNs are taken out first, then the secrets, then account numbers and other IDs. A user called `rds` is part of every server's address and a password can hold 12 digits, so in any other order part of one of them would be left behind.
+- In every line, addresses and ARNs are taken out first, then the secrets, then account numbers and other IDs. A user called `rds` is part of every server's address and a password can hold 12 digits, so the other way round part of them would be left behind. A secret that has something like an address inside it, such as `pw-10.0.3.7-x`, is the exception: it goes before the addresses, as a whole.
+- A secret is also removed in lower case, which is how MongoDB's driver writes host names, and the way it looks after Go's `%q`, JSON or a URL has escaped it.
+- An error can be escaped text, such as `\u002710.0.3.7`, so Scrub looks past every escape. Addresses get a second look without that, for text that only looks escaped, such as `100%10.0.0.1`. Account numbers don't, because the end of `\u002720270102` would become one.
 - A value that is exactly what the writer put in that key is never touched. A secret such as a user called `aurora` is part of the run's name, and changing the values would make every write look lost. For the same reason the run's ID, target, setup and crash type are left exactly as they are. `core` only accepts plain names in them, and a setup called `p` would otherwise look like the ID of an AWS organization policy.
 - The start line is scrubbed by going through its JSON, so a field added to `core.RunInfo` later is covered too.
 - Bytes that aren't UTF-8 can't be written as JSON and become U+FFFD. A value like that is still not one that was sent, so the verdict is the same.
@@ -34,6 +36,10 @@ func Scrub(s string) string
 - A file that takes half a line and then fails (a full disk) gives an error, no more lines, and a log that `core.ReadLog` reports as cut.
 - A table of real AWS error messages, with made up numbers, comes out clean, and a table of harmless text comes out unchanged.
 - Every line it writes reads back as the same record.
+- `Append` doesn't wait for anything: the process gives up its processor less often than once every other line, and a sleep would show on the pretend clock of `testing/synctest`.
+- `Compress` keeps the log if the `.gz` next to it holds anything else, or if the folder can't be synced. That the copy itself is synced can't be seen from a test.
+- Thousands of texts put together from pieces of addresses, ports and punctuation go through Scrub without a panic.
+- A long error full of addresses takes about as long as one of the same length without any.
 
 ## What only a real account can show
 

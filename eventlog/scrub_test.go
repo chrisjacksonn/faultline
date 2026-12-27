@@ -1,6 +1,10 @@
 package eventlog
 
-import "testing"
+import (
+	"math/rand/v2"
+	"strings"
+	"testing"
+)
 
 // Error messages in the shape AWS and the drivers write them, with made up names,
 // addresses, numbers and keys.
@@ -54,6 +58,14 @@ var dirty = []struct{ in, want string }{
 	},
 	{"engine version 10.0.0.1", "engine version <address>"},
 	{"version 3.91.44.5:6379", "version <address>"},
+	// An address that is the whole text, such as the value of bind_address, and
+	// one that only has a version somewhere before it.
+	{"10.0.1.57", "<address>"},
+	{"172.31.4.9", "<address>"},
+	{"192.168.0.14", "<address>"},
+	{"54.210.1.2:5432", "<address>"},
+	{"PostgreSQL 17.5 at 54.210.1.2 is down", "PostgreSQL 17.5 at <address> is down"},
+	{"version 17.5.1.2 moved to 54.210.1.2 at 3pm", "version 17.5.1.2 moved to <address> at 3pm"},
 	{"lookup ip-10-0-1-57.ec2.internal: no such host", "lookup <address>: no such host"},
 
 	// IPv6 addresses.
@@ -72,6 +84,17 @@ var dirty = []struct{ in, want string }{
 	{"tried map[fd00:ec2::254]", "tried map<address>"},
 	// The end of a word can look like the start of an address.
 	{"node:2600:1f18:abcd:1200:5c6d:7e8f:9a0b:1c2d", "node:<address>"},
+	// And the start of a word can look like the end of one.
+	{"fd00:ec2::5:connection refused", "<address>:connection refused"},
+	{"peer=fd00:ec2::5:EOF", "peer=<address>:EOF"},
+	{"lost fd00:ec2:0:0:0:0:0:5:6379:closed by the server", "lost <address>:closed by the server"},
+	// How Go prints a map from one address to another.
+	{"tried map[fd00:ec2::5:fd00:ec2::6]", "tried map<address>"},
+	{"tried map[10.0.1.57:fd00:ec2::6]", "tried map<address>"},
+	// The port after brackets can also be the start of another address.
+	{"[fd00::5]:5432::", "<address>::"},
+	{"connecting to [fd00:ec2::5]:6379:: timed out", "connecting to <address>:: timed out"},
+	{"tried map[[fd00::5]:3306:fd00::6]", "tried map[<address>:<address>]"},
 
 	// Text that was escaped before it became part of an error.
 	{`Account \u0027123456789012\u0027 is suspended`, `Account \u0027<account>\u0027 is suspended`},
@@ -148,6 +171,11 @@ var harmless = []string{
 	"p-99 latency",
 	"ASIAPACIFIC",
 	"aurora-default-failover-0007/1/2/4/a25990f8",
+	// The end of an escape isn't part of what follows it.
+	`the image \u0027ami-020471836529abcde\u0027 is gone`,
+	`image=%22ami-020471836529abcde%22`,
+	`every event from \u002720270102\u0027 on`,
+	`bytes=%210987654321`, // %21, then ten digits
 }
 
 func TestScrub(t *testing.T) {
@@ -160,5 +188,27 @@ func TestScrub(t *testing.T) {
 		if got := Scrub(s); got != s {
 			t.Errorf("Scrub(%q) changed it to %q", s, got)
 		}
+	}
+}
+
+// Nothing in the tool catches a panic, so one in Scrub would end a run between the
+// crash and the read back. This puts the pieces of an error next to each other in
+// every kind of order.
+func TestScrubNeverPanics(t *testing.T) {
+	pieces := []string{"fd00::5", "[fd00::5]", "[fd00::5]:5432", "10.0.1.57", "10.0.1.57:5432", ":", "::", ".", " ", "[", "]", "5432", `\n`, "%22", "node"}
+	random := rand.New(rand.NewPCG(1, 2)) // the same texts every time
+	for range 5000 {
+		var s strings.Builder
+		for range 1 + random.IntN(8) {
+			s.WriteString(pieces[random.IntN(len(pieces))])
+		}
+		func() {
+			defer func() {
+				if p := recover(); p != nil {
+					t.Fatalf("Scrub(%q) panics: %v", s.String(), p)
+				}
+			}()
+			Scrub(s.String())
+		}()
 	}
 }

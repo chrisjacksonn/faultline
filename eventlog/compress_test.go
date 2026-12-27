@@ -2,6 +2,7 @@ package eventlog
 
 import (
 	"bytes"
+	"compress/gzip"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -220,6 +221,48 @@ func TestCompressStartsALeftoverCopyOver(t *testing.T) {
 			}
 			if recs, err := core.ReadLogFile(gz); err != nil || len(recs) != 1 {
 				t.Errorf("read %d lines and %v", len(recs), err)
+			}
+		})
+	}
+}
+
+// Compress finishes the job of an earlier try only if the .gz holds exactly what the
+// log does. If it took any other .gz for its own copy, it would remove the only copy
+// of a log. TestNeverOverwrites can't tell, because its .gz isn't even compressed.
+func TestCompressKeepsALogNextToAnotherOnesCopy(t *testing.T) {
+	const text = `{"t":1,"e":"beat"}` + "\n" + `{"t":2,"e":"beat"}` + "\n"
+	pack := func(s string) []byte {
+		var b bytes.Buffer
+		zw := gzip.NewWriter(&b)
+		if _, err := zw.Write([]byte(s)); err != nil {
+			t.Fatal(err)
+		}
+		if err := zw.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return b.Bytes()
+	}
+	whole := pack(text)
+	for name, packed := range map[string][]byte{
+		"another log":         pack(`{"t":1,"e":"beat"}` + "\n" + `{"t":3,"e":"beat"}` + "\n"),
+		"only its first line": pack(text[:len(text)/2]),
+		"a line more":         pack(text + `{"t":3,"e":"beat"}` + "\n"),
+		"nothing":             pack(""),
+		"no checksum":         whole[:len(whole)-8], // all of the text, but the copy was cut off
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "run.jsonl")
+			if err := errors.Join(os.WriteFile(path, []byte(text), 0o644), os.WriteFile(path+".gz", packed, 0o644)); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := Compress(path); !errors.Is(err, fs.ErrExist) {
+				t.Errorf("Compress gave %v", err)
+			}
+			if got, err := os.ReadFile(path); string(got) != text {
+				t.Errorf("the log now holds %q (%v)", got, err)
+			}
+			if got, err := os.ReadFile(path + ".gz"); !bytes.Equal(got, packed) {
+				t.Errorf("the .gz went from %d bytes to %d (%v)", len(packed), len(got), err)
 			}
 		})
 	}

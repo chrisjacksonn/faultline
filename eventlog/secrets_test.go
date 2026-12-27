@@ -1,6 +1,9 @@
 package eventlog
 
 import (
+	"encoding/json"
+	"fmt"
+	"net/url"
 	"reflect"
 	"strings"
 	"testing"
@@ -22,6 +25,64 @@ func TestSecretsAreRemoved(t *testing.T) {
 	}
 	if want := "hello <removed>"; got[1].Note != want {
 		t.Errorf("note is %q, want %q", got[1].Note, want)
+	}
+}
+
+// A secret can have something in it that looks like an address. The whole secret
+// has to go, not only that part.
+func TestSecretsWithAnAddressInsideGoWhole(t *testing.T) {
+	for _, secret := range []string{"ip-10-0-1-57.corp.example", "pw-10.0.3.7-hunter2", "hunter2!<::5"} {
+		got := write(t, []core.Record{{E: core.EvNote, Note: "login with " + secret + " failed"}}, secret)
+		if want := "login with <removed> failed"; got[0].Note != want {
+			t.Errorf("with the secret %s the note is %q, want %q", secret, got[0].Note, want)
+		}
+	}
+}
+
+// MongoDB's driver writes every host name in lower case, also when the config has
+// capitals. This is what it said, word for word, about a host that doesn't exist.
+func TestAHostInLowerCaseIsRemoved(t *testing.T) {
+	const host = "Db.Corp.Example"
+	const said = "server selection error: context deadline exceeded, current topology: { Type: Unknown, Servers: [{ Addr: db.corp.example:27017, Type: Unknown, Last error: dial tcp: lookup db.corp.example on 10.0.0.2:53: no such host }, ] }"
+	got := write(t, []core.Record{{E: core.EvUnknown, W: 1, K: 1, N: 1, Err: said}}, host+":27017", host)
+	if strings.Contains(strings.ToLower(got[0].Err), strings.ToLower(host)) {
+		t.Errorf("the host is still in %q", got[0].Err)
+	}
+}
+
+// A password with a quote or an ampersand in it is written differently once it has
+// been escaped, and anybody can turn that back into the password.
+func TestEscapedSecretsAreRemoved(t *testing.T) {
+	const secret = `hunter2"&\/5é`
+	inJSON, err := json.Marshal(map[string]string{"password": secret})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for how, text := range map[string]string{
+		"quoted by Go":          fmt.Sprintf("login with %q failed", secret),
+		"quoted by Go as ASCII": fmt.Sprintf("login with %+q failed", secret),
+		"in JSON":               "can't use " + string(inJSON),
+		"in a URL":              "can't connect to " + (&url.URL{Scheme: "redis", User: url.UserPassword("me", secret), Host: "db"}).String(),
+		"in a URL's path":       "no such user " + url.PathEscape(secret),
+		"in a URL's query":      "bad request ?password=" + url.QueryEscape(secret),
+	} {
+		got := write(t, []core.Record{{E: core.EvUnknown, W: 1, K: 1, N: 1, Err: text}}, secret)
+		if strings.Contains(got[0].Err, "hunter2") {
+			t.Errorf("%s: the secret is still in %q", how, got[0].Err)
+		}
+	}
+}
+
+// The README leaves four names alone: the run's ID, target, setup and crash type.
+// TestRunNamesSurvive checks the first three. Results are only compared with those
+// of the same crash type, so a run with half of that name belongs nowhere.
+func TestCrashTypeSurvivesSecrets(t *testing.T) {
+	for _, crash := range []core.CrashType{core.Failover, core.InstanceCrash, core.NodeCrash, core.PowerCut} {
+		run := core.RunInfo{ID: "aurora-default-" + string(crash) + "-0001", Target: "aurora", Setup: "default", Crash: crash}
+		got := write(t, []core.Record{{E: core.EvStart, Run: &run}}, "failover", "instance", "node", "power")
+		if r := got[0].Run; r.Crash != crash || r.ID != run.ID {
+			t.Errorf("run %s with crash type %s became %s with %s", run.ID, crash, r.ID, r.Crash)
+		}
 	}
 }
 
@@ -138,5 +199,71 @@ func TestStartLineIsScrubbed(t *testing.T) {
 	// The caller's copy is left as it was.
 	if run.Info.Settings["listen_addresses"] != bad {
 		t.Error("the caller's settings were changed")
+	}
+}
+
+// TestScrub only shows that Scrub works. This shows that Append uses it on every
+// field that can hold text, also when the log was made without any secrets.
+func TestAppendScrubsEveryField(t *testing.T) {
+	const good = "User: <arn> of account <account> lost <address> at <address>"
+	bad := "User: arn:aws:sts::123456789012:assumed-role/runner/i-0abc of account 123456789012 lost faultline.cluster-abc123.us-east-1.rds.amazonaws.com at 10.0.1.57:5432"
+	for _, secrets := range [][]string{nil, {"hunter2"}} {
+		got := write(t, []core.Record{
+			{E: core.EvUnknown, W: 1, K: 1, N: 1, Err: bad},
+			{E: core.EvCrashed, Note: bad},
+			{E: core.EvRead, W: 1, K: 1, P: 1, V: &bad}, // not a value that a writer sent
+			{E: core.EvEnd, S: core.EndFailed, Err: bad},
+		}, secrets...)
+		for _, r := range got {
+			text := r.Err + r.Note
+			if r.V != nil {
+				text = *r.V
+			}
+			if text != good {
+				t.Errorf("with secrets %q the %s line says %q, want %q", secrets, r.E, text, good)
+			}
+		}
+	}
+}
+
+// The README promises that a field added to core.RunInfo later is covered too, so
+// this one doesn't list the fields. It puts the same text in all of them.
+func TestEveryTextInTheStartLineIsScrubbed(t *testing.T) {
+	var run, want core.RunInfo
+	fill(reflect.ValueOf(&run).Elem(), "account 123456789012 at 10.0.1.57:5432 as hunter2")
+	fill(reflect.ValueOf(&want).Elem(), "account <account> at <address> as <removed>")
+	// The tool made these names itself.
+	for _, r := range []*core.RunInfo{&run, &want} {
+		r.ID, r.Target, r.Setup, r.Crash = "fake-default-failover-0001", "fake", "default", core.Failover
+	}
+	got := write(t, []core.Record{{E: core.EvStart, Run: &run}}, "hunter2")
+	if !reflect.DeepEqual(*got[0].Run, want) {
+		t.Errorf("got  %+v\nwant %+v", *got[0].Run, want)
+	}
+}
+
+// fill sets every string inside v, and gives every map and list one entry.
+func fill(v reflect.Value, text string) {
+	switch v.Kind() {
+	case reflect.String:
+		v.SetString(text)
+	case reflect.Struct:
+		for i := range v.NumField() {
+			if v.Field(i).CanSet() {
+				fill(v.Field(i), text)
+			}
+		}
+	case reflect.Map:
+		name, entry := reflect.New(v.Type().Key()).Elem(), reflect.New(v.Type().Elem()).Elem()
+		name.SetString("name")
+		fill(entry, text)
+		v.Set(reflect.MakeMap(v.Type()))
+		v.SetMapIndex(name, entry)
+	case reflect.Slice:
+		v.Set(reflect.MakeSlice(v.Type(), 1, 1))
+		fill(v.Index(0), text)
+	case reflect.Pointer:
+		v.Set(reflect.New(v.Type().Elem()))
+		fill(v.Elem(), text)
 	}
 }

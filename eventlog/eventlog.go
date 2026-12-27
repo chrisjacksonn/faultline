@@ -23,14 +23,14 @@ import (
 type File struct {
 	mu      sync.Mutex
 	f       io.WriteCloser // the file, or a pretend one that fails in tests
-	secrets []string
+	secrets secretList
 	runID   string // from the start line
 	err     error  // the first error, returned forever after
 }
 
 // Create starts a new log. It fails if the file already exists, compressed or
-// not, because a log is never overwritten. Any secrets, such as the database address, are taken out of
-// every line on top of what Scrub finds by itself.
+// not, because a log is never overwritten. Any secrets, such as the database
+// address, are taken out of every line on top of what Scrub finds by itself.
 func Create(path string, secrets ...string) (*File, error) {
 	if err := mustNotExist(path + ".gz"); err != nil {
 		return nil, err
@@ -39,7 +39,7 @@ func Create(path string, secrets ...string) (*File, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &File{f: f, secrets: longestFirst(secrets)}, nil
+	return &File{f: f, secrets: prepare(secrets)}, nil
 }
 
 // Append writes one whole line with a single system call.
@@ -69,10 +69,10 @@ func (l *File) Close() error {
 }
 
 func (l *File) clean(r *core.Record) error {
-	r.Err = l.scrub(r.Err)
-	r.Note = l.scrub(r.Note)
+	r.Err = l.secrets.scrub(r.Err)
+	r.Note = l.secrets.scrub(r.Note)
 	if r.V != nil && !l.written(*r) {
-		v := l.scrub(*r.V)
+		v := l.secrets.scrub(*r.V)
 		r.V = &v
 	}
 	if r.Run != nil {
@@ -125,7 +125,7 @@ func (l *File) cleanRun(run core.RunInfo) (clean core.RunInfo, err error) {
 func (l *File) scrubAll(v any) any {
 	switch v := v.(type) {
 	case string:
-		return l.scrub(v)
+		return l.secrets.scrub(v)
 	case []any:
 		for i := range v {
 			v[i] = l.scrubAll(v[i])
@@ -144,8 +144,6 @@ func (l *File) written(r core.Record) bool {
 	_, ok := core.WriteOf(l.runID, r.W, r.K, *r.V)
 	return ok
 }
-
-func (l *File) scrub(s string) string { return scrub(s, l.secrets) }
 
 // Compress makes path.gz, deletes path once the compressed copy is safely on
 // disk, and returns the new path with its SHA-256. If an earlier try was killed

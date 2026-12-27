@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -104,5 +105,38 @@ func TestCompressKeepsTheOriginalUntilTheCopyHasItsName(t *testing.T) {
 	}
 	if got, err := os.ReadFile(path + ".gz"); string(got) != "another log" {
 		t.Errorf("the other compressed log now holds %q (%v)", got, err)
+	}
+}
+
+// The copy has to be on disk under its new name before the original goes. If the
+// server loses power in between, there may be neither. Nobody can see a sync from
+// outside, but a folder that can't be opened can't be synced either, so Compress has
+// to stop there and keep the original.
+func TestCompressKeepsTheOriginalUntilTheFolderIsOnDisk(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can open every folder")
+	}
+	const text = `{"t":1,"e":"crash"}` + "\n"
+	dir := t.TempDir()
+	path := filepath.Join(dir, "run.jsonl")
+	if err := errors.Join(os.WriteFile(path, []byte(text), 0o644), os.Chmod(dir, 0o300)); err != nil {
+		t.Fatal(err)
+	}
+	_, _, failed := Compress(path)
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if failed == nil {
+		t.Error("Compress said nothing about a folder that it couldn't sync")
+	}
+	if got, err := os.ReadFile(path); string(got) != text {
+		t.Errorf("the original now holds %q (%v)", got, err)
+	}
+	// Once the folder is fine again, it finishes the job.
+	if _, _, err := Compress(path); err != nil {
+		t.Errorf("trying again gave %v", err)
+	}
+	if got := files(t, dir); !slices.Equal(got, []string{"run.jsonl.gz"}) {
+		t.Errorf("left %v, want only the compressed log", got)
 	}
 }
