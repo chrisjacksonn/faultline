@@ -25,11 +25,20 @@ type fake struct {
 	fail map[string][]error
 	// refuse holds, by ARN, why TagResources won't tag something.
 	refuse map[string]string
+	// calls is every delete that was asked for, in order.
+	calls []string
 }
 
 type fakeThing struct {
 	arn  string
 	tags map[string]string
+
+	uses     []*fakeThing // what can't be deleted while this is there
+	takes    int          // how many rounds deleting it takes
+	deleting int          // rounds left, 0 if nobody has asked
+
+	objects  []string // the object versions in a bucket, and its delete markers
+	policies []string // what is still attached to a role
 }
 
 func apiError(code string) error { return &smithy.GenericAPIError{Code: code, Message: code} }
@@ -37,7 +46,9 @@ func apiError(code string) error { return &smithy.GenericAPIError{Code: code, Me
 var throttled = apiError("ThrottlingException")
 
 func (f *fake) clients() *clients {
-	return &clients{tagging: fakeTagging{f}, iam: fakeIAM{f}}
+	return &clients{tagging: fakeTagging{f}, iam: fakeIAM{f},
+		ec2: fakeEC2{f}, rds: fakeRDS{f}, elasticache: fakeElastiCache{f}, memorydb: fakeMemoryDB{f},
+		fis: fakeFIS{f}, s3: fakeS3{f}, ssm: fakeSSM{f}, logs: fakeLogs{f}}
 }
 
 // add puts a thing in our project, in a stack, with a deadline.
@@ -207,4 +218,57 @@ func (f fakeTagging) TagResources(_ context.Context, in *tagging.TagResourcesInp
 		}
 	}
 	return out, nil
+}
+
+// find returns a thing by its kind and ID, or nil.
+func (f *fake) find(kind, id string) *fakeThing {
+	for _, t := range f.things {
+		if r := parseARN(t.arn); r.kind == kind && r.id == id {
+			return t
+		}
+	}
+	return nil
+}
+
+// remove deletes the way AWS does: not while something else still needs the
+// thing, and some things only go after a few rounds.
+func (f *fake) remove(method, kind, id string) error {
+	f.calls = append(f.calls, method+" "+id)
+	if err := f.refused(method); err != nil {
+		return err
+	}
+	t := f.find(kind, id)
+	switch {
+	case t == nil:
+		return apiError("SomethingNotFoundFault")
+	case t.deleting > 0:
+		return apiError("InvalidStateFault")
+	}
+	for _, other := range f.things {
+		// A cluster may go while its instances are still going.
+		if slices.Contains(other.uses, t) && !(kind == "rds:cluster" && other.deleting > 0) {
+			return apiError("DependencyViolation")
+		}
+	}
+	if t.takes > 0 {
+		t.deleting = t.takes
+		return nil
+	}
+	f.drop(t)
+	return nil
+}
+
+func (f *fake) drop(t *fakeThing) {
+	f.things = slices.DeleteFunc(f.things, func(other *fakeThing) bool { return other == t })
+}
+
+// round lets some time pass.
+func (f *fake) round() {
+	for _, t := range slices.Clone(f.things) {
+		if t.deleting > 0 {
+			if t.deleting--; t.deleting == 0 {
+				f.drop(t)
+			}
+		}
+	}
 }

@@ -1,0 +1,262 @@
+package cleanup
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+)
+
+// make puts a thing of one kind in a stack, with the ARN AWS would give it.
+func (f *fake) make(kind, id, stack, deadline string) *fakeThing {
+	service, typ, _ := strings.Cut(kind, ":")
+	const where = ":us-east-1:123456789012:"
+	switch service {
+	case "s3":
+		return f.add(arn+"s3:::"+id, stack, deadline)
+	case "iam":
+		return f.add(arn+"iam::123456789012:"+typ+"/"+id, stack, deadline)
+	case "ssm":
+		return f.add(arn+"ssm"+where+typ+"/"+strings.TrimPrefix(id, "/"), stack, deadline)
+	case "ec2", "memorydb", "fis":
+		return f.add(arn+service+where+typ+"/"+id, stack, deadline)
+	}
+	return f.add(arn+service+where+typ+":"+id, stack, deadline)
+}
+
+// databases makes one of each database with everything that comes with it.
+func databases(f *fake, deadline string) {
+	mk := func(kind string, takes int, uses ...*fakeThing) *fakeThing {
+		t := f.make(kind, fmt.Sprintf("faultline-%02d", len(f.things)), "all", deadline)
+		t.takes, t.uses = takes, uses
+		return t
+	}
+	// The things that are used come first, so that only the sorting gets the
+	// order right.
+	subnets, params, clusterParams := mk("rds:subgrp", 0), mk("rds:pg", 0), mk("rds:cluster-pg", 0)
+	cluster := mk("rds:cluster", 2, subnets, clusterParams)
+	mk("rds:db", 3, cluster, subnets, params)
+	mk("rds:db", 3, cluster, subnets, params)
+	mk("rds:snapshot", 0)
+	mk("rds:cluster-snapshot", 0)
+
+	cacheSubnets, cacheParams := mk("elasticache:subnetgroup", 0), mk("elasticache:parametergroup", 0)
+	user := mk("elasticache:user", 0)
+	group := mk("elasticache:usergroup", 0, user)
+	rg := mk("elasticache:replicationgroup", 2, cacheSubnets, cacheParams, group)
+	mk("elasticache:cluster", 0).uses = []*fakeThing{cacheSubnets}
+	mk("elasticache:snapshot", 0)
+	_ = rg
+
+	memSubnets, memParams := mk("memorydb:subnetgroup", 0), mk("memorydb:parametergroup", 0)
+	memUser := mk("memorydb:user", 0)
+	acl := mk("memorydb:acl", 0, memUser)
+	mk("memorydb:cluster", 2, memSubnets, memParams, acl)
+	mk("memorydb:snapshot", 0)
+}
+
+// run is what the Lambda does, every 15 minutes, until a pass finds nothing
+// left. It returns how many passes that took.
+func run(t *testing.T, f *fake) int {
+	t.Helper()
+	for passes := 1; passes <= 10; passes++ {
+		left, err := deleteExpired(context.Background(), f.clients(), t.Output())
+		if err != nil {
+			t.Log(err)
+		}
+		if left == 0 && err == nil {
+			return passes
+		}
+		time.Sleep(15 * time.Minute)
+		f.round()
+	}
+	t.Fatalf("still %d things after 10 passes, such as %s", len(f.things), f.things[0].arn)
+	return 0
+}
+
+func TestDatabasesAreDeletedInOrder(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := &fake{}
+		databases(f, from(-time.Minute))
+		if passes := run(t, f); passes > 5 || len(f.things) != 0 {
+			t.Errorf("took %d passes and left %d things", passes, len(f.things))
+		}
+		first := func(method string) int {
+			return slices.IndexFunc(f.calls, func(c string) bool { return strings.HasPrefix(c, method+" ") })
+		}
+		if first("DeleteDBInstance") > first("DeleteDBCluster") || first("DeleteDBCluster") > first("DeleteDBSubnetGroup") {
+			t.Errorf("wrong order: %q", f.calls)
+		}
+	})
+}
+
+func TestAnErrorDoesNotStopTheRest(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := &fake{fail: map[string][]error{"DeleteDBInstance": {throttled}}}
+		for _, id := range []string{"a", "b"} {
+			f.make("rds:db", id, "mysql", from(-time.Minute))
+		}
+		left, err := deleteExpired(context.Background(), f.clients(), t.Output())
+		if err != nil || left != 2 || f.find("rds:db", "a") == nil || f.find("rds:db", "b") != nil {
+			t.Fatalf("left %d, error %v, things %d", left, err, len(f.things))
+		}
+		run(t, f) // the next pass finishes the job
+	})
+}
+
+func TestWhatIsNeverDeleted(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := &fake{}
+		past := from(-time.Hour)
+		f.make("rds:db", "foreign", "mysql", past).tags["project"] = "other"
+		f.make("rds:db", "no-project", "mysql", past).tags = map[string]string{"stack": "mysql", "delete-after": past}
+		f.make("rds:db", "no-deadline", "mysql", "")
+		f.make("rds:db", "cleanup", "cleanup", past)
+		f.make("rds:db", "no-stack", "", past)
+		f.make("rds:db", "running", "aurora", from(time.Hour))
+		f.make("rds:db", "old-part-of-running", "aurora", past)
+
+		if left, err := deleteExpired(context.Background(), f.clients(), t.Output()); left != 0 || err != nil {
+			t.Errorf("left %d, %v", left, err)
+		}
+		if len(f.calls) != 0 {
+			t.Errorf("asked to delete %q", f.calls)
+		}
+	})
+}
+
+func TestMistakesMakeNoise(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := &fake{}
+		f.make("rds:db", "bad", "mysql", "next week")
+		f.make("rds:db", "far", "aurora", from(48*time.Hour))
+		f.make("rds:db", "fine", "docdb", from(-time.Hour))
+		_, err := deleteExpired(context.Background(), f.clients(), t.Output())
+		if err == nil || !strings.Contains(err.Error(), "mysql") || !strings.Contains(err.Error(), "aurora") {
+			t.Errorf("got %v", err)
+		}
+		if f.find("rds:db", "bad") == nil || f.find("rds:db", "far") == nil || f.find("rds:db", "fine") != nil {
+			t.Errorf("deleted the wrong things: %q", f.calls)
+		}
+	})
+}
+
+// Something that can't be deleted is only worth an error once AWS has had time.
+func TestOverdueThingsMakeNoise(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := &fake{fail: map[string][]error{"DeleteDBInstance": {apiError("AccessDenied"), apiError("AccessDenied")}}}
+		f.make("rds:db", "stubborn", "mysql", from(-time.Hour))
+		if _, err := deleteExpired(context.Background(), f.clients(), t.Output()); err != nil {
+			t.Errorf("an hour late: %v", err)
+		}
+		time.Sleep(2 * time.Hour)
+		if _, err := deleteExpired(context.Background(), f.clients(), t.Output()); err == nil {
+			t.Error("three hours late and no error")
+		}
+	})
+}
+
+func TestUnknownKindsAreReported(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := &fake{}
+		f.add(arn+"sqs:us-east-1:123456789012:queue", "mysql", from(-3*time.Hour))
+		if _, err := deleteExpired(context.Background(), f.clients(), t.Output()); err == nil {
+			t.Error("no error about a thing that can't be deleted")
+		}
+	})
+}
+
+func TestTwoAtOnce(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := &fake{}
+		databases(f, from(-time.Minute))
+		ctx := context.Background()
+		all, err := f.clients().list(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Another copy has already been through the same list.
+		if _, err := deleteExpired(ctx, f.clients(), t.Output()); err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range all {
+			deleteOne(f.clients(), ctx, r)
+		}
+		run(t, f)
+	})
+}
+
+// network makes what infra/runner makes, with its dependencies.
+func network(f *fake, stack, deadline string) {
+	mk := func(kind, id string, takes int, uses ...*fakeThing) *fakeThing {
+		t := f.make(kind, id+"-"+stack, stack, deadline)
+		t.takes, t.uses = takes, uses
+		return t
+	}
+	vpc := mk("ec2:vpc", "vpc", 0)
+	subnet := mk("ec2:subnet", "subnet", 0, vpc)
+	runner := mk("ec2:security-group", "sg-runner", 0, vpc)
+	mk("ec2:security-group", "sg-db", 0, vpc)
+	mk("ec2:security-group-rule", "sgr-in", 0).uses = []*fakeThing{runner}
+	mk("ec2:security-group-rule", "sgr-out-out", 0)
+	gateway := mk("ec2:internet-gateway", "igw", 0, vpc)
+	mk("ec2:route-table", "rtb", 0, vpc)
+	mk("ec2:vpc-endpoint", "vpce", 1, vpc, subnet)
+	server := mk("ec2:instance", "i", 2, subnet, runner, gateway)
+	eni := mk("ec2:network-interface", "eni", 0, subnet, runner)
+	volume := mk("ec2:volume", "vol", 0)
+	// Both are attached to the server until it's gone, and the network
+	// interface keeps its subnet and group busy.
+	server.uses = append(server.uses, eni, volume)
+}
+
+func TestNetworkIsDeletedFromTheInsideOut(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := &fake{}
+		network(f, "aurora", from(-time.Minute))
+		if passes := run(t, f); passes > 4 || len(f.things) != 0 {
+			t.Errorf("took %d passes and left %d things", passes, len(f.things))
+		}
+	})
+}
+
+// extras makes the things that aren't databases or the network.
+func extras(f *fake, stack, deadline string) {
+	bucket := f.make("s3:bucket", "faultline-logs-"+stack, stack, deadline)
+	bucket.objects = []string{"a", "b", "c", "d", "marker-1", "marker-2", "z"}
+	f.make("ssm:parameter", "/faultline/"+stack+"/main", stack, deadline)
+	f.make("logs:log-group", "/aws/fis/"+stack, stack, deadline)
+	f.make("fis:experiment-template", "EXT"+stack, stack, deadline)
+	role := f.make("iam:role", "faultline-"+stack+"-runner", stack, deadline)
+	role.policies = []string{"inline-one", "inline-two", "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"}
+	profile := f.make("iam:instance-profile", "faultline-"+stack+"-runner", stack, deadline)
+	profile.uses = []*fakeThing{role}
+}
+
+func TestStorageAndRolesAreDeleted(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := &fake{}
+		extras(f, "aurora", from(-time.Minute))
+		// The role comes first, while its profile still holds it.
+		if passes := run(t, f); passes > 2 || len(f.things) != 0 {
+			t.Errorf("took %d passes and left %d things", passes, len(f.things))
+		}
+	})
+}
+
+func TestHalfEmptiedBucketAndRoleAreFinishedLater(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := &fake{fail: map[string][]error{
+			"DeleteObjects":    {nil, apiError("SlowDown")},
+			"DetachRolePolicy": {throttled},
+		}}
+		extras(f, "aurora", from(-time.Minute))
+		run(t, f)
+		if len(f.things) != 0 {
+			t.Errorf("left %d things", len(f.things))
+		}
+	})
+}
