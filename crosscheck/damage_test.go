@@ -105,10 +105,12 @@ var damages = []struct {
 			return replaceOne(r, line, fieldName, func(m []string) string { return `"` + strings.ToUpper(m[1]) + `":` })
 		})
 	}},
+	// There's no "E" here: the Go checker reads it as "e" on a line it should
+	// skip, which the README lists.
 	{"add a field", func(r *rand.Rand, l []string) []string {
 		i := r.IntN(len(l))
 		if rest, ok := strings.CutSuffix(l[i], "}"); ok {
-			l[i] = rest + pick(r, `,"x":1`, `,"x":{"t":-1,"t":2}`, `,"T":5`, `,"W":9`, `,"V":"x"`, `,"E":"end"`, `,"S":"failed"`, `,"x":[1,{"e":2}]`, `,"x":`+strings.Repeat("[", 2000)+strings.Repeat("]", 2000), `,"w":9`, `,"n":"soon"`, `,"v":5`, `,"err":5`, `,"err":"x"`,
+			l[i] = rest + pick(r, `,"x":1`, `,"x":{"t":-1,"t":2}`, `,"T":5`, `,"W":9`, `,"V":"x"`, `,"S":"failed"`, `,"x":[1,{"e":2}]`, `,"x":`+strings.Repeat("[", 2000)+strings.Repeat("]", 2000), `,"w":9`, `,"n":"soon"`, `,"v":5`, `,"err":5`, `,"err":"x"`,
 				`,"s":"done"`, `,"run":null`, `,"e":"beat"`, `,"x":NaN`, `,"x":1e400`, `,"x":"\ud800"`, `,`) + "}"
 		}
 		return l

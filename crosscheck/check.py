@@ -184,8 +184,8 @@ class Run:
             raise Invalid("2: there isn't exactly one `start` and one `end`")
         start, self.end = kinds["start"][0], kinds["end"][0]
         # "before and after always mean a lower or a higher t"
-        # Choice: skipped lines don't count, and `start` must be at 0 as the table says.
-        if start["t"] != 0 or any(line["t"] > self.end["t"] for found in kinds.values() for line in found):
+        # Choice: skipped lines don't count.
+        if any(not start["t"] <= line["t"] <= self.end["t"] for found in kinds.values() for line in found):
             raise Invalid("2: a line comes before `start` or after `end`")
         if len(kinds["crash"]) > 1 or len(kinds["crashed"]) > 1:
             raise Invalid("2: more than one `crash` or `crashed` line")
