@@ -38,7 +38,7 @@ type hangingReads struct {
 }
 
 func (h *hangingReads) ReadBack(ctx context.Context, keys []string) (map[string]string, error) {
-	if h.left.Add(-1) >= 0 {
+	if !slices.Equal(keys, []string{ownerKey}) && h.left.Add(-1) >= 0 {
 		<-ctx.Done()
 		return nil, ctx.Err()
 	}

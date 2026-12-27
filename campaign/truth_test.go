@@ -124,8 +124,10 @@ func (d *wild) ReadBack(_ context.Context, keys []string) (map[string]string, er
 		if down || d.flaky > 0 && d.rng.IntN(d.flaky) == 0 {
 			return errRefused
 		}
-		if d.reads++; d.undo && d.reads == 1 {
-			d.later(20*time.Second, func() { d.rows = d.atCrash })
+		if !slices.Equal(keys, []string{ownerKey}) { // that one is also asked for before the run
+			if d.reads++; d.undo && d.reads == 1 {
+				d.later(20*time.Second, func() { d.rows = d.atCrash })
+			}
 		}
 		for _, key := range keys {
 			if key == ownerKey {

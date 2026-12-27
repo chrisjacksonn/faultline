@@ -58,8 +58,14 @@ func (s *scripted) Open(ctx context.Context) (core.Session, error) {
 }
 
 func (s *scripted) ReadBack(ctx context.Context, keys []string) (map[string]string, error) {
-	if err := call(ctx, s.read); err != nil {
-		return nil, err
+	// read is about reading back, and before the crash there's nothing to read back.
+	s.mu.Lock()
+	crashed := s.fired > 0
+	s.mu.Unlock()
+	if crashed {
+		if err := call(ctx, s.read); err != nil {
+			return nil, err
+		}
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
