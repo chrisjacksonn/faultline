@@ -25,7 +25,7 @@ func decide(_ context.Context, args []string, stdout io.Writer) error {
 	var sides [2][]core.Result
 	var leftOut []string // a warning for each side that has a run that isn't counted
 	for i, dir := range f.Args() {
-		found, left, err := readResults(dir)
+		found, left, err := results.Read(dir)
 		if err != nil {
 			return err
 		}

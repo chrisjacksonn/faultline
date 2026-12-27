@@ -1,6 +1,7 @@
 package results
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -15,7 +16,9 @@ import (
 // Read reads every result file under the folders. left names the logs under them that
 // no result came from. A file it can't read is an error, because leaving one out would change
 // the numbers without saying so. So is a folder with nothing in it, if there are others:
-// its name is wrong.
+// its name is wrong. The --out folder of faultline run has other .json files too, such as
+// the crash counts in state. They're whole, have nothing of a run in them and aren't
+// named after one, so they're left alone.
 func Read(dirs ...string) (results []core.Result, left []string, err error) {
 	seen := map[string]bool{}
 	var logs []string
@@ -24,10 +27,6 @@ func Read(dirs ...string) (results []core.Result, left []string, err error) {
 		if err != nil {
 			return nil, nil, err
 		}
-		// The --out folder of faultline run also has other .json files in it. So next
-		// to a results folder, a file that isn't a result is left alone.
-		inResults := func(path string) bool { return strings.Contains(path, "/results/") }
-		isOut := slices.ContainsFunc(paths, inResults)
 		before := len(results)
 		for _, path := range paths {
 			if isLog(path) && filepath.Base(filepath.Dir(path)) == "logs" {
@@ -36,12 +35,12 @@ func Read(dirs ...string) (results []core.Result, left []string, err error) {
 			if filepath.Ext(path) != ".json" {
 				continue
 			}
-			r, err := read(path)
+			r, isResult, err := read(path)
 			switch {
-			case err != nil && isOut && !inResults(path):
-				continue
 			case err != nil:
 				return nil, nil, err
+			case !isResult:
+				continue
 			case seen[r.Run.ID]:
 				return nil, nil, fmt.Errorf("%s: run %s is there twice, so it would be counted twice", path, r.Run.ID)
 			}
@@ -55,7 +54,7 @@ func Read(dirs ...string) (results []core.Result, left []string, err error) {
 	// The tool was killed during a run without a result, and until the batch is started
 	// again the log is all there is.
 	for _, log := range logs {
-		id := strings.TrimSuffix(strings.TrimSuffix(log, ".gz"), ".jsonl")
+		id := runOf(log)
 		if !seen[id] {
 			seen[id] = true // a kill can leave a log both compressed and not
 			left = append(left, fmt.Sprintf("%s: no result, log %s", id, log))
@@ -64,24 +63,28 @@ func Read(dirs ...string) (results []core.Result, left []string, err error) {
 	return results, left, nil
 }
 
-func read(path string) (core.Result, error) {
-	var r core.Result
-	b, err := os.ReadFile(path)
+func read(path string) (r core.Result, isResult bool, err error) {
+	data, err := os.ReadFile(path)
 	if err != nil {
-		return r, err
+		return r, false, err
 	}
-	if err := json.Unmarshal(b, &r); err != nil {
-		return r, fmt.Errorf("%s: %w", path, err)
+	_, named := core.RunFromID(strings.TrimSuffix(filepath.Base(path), ".json"))
+	var parts map[string]json.RawMessage
+	if !named && json.Valid(data) && (json.Unmarshal(data, &parts) != nil || parts["run"] == nil && parts["outcome"] == nil) {
+		return r, false, nil
+	}
+	if err := json.Unmarshal(data, &r); err != nil {
+		return r, false, fmt.Errorf("%s: %w", path, err)
 	}
 	if r.Run.ID == "" || r.Outcome != core.Valid && r.Outcome != core.Invalid && r.Outcome != core.Stuck {
-		return r, fmt.Errorf("%s isn't a result file", path)
+		return r, false, fmt.Errorf("%s isn't a whole result", path)
 	}
-	return r, nil
+	return r, true, nil
 }
 
 // Judge doesn't read any results. It judges every raw log under the folders again, so
 // that anybody can work out the numbers from the logs alone. left has the logs that
-// break off before they say which run they are.
+// don't say which run they are, neither inside nor with their name.
 func Judge(dirs ...string) (results []core.Result, left []string, err error) {
 	seen := map[string]bool{}
 	for _, dir := range dirs {
@@ -96,13 +99,19 @@ func Judge(dirs ...string) (results []core.Result, left []string, err error) {
 				continue
 			}
 			r, err := judge(path)
-			switch {
-			case err != nil:
+			if err != nil {
 				return nil, nil, err
-			case r.Run.ID == "":
-				left = append(left, r.Log+": "+r.Reason)
-				continue
-			case seen[r.Run.ID]:
+			}
+			// Killed before its first line was whole. It's an invalid run, as it is when
+			// the batch is started again.
+			if r.Run.ID == "" {
+				var named bool
+				if r.Run, named = core.RunFromID(runOf(r.Log)); !named {
+					left = append(left, r.Log+": "+r.Reason)
+					continue
+				}
+			}
+			if seen[r.Run.ID] {
 				return nil, nil, fmt.Errorf("%s: run %s is there twice, so it would be counted twice", path, r.Run.ID)
 			}
 			seen[r.Run.ID] = true
@@ -116,18 +125,24 @@ func Judge(dirs ...string) (results []core.Result, left []string, err error) {
 }
 
 func judge(path string) (core.Result, error) {
-	f, err := os.Open(path)
+	// A file that can't be read says nothing about its run. So it's an error, and not an
+	// invalid run.
+	data, err := os.ReadFile(path)
 	if err != nil {
 		return core.Result{}, err
 	}
-	defer f.Close()
-	r, _ := checker.Check(f)
+	r, _ := checker.Check(bytes.NewReader(data))
 	r.Log = filepath.Base(path)
 	return r, nil
 }
 
 func isLog(path string) bool {
 	return filepath.Ext(strings.TrimSuffix(path, ".gz")) == ".jsonl"
+}
+
+// runOf is the ID of the run that a log is named after.
+func runOf(log string) string {
+	return strings.TrimSuffix(strings.TrimSuffix(log, ".gz"), ".jsonl")
 }
 
 // files finds every file in a folder and in the folders inside it. It follows links too,

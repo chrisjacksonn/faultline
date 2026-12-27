@@ -126,6 +126,18 @@ func (b Batch) Run(n int, tool string) RunInfo {
 	return RunInfo{Format: Format, ID: id, Target: b.Target, Setup: b.Setup, Crash: b.Crash, Tool: tool, Settings: b.Settings}
 }
 
+var idPattern = regexp.MustCompile(`^([a-z0-9]+)-([a-z0-9-]+)-(failover|instance-crash|node-crash|power-cut)-[0-9]{4,}-[a-z0-9]+$`)
+
+// RunFromID is what the ID of a run says about it. A log that broke off before its first
+// line was whole has nothing else.
+func RunFromID(id string) (run RunInfo, ok bool) {
+	m := idPattern.FindStringSubmatch(id)
+	if m == nil {
+		return RunInfo{}, false
+	}
+	return RunInfo{ID: id, Target: m[1], Setup: m[2], Crash: CrashType(m[3])}, true
+}
+
 // Number is the n of a run of this batch. It's 7 for
 // aurora-default-failover-0007-k7q2m.
 func (b Batch) Number(id string) (n int, ours bool) {

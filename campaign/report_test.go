@@ -3,7 +3,6 @@ package campaign
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -159,16 +158,26 @@ func TestReportRefusesWhatItCantCount(t *testing.T) {
 	if _, _, err := results.Read(a, b); err == nil {
 		t.Error("the same run twice was accepted")
 	}
-	other, err := json.Marshal(map[string]int{"something": 1})
-	if err != nil {
-		t.Fatal(err)
-	}
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "other.json"), other, 0o644); err != nil {
-		t.Fatal(err)
+	for _, broken := range []string{"", "[1, 2", `{"run":{"id":"a"}}`, `{"run":{},"outcome":"valid"}`, `{"outcome":"valid"}`, `{"run":null}`} {
+		if err := os.WriteFile(filepath.Join(dir, "broken.json"), []byte(broken), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := results.Read(dir); err == nil {
+			t.Errorf("%q was accepted, or left out without a word", broken)
+		}
 	}
-	if _, _, err := results.Read(dir); err == nil {
-		t.Error("a file that isn't a result was accepted")
+	// Nothing of a run is in these, so there's nothing to miss, unless the name says so.
+	for _, other := range []string{`{"something":1}`, `["2026-01-02T03:04:05Z"]`, "null", "5"} {
+		for name, isRun := range map[string]bool{"broken.json": false, "aurora-default-failover-0007-k7q2m.json": true} {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(other), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if found, _, err := results.Read(dir); (err != nil) != isRun || len(found) > 0 {
+				t.Errorf("%s with %s in it gives %v and %v", name, other, found, err)
+			}
+		}
 	}
 	if _, _, err := results.Read(filepath.Join(dir, "missing")); err == nil {
 		t.Error("a folder that isn't there was accepted")

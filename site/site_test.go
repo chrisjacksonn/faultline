@@ -102,10 +102,10 @@ func TestResultsThatCannotBeTrusted(t *testing.T) {
 	one := made("a-1", "aurora", core.Failover, core.Valid, 0, 4)
 	damaged, other, twice := saved(t, one), saved(t, one), saved(t, one)
 	write(t, filepath.Join(damaged, "a-2.json"), `{"run":`)
-	write(t, filepath.Join(other, "count.json"), `{"used": 3}`)
+	write(t, filepath.Join(other, "aurora-default-failover-0002-k7q2m.json"), `{"used": 3}`)
 	b, _ := json.Marshal(one)
 	write(t, filepath.Join(twice, "copy.json"), string(b))
-	for name, dir := range map[string]string{"damaged": damaged, "other file": other, "twice": twice, "no folder": filepath.Join(damaged, "nope")} {
+	for name, dir := range map[string]string{"damaged": damaged, "no run in a run's file": other, "twice": twice, "no folder": filepath.Join(damaged, "nope")} {
 		err := Command(context.Background(), []string{"--results", dir, "--out", t.TempDir()}, io.Discard)
 		if err == nil {
 			t.Errorf("%s: no error", name)

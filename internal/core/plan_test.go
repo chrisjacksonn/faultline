@@ -132,3 +132,24 @@ func TestConfigHidesSecrets(t *testing.T) {
 		}
 	}
 }
+
+// A log that broke off before its first line is counted by its name alone, so the name
+// has to give back what was crashed.
+func TestRunFromID(t *testing.T) {
+	for _, b := range []Batch{
+		{Target: "aurora", Setup: "default", Crash: Failover},
+		{Target: "aurora", Setup: "default", Crash: InstanceCrash},
+		{Target: "elasticache", Setup: "valkey-sync", Crash: PowerCut},
+		{Target: "fake", Setup: "failover-2", Crash: NodeCrash},
+	} {
+		want := b.Run(12, "")
+		if got, ok := RunFromID(want.ID); !ok || got.ID != want.ID || got.Target != b.Target || got.Setup != b.Setup || got.Crash != b.Crash {
+			t.Errorf("%s gives %+v, %v", want.ID, got, ok)
+		}
+	}
+	for _, id := range []string{"", "x", "aurora-default-0007-k7q2m", "aurora-default-flood-0007-k7q2m", "aurora-failover-0007-k7q2m", "aurora-default-failover-k7q2m"} {
+		if got, ok := RunFromID(id); ok {
+			t.Errorf("%q isn't the ID of a run, and gives %+v", id, got)
+		}
+	}
+}

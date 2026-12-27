@@ -22,9 +22,9 @@ func report(_ context.Context, args []string, stdout io.Writer) error {
 	if f.NArg() == 0 {
 		return fmt.Errorf("usage: faultline report [--logs] DIR...")
 	}
-	load := readResults
+	load := results.Read
 	if *logs {
-		load = judgeLogs
+		load = results.Judge
 	}
 	found, left, err := load(f.Args()...)
 	if err != nil {

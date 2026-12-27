@@ -1,6 +1,7 @@
 package campaign
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"flag"
@@ -26,16 +27,15 @@ func check(_ context.Context, args []string, stdout io.Writer) error {
 		return fmt.Errorf("usage: faultline check [--writes | --json] LOG...")
 	}
 	for _, path := range f.Args() {
-		file, err := os.Open(path)
+		if info, err := os.Stat(path); err == nil && info.IsDir() {
+			return fmt.Errorf("%s is a folder, so name the logs in it, such as %s", path, filepath.Join(path, "*.jsonl.gz"))
+		}
+		// A file that can't be read is an error, and not an invalid run.
+		data, err := os.ReadFile(path)
 		if err != nil {
 			return err
 		}
-		if info, err := file.Stat(); err == nil && info.IsDir() {
-			file.Close()
-			return fmt.Errorf("%s is a folder, so name the logs in it, such as %s", path, filepath.Join(path, "*.jsonl.gz"))
-		}
-		res, verdicts := checker.Check(file)
-		file.Close()
+		res, verdicts := checker.Check(bytes.NewReader(data))
 		switch {
 		case *writes:
 			// A second checker prints the same lines, so this mustn't change.
