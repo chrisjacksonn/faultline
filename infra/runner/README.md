@@ -40,7 +40,7 @@ aws ssm send-command --instance-ids ID --document-name AWS-RunShellScript \
   --parameters 'commands=["faultline-start main --target aurora --setup default --crash failover --count 25"]'
 ```
 
-The command's output says if it didn't start. The rest happens on the server, where `aws ssm start-session --target ID` and `sudo -i` give a shell:
+The command's output says if it couldn't be started. A batch that starts and gives up at once, for example over a database name that isn't in the stack, only shows in the journal, so look there once. The rest happens on the server, where `aws ssm start-session --target ID` and `sudo -i` give a shell:
 
 ```
 journalctl -u 'batch-*' -n 20 --no-pager   # latest progress

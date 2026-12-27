@@ -42,3 +42,15 @@ run "only_the_runner_has_a_way_out" {
     error_message = "Only the runner's subnet may have a route to the internet."
   }
 }
+
+# infra/cleanup never touches the stack called cleanup, because that's its own. A
+# database in it would cost money until somebody notices.
+run "the_name_of_the_cleanup_is_refused" {
+  command = plan
+
+  variables {
+    stack = "cleanup"
+  }
+
+  expect_failures = [var.stack]
+}

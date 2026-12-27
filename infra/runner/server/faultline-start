@@ -20,8 +20,10 @@ faultline-fetch
 aws s3 sync "s3://$BUCKET/runs/$name" "/var/lib/faultline/$name" --only-show-errors
 
 # systemd refuses a second batch with the same name, and two copies can't share a
-# folder anyway.
+# folder anyway. With Type=exec it waits until faultline is running, and fails if
+# it can't be run at all.
 systemd-run --unit="batch-$name" --collect \
+	--property=Type=exec \
 	--property=EnvironmentFile=/etc/faultline.env \
 	--property=ExecStopPost=/usr/local/bin/faultline-sync \
 	/usr/local/bin/faultline run "$@" \

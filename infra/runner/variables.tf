@@ -1,10 +1,16 @@
 variable "stack" {
-  description = "The stack tag, and the start of every name. Lower case letters, digits and hyphens, 20 at most."
+  description = "The stack tag, and the start of every name. Lower case letters, digits and hyphens, 20 at most, and not cleanup."
   type        = string
 
   validation {
     condition     = can(regex("^[a-z][a-z0-9]*(-[a-z0-9]+)*$", var.stack)) && length(var.stack) <= 20
     error_message = "Use lower case letters, digits and single hyphens, start with a letter, and stay within 20 characters."
+  }
+
+  # infra/cleanup never deletes the stack with this name, because it's its own.
+  validation {
+    condition     = var.stack != "cleanup"
+    error_message = "The stack can't be called cleanup: the cleanup would never delete it."
   }
 }
 
