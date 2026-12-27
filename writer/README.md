@@ -12,7 +12,9 @@ func (g *Group) Stop()            // returns once everything is logged and close
 
 - Follow steps 2 to 4 of DESIGN.md with the numbers in `run.Settings`. It works for any `core.Target` and knows nothing about databases.
 - Log `send` before a write goes out, and `ok` or `unknown` when it comes back. The time is taken when it happens, not when the line gets written.
-- After an unknown write: close the connection, move to a new key, and start a new attempt to connect every `RetryPause`, even while earlier attempts are still waiting. The first one that works wins, and the others are closed. The first attempt is straight away, but never less than `RetryPause` after the one before it, so a server that lets people in and then refuses their writes isn't flooded either. That way it doesn't matter how a server fails: a silent one is noticed as soon as one that refuses connections.
+- After an unknown write: close the connection, move to a new key and wait for a new connection. The waiting writers take turns: together they start one attempt every `RetryPause`, the first one straight away. An attempt may take up to `OpenTimeout`, and others start while it's still waiting. A writer's first attempt that works wins, and the rest are closed.
+- When a writer has its first write confirmed on a new connection, it tells the others, and they try at once instead of waiting for their turns. There's still at least `RetryPause` between two attempts of one writer.
+- So 20 writers never ask a server that's away for more than 10 logins a second. If each of them tried every 0.1 seconds, a small server could be too busy with 200 logins a second to finish any, and our own client would keep it down. It also makes it matter less how a server fails: with one that lets everybody in and never answers a write, half of the writers are always free to try.
 - A write is over when its `WriteTimeout` is. If there's no yes by then, it's `unknown`, even if one still comes, and the writer moves on without waiting for the driver. A driver that ignores its deadline must never hang a run.
 - Keep a steady pace. After an outage, carry on at the normal rate and never send a burst to catch up. Spread the writers out so they don't all write at the same moment, also after a pause that held all of them up: each writer has its own moments and goes back to them.
 - Log failed connection attempts as `note` lines, at most one a second for each writer, so people can see what the outage looked like.
@@ -28,11 +30,12 @@ func (g *Group) Stop()            // returns once everything is logged and close
 - A failing log stops it before the next write is sent.
 - After `Stop` there are no goroutines and no connections left, even in the middle of an outage.
 - The rate is never above the setting, measured over any second.
-- An outage of the same length gives the same gap, whether the server refuses connections, resets them, lets people in and refuses writes, or says nothing at all. The only difference is that a silent server is noticed 1 second later, when the first write times out.
+- An outage of the same length gives the same gap, whether the server refuses connections, resets them, lets people in and refuses writes, or says nothing at all. The only difference is that a silent server is noticed 1 second later, when the first write times out. If a server lets people in and never answers a write, that's true for the median of 20 writers, but not for each of them.
+- 20 writers get back into a server with 2 CPUs that needs 15 ms of CPU time for each login.
 
 ## What only a real account can show
 
 The tests use pretend databases and a pretend clock, so two things are still open:
 
 - Whether each real driver comes back soon after its write's context ends when the server has gone silent. The run carries on either way, but connections pile up until the driver returns.
-- How a real database takes the logins while it comes back. A writer that gets no answer has an attempt under way for every 0.1 seconds of `OpenTimeout`, and a server can hold on to a login the client has already given up on. A small instance could run out of connections.
+- How a real database takes the logins while it comes back, and how much CPU time one costs it. A login that takes longer than `OpenTimeout` never works. PostgreSQL 17 in a container needed 3 to 15 ms of CPU time.

@@ -62,7 +62,7 @@ func factsOf(run core.RunInfo) []fact {
 	add("Writers", fmt.Sprintf("%d, each with its own connection, at most %d writes a second together", s.Writers, s.Rate))
 	add("Writes to each key", fmt.Sprint(s.WritesPerKey))
 	add("A write is unknown after", inSeconds(s.WriteTimeout))
-	add("Connecting", fmt.Sprintf("one try takes at most %s, with %s between tries", inSeconds(s.OpenTimeout), inSeconds(s.RetryPause)))
+	add("Connecting", fmt.Sprintf("the waiting writers share one try every %s, and each try may take %s", inSeconds(s.RetryPause), inSeconds(s.OpenTimeout)))
 	add("Clean writing before the crash", inSeconds(s.WarmUp))
 	add("Clean writing after the crash", inSeconds(s.Settle))
 	add("Writing stops at the latest after", inSeconds(s.GiveUp))

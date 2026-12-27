@@ -30,8 +30,10 @@ const (
 	goesSilent away = "silent"  // old connections never get an answer again, new ones wait in vain
 	closes     away = "closes"  // lets everyone log in, then hangs up on every write
 	freezes    away = "freezes" // answers nobody, then everybody who is still waiting
+	ignores    away = "ignores" // lets everyone log in, then never answers a write
 )
 
+// everyWay has all of them but ignores, which 3 writers aren't enough for.
 var everyWay = []away{refuses, goesSilent, closes, freezes}
 
 const (
@@ -45,28 +47,24 @@ const (
 // longestGap is the most a writer may report for an outage that lasted down. The
 // least is down itself, because nothing is confirmed while the server is gone.
 //
-//	refuses: down + every + RetryPause + login + write
-//	closes:  down + every + max(RetryPause + login, every) + write
-//	silent:  max(down + RetryPause, WriteTimeout) + every + login + write
-//	freezes: down + every + login + write
+//	refuses, closes, ignores: down + every + RetryPause + 2*(login + write)
+//	silent:                   the same with at least WriteTimeout for down
+//	freezes:                  down + every + 2*(login + write)
 //
 // every is the time between two writes of one writer, so the last confirmed write
-// can be that long before the outage. After it, a writer may have to wait
-// RetryPause for its next attempt to connect, then logs in and writes. A silent
-// server is only noticed when a write times out, and a frozen one lets whoever is
-// waiting in as soon as it wakes up.
+// can be that long before the outage. After it, the next attempt to connect can be
+// RetryPause away. The writer whose turn that is logs in and writes, and then the
+// others do the same. A silent server is only noticed when a write times out, and a
+// frozen one lets whoever is waiting in as soon as it wakes up.
 func longestGap(how away, down, login time.Duration, s core.Settings) time.Duration {
-	every := time.Second / time.Duration(s.Rate/s.Writers)
-	switch how {
-	case goesSilent:
-		return max(down+s.RetryPause, s.WriteTimeout) + every + login + writeTime
-	case closes:
-		return down + every + max(s.RetryPause+login, every) + writeTime
-	case freezes:
-		return down + every + login + writeTime
-	default:
-		return down + every + s.RetryPause + login + writeTime
+	if how == goesSilent {
+		down = max(down, s.WriteTimeout)
 	}
+	most := down + time.Second/time.Duration(s.Rate/s.Writers) + 2*(login+writeTime)
+	if how != freezes {
+		most += s.RetryPause
+	}
+	return most
 }
 
 // settings are the real ones, so that the timeouts and each writer's pace of 50
@@ -178,15 +176,18 @@ func (c *connection) Write(ctx context.Context, key, value string) error {
 	if err := wait(ctx, writeTime); err != nil {
 		return err
 	}
-	if o := d.cutOff(c.opened); o != nil {
-		if o.how == goesSilent {
+	o := d.cutOff(c.opened)
+	if o == nil {
+		o = d.now()
+	}
+	if o != nil {
+		switch o.how {
+		case refuses, closes:
+			return errors.New("connection reset")
+		case goesSilent, ignores:
 			<-ctx.Done()
 			return ctx.Err()
 		}
-		return errors.New("connection reset")
-	}
-	if o := d.now(); o != nil && o.how == closes {
-		return errors.New("connection closed")
 	}
 	if err := d.thaw(ctx); err != nil {
 		return err
@@ -242,9 +243,13 @@ func (d *scripted) Proof(context.Context) (string, error) { return "the script s
 // that nothing was lost.
 func measure(t *testing.T, db *scripted) core.Result {
 	t.Helper()
+	return measureWith(t, db, settings())
+}
+
+func measureWith(t *testing.T, db *scripted, s core.Settings) core.Result {
+	t.Helper()
 	var res core.Result
 	synctest.Test(t, func(t *testing.T) {
-		s := settings()
 		// Nobody notices a short freeze, and then the run only ends when it gives up.
 		s.GiveUp = db.outages[len(db.outages)-1].to + 5*time.Second
 		batch := core.Batch{Target: "fake", Setup: "default", Crash: core.Failover, Count: 1, Settings: s}
@@ -396,21 +401,48 @@ func TestOutagesCloseTogether(t *testing.T) {
 	}
 }
 
-// TestSlowLogin uses a login as slow as a far away server with TLS might have.
-// That is part of how long an application would wait, so it's part of downtime.
+// TestSlowLogin uses a login as slow as a far away server with TLS might have, and
+// one that takes longer than a write may take, as on a server that has only just
+// started. That is part of how long an application would wait, so it's part of
+// downtime.
 func TestSlowLogin(t *testing.T) {
 	t.Parallel()
-	const login, down = 150 * time.Millisecond, 1350 * time.Millisecond
-	for _, how := range everyWay {
-		t.Run(string(how), func(t *testing.T) {
+	const down = 1350 * time.Millisecond
+	for _, login := range []time.Duration{150 * time.Millisecond, 1500 * time.Millisecond} {
+		for _, how := range everyWay {
+			t.Run(fmt.Sprintf("%s/%s", login, how), func(t *testing.T) {
+				t.Parallel()
+				res := measure(t, &scripted{outages: []absence{{crashTakes, crashTakes + down, how}}, login: login})
+				got := time.Duration(res.Judged.Downtime)
+				t.Logf("login %s, down %s, reported %s", login, down, got)
+				within(t, res, down, longestGap(how, down, login, settings()))
+				// Nobody can start a login before the server takes connections again.
+				if how == refuses && got <= down+login {
+					t.Errorf("reported %s, which leaves out the %s login", got, login)
+				}
+			})
+		}
+	}
+}
+
+// TestLetsInButNeverAnswers has a server that still lets everyone log in and never
+// answers a write, as one might that's cut off from its disk. A try then costs its
+// writer the whole second that a write may take, so a single writer can be a second
+// late. But there's only one try every 0.1 seconds, so half of the real 20 writers
+// are always free, and the median is as exact as for every other way of being away.
+func TestLetsInButNeverAnswers(t *testing.T) {
+	t.Parallel()
+	s := settings()
+	s.Writers, s.Rate = core.Defaults().Writers, core.Defaults().Rate
+	for _, down := range []time.Duration{1350 * time.Millisecond, 3350 * time.Millisecond, 10550 * time.Millisecond} {
+		t.Run(down.String(), func(t *testing.T) {
 			t.Parallel()
-			res := measure(t, &scripted{outages: []absence{{crashTakes, crashTakes + down, how}}, login: login})
-			got := time.Duration(res.Judged.Downtime)
-			t.Logf("login %s, down %s, reported %s", login, down, got)
-			within(t, res, down, longestGap(how, down, login, settings()))
-			// Nobody can start a login before the server takes connections again.
-			if how == refuses && got <= down+login {
-				t.Errorf("reported %s, which leaves out the %s login", got, login)
+			res := measureWith(t, &scripted{outages: []absence{{crashTakes, crashTakes + down, ignores}}, login: loginTime}, s)
+			got, longest := time.Duration(res.Judged.Downtime), time.Duration(res.Judged.Worst)
+			most := longestGap(ignores, down, loginTime, s)
+			t.Logf("down %s, reported %s, may be up to %s, longest %s", down, got, most, longest)
+			if got <= down || got > most || longest > most+s.WriteTimeout {
+				t.Errorf("reported %s and at the longest %s, want up to %s and a second more", got, longest, most)
 			}
 		})
 	}
@@ -455,8 +487,8 @@ func TestLargestAndUsualError(t *testing.T) {
 				c.how, c.down, c.down+s.RetryPause, errs[len(errs)/2], errs[len(errs)-1], errs[0])
 			// If nobody came close, the formula is looser than it says, or these
 			// outages don't try hard enough.
-			if closest > 15*time.Millisecond {
-				t.Errorf("no writer came within 15ms of the longest gap, only within %s", closest)
+			if closest > 20*time.Millisecond {
+				t.Errorf("no writer came within 20ms of the longest gap, only within %s", closest)
 			}
 		})
 	}

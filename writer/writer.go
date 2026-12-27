@@ -20,8 +20,10 @@ type Group struct {
 	began  time.Time // what the writers' turns are counted from
 	stop   chan struct{}
 	once   sync.Once
-	wg     sync.WaitGroup // the writers
+	wg     sync.WaitGroup // the writers and their lookout
 	left   sync.WaitGroup // connections that were given up on and aren't closed yet
+
+	lookout *lookout
 
 	mu     sync.Mutex
 	status []Status
@@ -46,10 +48,12 @@ const leftoverWait = time.Second
 func Start(ctx context.Context, run core.RunInfo, target core.Target, clock core.Clock, log core.Log) *Group {
 	g := &Group{
 		run: run, target: target, clock: clock, log: log,
-		began:  time.Now(),
-		stop:   make(chan struct{}),
-		status: make([]Status, run.Settings.Writers),
+		began:   time.Now(),
+		stop:    make(chan struct{}),
+		lookout: newLookout(),
+		status:  make([]Status, run.Settings.Writers),
 	}
+	g.wg.Go(func() { g.giveTurns(ctx) })
 	for i := range g.status {
 		g.status[i].Writer = i + 1
 		g.wg.Go(func() { g.write(ctx, i+1) })
@@ -138,6 +142,7 @@ func (g *Group) write(ctx context.Context, w int) {
 	every := (time.Second + time.Duration(perSecond) - 1) / time.Duration(perSecond)
 	var (
 		conn  core.Session
+		isNew bool // no write has been confirmed on conn yet
 		dial  = dialer{w: w}
 		id    = core.Write{W: w, K: 1}
 		onKey int // writes sent to the current key
@@ -157,6 +162,7 @@ func (g *Group) write(ctx context.Context, w int) {
 			if conn = g.connect(ctx, &dial); conn == nil {
 				return
 			}
+			isNew = true
 		}
 		wait := time.Until(turn.due(time.Now()))
 		if !g.pause(ctx, wait) {
@@ -190,6 +196,10 @@ func (g *Group) write(ctx context.Context, w int) {
 					st.CleanSince = rec.T
 				}
 			})
+			if isNew {
+				isNew = false
+				g.lookout.tellOthers()
+			}
 			continue
 		}
 		g.update(w, func(st *Status) { st.LastUnknown, st.CleanSince = rec.T, 0 })

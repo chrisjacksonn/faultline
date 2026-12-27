@@ -16,7 +16,7 @@ type Settings struct {
 	WritesPerKey int           `json:"writes_per_key"` // then the writer moves on to a new key
 	WriteTimeout time.Duration `json:"write_timeout"`  // after this a write is unknown
 	OpenTimeout  time.Duration `json:"open_timeout"`   // for one attempt to connect
-	RetryPause   time.Duration `json:"retry_pause"`    // between attempts to connect
+	RetryPause   time.Duration `json:"retry_pause"`    // between attempts to connect, all waiting writers together
 	WarmUp       time.Duration `json:"warm_up"`        // clean writing before the crash
 	Settle       time.Duration `json:"settle"`         // clean writing after the crash
 	GiveUp       time.Duration `json:"give_up"`        // after this the run is stuck
@@ -30,7 +30,7 @@ func Defaults() Settings {
 		Rate:         1000,
 		WritesPerKey: 5,
 		WriteTimeout: time.Second,
-		OpenTimeout:  time.Second,
+		OpenTimeout:  5 * time.Second,
 		RetryPause:   100 * time.Millisecond,
 		WarmUp:       10 * time.Second,
 		Settle:       30 * time.Second,

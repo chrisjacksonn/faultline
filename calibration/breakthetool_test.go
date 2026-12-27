@@ -354,6 +354,7 @@ func fullDisk(t *testing.T, binary string) {
 type cable struct {
 	core.Target
 	silent bool // nothing answers, instead of everything being refused
+	late   bool // everything arrives once it's plugged in again, as TCP sends lost packets once more
 
 	mu    sync.Mutex
 	until time.Time // when it's plugged in again
@@ -365,17 +366,20 @@ func (c *cable) pull(d time.Duration) {
 	c.until = time.Now().Add(d)
 }
 
-func (c *cable) out() bool {
+// out returns for how much longer the cable is out, or 0.
+func (c *cable) out() time.Duration {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return time.Now().Before(c.until)
+	return max(0, time.Until(c.until))
 }
 
 // reach is what it takes to get anything to the other end.
 func (c *cable) reach(ctx context.Context) error {
-	switch {
-	case !c.out():
+	switch left := c.out(); {
+	case left == 0:
 		return nil
+	case c.late:
+		return wait(ctx, left)
 	case c.silent:
 		<-ctx.Done()
 		return ctx.Err()
@@ -428,13 +432,14 @@ func (p plugged) Write(ctx context.Context, key, value string) error {
 type pullingCrash struct {
 	core.Injector
 	c      *cable
-	during time.Duration // pulled for this long, half a second into the outage
+	at     time.Duration // when it's pulled for the first time, counted from the crash command
+	during time.Duration // pulled for this long then
 	after  time.Duration // pulled for this long, just as the reading back starts
 }
 
 func (p *pullingCrash) Fire(ctx context.Context) error {
 	if p.during > 0 {
-		time.AfterFunc(500*time.Millisecond, func() { p.c.pull(p.during) })
+		time.AfterFunc(p.at, func() { p.c.pull(p.during) })
 	}
 	return p.Injector.Fire(ctx)
 }
@@ -442,7 +447,7 @@ func (p *pullingCrash) Fire(ctx context.Context) error {
 // Proof can't find out anything either while the cable is out.
 func (p *pullingCrash) Proof(ctx context.Context) (string, error) {
 	note, err := p.Injector.Proof(ctx)
-	for err == nil && p.c.out() {
+	for err == nil && p.c.out() > 0 {
 		select {
 		case <-ctx.Done():
 			return "", ctx.Err()
@@ -493,7 +498,7 @@ func TestCutNetwork(t *testing.T) {
 					}
 					res, err := campaign.RunOnce(t.Context(), campaign.Job{
 						Run: batch.Run(1, "test"), Target: c, Reachable: c.reach,
-						Injector: &pullingCrash{Injector: db.Injector(), c: c, during: tc.during, after: tc.after},
+						Injector: &pullingCrash{Injector: db.Injector(), c: c, at: time.Second / 2, during: tc.during, after: tc.after},
 						LogPath:  filepath.Join(t.TempDir(), "run.jsonl"),
 					})
 					if err != nil {
@@ -509,5 +514,44 @@ func TestCutNetwork(t *testing.T) {
 				})
 			})
 		}
+	}
+}
+
+// TestShortStall stops the tool's own network for half a second, just as the server
+// goes away or comes back. That's too short for the run to be invalid, so nobody
+// notices, and downtime can be wrong by that half second. It may never be more.
+func TestShortStall(t *testing.T) {
+	t.Parallel()
+	const down, stall = 3350 * time.Millisecond, 500 * time.Millisecond
+	for name, at := range map[string]time.Duration{
+		"as the server goes away":  crashTakes - time.Millisecond,
+		"as the server comes back": crashTakes + down - time.Millisecond,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				s := settings()
+				s.GiveUp = 10 * time.Second
+				db := &scripted{outages: []absence{{crashTakes, crashTakes + down, refuses}}, login: loginTime}
+				c := &cable{Target: db, late: true}
+				batch := core.Batch{Target: "fake", Setup: "default", Crash: core.Failover, Count: 1, Settings: s}
+				res, err := campaign.RunOnce(t.Context(), campaign.Job{
+					Run: batch.Run(1, "test"), Target: c, Reachable: c.reach,
+					Injector: &pullingCrash{Injector: db, c: c, at: at, during: stall},
+					LogPath:  filepath.Join(t.TempDir(), "run.jsonl"),
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if res.Judged == nil {
+					t.Fatalf("the run is %q (%s)", res.Outcome, res.Reason)
+				}
+				got, most := time.Duration(res.Judged.Downtime), longestGap(refuses, down, loginTime, s)
+				t.Logf("down %s, reported %s", down, got)
+				if got < down-stall || got > most+stall || res.Judged.Lost != 0 {
+					t.Errorf("reported %s and %d lost, want from %s to %s and 0", got, res.Judged.Lost, down-stall, most+stall)
+				}
+			})
+		})
 	}
 }

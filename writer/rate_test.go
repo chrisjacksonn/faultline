@@ -68,8 +68,9 @@ func TestRate(t *testing.T) {
 	}
 }
 
-// TestWritersAreSpreadOut has a database that's slow to let anyone in, so all
-// the writers get their connections at the same moment.
+// TestWritersAreSpreadOut has a database that takes 0.2 seconds to let anyone in.
+// The others follow the first writer, so they all get their connections at the
+// same moment, about 0.4 seconds after the start.
 func TestWritersAreSpreadOut(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		db := &scripted{open: func(context.Context) error {
@@ -78,24 +79,23 @@ func TestWritersAreSpreadOut(t *testing.T) {
 		}}
 		log := &memLog{}
 		g := start(t, 20, db, log) // each sends every 20ms
-		time.Sleep(210 * time.Millisecond)
-		synctest.Wait()
+		time.Sleep(500 * time.Millisecond)
+		g.Stop()
 
 		var sends []time.Duration
 		for _, r := range log.lines() {
-			if r.E == core.EvSend {
+			if r.E == core.EvSend && r.T >= int64(450*time.Millisecond) {
 				sends = append(sends, time.Duration(r.T))
 			}
 		}
-		g.Stop()
 		slices.Sort(sends)
 		for i := 1; i < len(sends); i++ {
 			if gap := sends[i] - sends[i-1]; gap != time.Millisecond {
 				t.Fatalf("writes %d and %d were %s apart, want 1ms", i, i+1, gap)
 			}
 		}
-		if len(sends) < 10 {
-			t.Errorf("only %d writes in the first 10ms, want one a millisecond", len(sends))
+		if len(sends) < 50 {
+			t.Errorf("only %d writes in 50ms, want one a millisecond", len(sends))
 		}
 	})
 }

@@ -18,8 +18,8 @@ var lengths = []time.Duration{
 }
 
 // mayAdd is the most our own client may add to an outage: the 20 milliseconds
-// between two writes, the 0.1 seconds between two attempts to connect that
-// DESIGN.md promises, and a login.
+// between two writes, the 0.1 seconds until the next attempt to connect, and a
+// login and a write by the writer that goes first and then by the others.
 const mayAdd = 150 * time.Millisecond
 
 // TestPretendOutages compares the reported downtime of the pretend database with

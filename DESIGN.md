@@ -7,7 +7,7 @@ Faultline writes to a database, crashes it on purpose, and answers two questions
 1. Wait until the database and its standby are healthy, then empty it.
 2. Start 20 writers, each with its own connection and its own keys. Each sends at most 50 writes a second: 5 to one key, always with a new value, then on to a new key.
 3. After 10 seconds of clean writing, send the crash command and keep writing.
-4. A write that fails or takes longer than 1 second is unknown. Its writer drops the connection and tries to open a new one every 0.1 seconds, each time looking up which server takes writes now. Then it carries on with a new key, so a late write can't land on top of a confirmed one.
+4. A write that fails or takes longer than 1 second is unknown. Its writer drops the connection and needs a new one. The writers that wait share one try every 0.1 seconds, so they can't overload a server that's only just back, and each try looks up which server takes writes now. Once one of them has a write confirmed, the others try at once. Each carries on with a new key, so a late write can't land on top of a confirmed one.
 5. Stop writing once the crash is proven, every writer has noticed it, and none has had an unknown write for 30 seconds. Stop after 15 minutes in any case. If some writer hasn't had a write confirmed for 30 seconds by then, the run is stuck.
 6. Read every key back. Wait for the standby to be healthy too, at least 60 seconds and at most 15 minutes, and read everything again in case the failover undid itself. If a confirmed write is gone, read once more 60 seconds later, so one stale answer can't look like a loss.
 7. Judge the log, save a small summary, and move the cleanup deadline on AWS to 4 hours from now.
@@ -70,7 +70,7 @@ A newer write hides what became of the older ones on its key. So each key with a
 
 A writer's downtime is the longest gap between two of its `ok` lines in a row that ends after the `crash` line. The crash's downtime is the median of its writers: with an even number, the average of the middle two, rounded down. The longest one is reported next to it.
 
-That's how long an application would have waited. It's a little more than the database was really away: up to 0.1 seconds until the next try, and the time it takes to find the new server, log in and write. An outage under a second can look like a whole one, because a writer waits that long for a silent server.
+That's how long an application would have waited. It's a little more than the database was really away: up to 0.02 seconds since the last write, up to 0.1 until the next try, and twice the time it takes to find the new server, log in and write, because one writer goes first. An outage under a second can look like a whole one, because a writer waits that long for a silent server. And if the tool or its own network stalls for less than a second, nobody notices, and downtime can be wrong by that much.
 
 Two more numbers are reported:
 

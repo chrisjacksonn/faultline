@@ -1,0 +1,154 @@
+package writer
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/chrisjacksonn/faultline/internal/core"
+)
+
+// TestWritersTakeTurns has 20 writers and a server that is away for 10 seconds.
+// Together they try once every 0.1 seconds, not each of them, and nobody is left
+// out. The writers that are told that somebody is back come at once.
+func TestWritersTakeTurns(t *testing.T) {
+	for _, name := range []string{"refuses connections", "says nothing"} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				o := outages[name]
+				db, log, began := o.server(), &memLog{}, time.Now()
+				g := start(t, 20, db, log)
+				time.Sleep(15 * time.Second)
+				g.Stop()
+
+				var away []time.Duration
+				after := 0
+				for _, at := range db.opens {
+					switch ago := at.Sub(began); {
+					case ago >= 11*time.Second:
+						after++
+					case ago >= time.Second:
+						away = append(away, ago)
+					}
+				}
+				for i := 1; i < len(away); i++ {
+					if gap := away[i] - away[i-1]; gap != 100*time.Millisecond {
+						t.Fatalf("attempts at %s and %s, want one every 0.1s between all of them", away[i-1], away[i])
+					}
+				}
+				if len(away) < 85 {
+					t.Errorf("%d attempts in 10 seconds", len(away))
+				}
+				if after > 20 {
+					t.Errorf("%d attempts for 20 writers once the server was back", after)
+				}
+				// Each attempt that fails is in the log, because a writer only gets a
+				// turn every 2 seconds.
+				turns := map[int]int{}
+				for _, r := range log.lines() {
+					if r.E == core.EvNote {
+						turns[r.W]++
+					}
+				}
+				for w := 1; w <= 20; w++ {
+					if turns[w] < 2 {
+						t.Errorf("writer %d only had %d turns that failed", w, turns[w])
+					}
+				}
+			})
+		})
+	}
+}
+
+// TestNobodyIsRushed tells a waiting writer a hundred times a second that somebody
+// is back. It must not try more than once every 0.1 seconds, turn or no turn.
+func TestNobodyIsRushed(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		db := &scripted{open: func(context.Context) error { return errors.New("connection refused") }}
+		g := start(t, 0, db, &memLog{})
+		var waiting sync.WaitGroup
+		waiting.Go(func() { g.connect(t.Context(), &dialer{w: 1}) })
+		for range 200 {
+			time.Sleep(10 * time.Millisecond)
+			g.lookout.tellOthers()
+		}
+		g.halt()
+		waiting.Wait()
+		g.Stop()
+		for i := 1; i < len(db.opens); i++ {
+			if gap := db.opens[i].Sub(db.opens[i-1]); gap != 100*time.Millisecond {
+				t.Fatalf("attempt %d came %s after the one before, want 0.1s", i+1, gap)
+			}
+		}
+		if len(db.opens) < 20 {
+			t.Errorf("only %d attempts in 2 seconds", len(db.opens))
+		}
+	})
+}
+
+// TestOldConnectionIsNoNews has a server that goes on working for writer 1, which
+// still has its old connection, and turns everybody else away. Its confirmed
+// writes don't mean that anybody can log in, so the others still take turns.
+func TestOldConnectionIsNoNews(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		began := time.Now()
+		broken := func() bool { return time.Since(began) >= time.Second }
+		db := &scripted{
+			open: func(context.Context) error {
+				if broken() {
+					return errors.New("too many connections")
+				}
+				return nil
+			},
+			write: func(_ context.Context, key string) error {
+				if broken() && !strings.Contains(key, "/1/") {
+					return errors.New("connection reset")
+				}
+				return nil
+			},
+		}
+		g := start(t, 20, db, &memLog{})
+		time.Sleep(11 * time.Second)
+		g.Stop()
+		if n := len(db.opens) - 20; n > 101 {
+			t.Errorf("%d attempts in 10 seconds, want one every 0.1s", n)
+		}
+	})
+}
+
+// TestLetsInButNeverAnswers has a server that is away for 10.05 seconds, but still
+// lets everybody in and only never answers a write. Each new connection then costs
+// its writer the whole second that a write may take. If all of them did that at
+// the same time, the outage would look up to a second longer than it was. Because
+// they take turns, half of them are always free to try.
+func TestLetsInButNeverAnswers(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const down = 10050 * time.Millisecond
+		began := time.Now()
+		db := &scripted{write: func(ctx context.Context, _ string) error {
+			if ago := time.Since(began); ago >= time.Second && ago < time.Second+down {
+				return silence(ctx)
+			}
+			return nil
+		}}
+		log := &memLog{}
+		g := start(t, 20, db, log)
+		time.Sleep(15 * time.Second)
+		g.Stop()
+
+		var gaps []time.Duration
+		for w := 1; w <= 20; w++ {
+			own := slices.DeleteFunc(log.lines(), func(r core.Record) bool { return r.W != w })
+			gaps = append(gaps, longestGap(own))
+		}
+		slices.Sort(gaps)
+		if median := gaps[len(gaps)/2]; median < down || median > down+120*time.Millisecond {
+			t.Errorf("the server was away for %s, and the median writer says %s (from %s to %s)", down, median, gaps[0], gaps[19])
+		}
+	})
+}

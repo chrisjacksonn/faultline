@@ -43,7 +43,7 @@ Everything above was tested with MongoDB 8, a pretend cluster and a pretend AWS.
 - That `hello` gives each instance's own address as `me` and in `hosts`, that the address starts with the instance identifier, and that each certificate matches it.
 - That DocumentDB reports wire version 9 or higher, accepts the password, and accepts the `maxTimeMS` that the driver adds to a write with a deadline.
 - What `getEngineVersion` returns. If it has no `engineVersion`, the version AWS gives is used.
-- That a `db.t4g.medium` copes with 20 writers each starting a new client every 0.1 seconds during a failover. It allows 1000 connections.
+- That a `db.t4g.medium` copes with 10 new clients a second during a failover, and with 20 at once when it's back. It allows 1000 connections.
 - That the replica shows a new write quickly enough for `Healthy`.
 - How many I/Os a small write costs, which the price assumes is two.
 - That the runner's permissions are enough, and that `terraform destroy` works first time.

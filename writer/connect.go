@@ -19,21 +19,22 @@ type dialer struct {
 	lastNote time.Time // when a failed one was last logged
 }
 
-// connect gets a writer a new connection. It starts an attempt every RetryPause,
-// even while earlier ones are still waiting, so a server that says nothing is
-// found again as soon as one that refuses. The first attempt that works wins.
-// The next attempt is never less than RetryPause after the last one, even one
-// made for an earlier connection, so a server that lets people in and then
-// refuses their writes isn't flooded. It returns nil if it's time to stop.
+// connect gets a writer a new connection. While nobody knows whether the server is
+// back, the writer tries when it's its turn. Once another writer is back it doesn't
+// wait for that, but there's always at least RetryPause between two attempts of
+// one writer. Earlier attempts can still be waiting for an answer, and the first
+// one that works wins. It returns nil if it's time to stop.
 func (g *Group) connect(ctx context.Context, d *dialer) core.Session {
 	// Cancelling this on the way out gives up on the attempts that didn't win.
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	pause := g.run.Settings.RetryPause
 	won := make(chan core.Session) // unbuffered, so a connection can't get lost in it
 	failed := make(chan error)
-	next := time.NewTimer(time.Until(d.lastTry.Add(pause)))
-	defer next.Stop()
+	back := g.lookout.somebodyBack()
+	var next <-chan time.Time // the next attempt, nil while the writer waits for its turn
+	soon := func() <-chan time.Time {
+		return time.After(time.Until(d.lastTry.Add(g.run.Settings.RetryPause)))
+	}
 	for {
 		select {
 		case <-g.stop:
@@ -50,9 +51,14 @@ func (g *Group) connect(ctx context.Context, d *dialer) core.Session {
 			if !g.record(d.w, core.Record{T: g.clock.Now(), E: core.EvNote, Note: "can't connect", Err: err.Error()}) {
 				return nil
 			}
-		case <-next.C:
+		case <-g.lookout.turn:
+			next = soon()
+		case <-back:
+			back = g.lookout.somebodyBack()
+			next = soon()
+		case <-next:
+			next = nil
 			d.lastTry = time.Now()
-			next.Reset(pause)
 			g.left.Go(func() { g.attempt(ctx, won, failed) })
 		}
 	}
