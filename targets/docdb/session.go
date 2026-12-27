@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
+	"sync/atomic"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/event"
@@ -14,76 +16,93 @@ import (
 	"github.com/chrisjacksonn/faultline/internal/core"
 )
 
-// session is one writer's client, which holds one connection.
+// session is one writer's client, which holds one connection for its writes.
 type session struct {
-	client *mongo.Client
+	client client
 	keys   *mongo.Collection
-
-	mu          sync.Mutex
-	connections int                // how many the driver has made
-	broken      bool               // nothing more may be sent
-	cancel      context.CancelFunc // stops the write that's in progress
+	opened atomic.Bool
 }
 
 // The driver quietly replaces a connection that dropped, which would hide a
-// crash. So the pool tells the session about every connection it makes, and a
-// second one ends the session before anything is sent on it.
+// crash. It tells the pool monitor first, before dialling, so this shuts the
+// dialer and nothing is sent.
 func (s *session) poolEvent(e *event.PoolEvent) {
-	if e.Type != event.ConnectionCreated {
-		return
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.connections++
-	if s.connections > 1 {
-		s.broken = true
-		if s.cancel != nil {
-			s.cancel()
-		}
+	if e.Type == event.ConnectionCreated && s.opened.Load() {
+		s.client.dialer.Close()
 	}
 }
 
 // openSession makes one connection, and only returns it if the server on the
 // other end takes writes.
-func openSession(ctx context.Context, cfg core.Config, o *options.ClientOptions) (*session, error) {
+func openSession(ctx context.Context, cfg core.Config, o *options.ClientOptions, next options.ContextDialer) (*session, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	ctx, giveUp := context.WithCancelCause(ctx)
+	defer giveUp(nil)
+
 	s := &session{}
-	o.SetMaxPoolSize(1).SetPoolMonitor(&event.PoolMonitor{Event: s.poolEvent})
-	client, err := connect(o)
-	if err != nil {
+	o.SetMaxPoolSize(1).SetMaxConnecting(1).
+		SetPoolMonitor(&event.PoolMonitor{Event: s.poolEvent}).
+		SetServerMonitor(noPrimary(giveUp))
+	var err error
+	if s.client, err = connect(o, next); err != nil {
 		return nil, err
 	}
-	s.client, s.keys = client, collection(cfg, client)
-	if _, err := primary(ctx, client); err != nil {
+	s.keys = collection(cfg, s.client)
+	if _, err := primary(ctx, s.client); err != nil {
+		if cause := context.Cause(ctx); cause != nil {
+			err = cause
+		}
 		s.Close()
 		return nil, err
 	}
+	s.opened.Store(true)
 	return s, nil
 }
 
-func (s *session) Write(ctx context.Context, key, value string) error {
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	s.mu.Lock()
-	broken := s.broken
-	s.cancel = cancel
-	s.mu.Unlock()
-	if broken {
-		return errors.New("the connection is gone")
+// noPrimary calls giveUp as soon as every server has answered, or failed to,
+// and none of them is the primary. The driver on its own waits for one until
+// the context ends and looks again only every 500ms, while the other databases'
+// drivers fail at once and get another try after 100ms.
+func noPrimary(giveUp context.CancelCauseFunc) *event.ServerMonitor {
+	var mu sync.Mutex
+	var servers []event.ServerDescription
+	failed := map[string]error{} // by address
+	check := func() {
+		err := errors.New("none of the servers is the primary")
+		for _, s := range servers {
+			down := failed[s.Addr.String()]
+			switch {
+			case s.Kind == "RSPrimary", s.Kind == "Standalone", s.Kind == "Unknown" && down == nil:
+				return // found it, or this one hasn't answered yet
+			case down != nil:
+				err = down
+			}
+		}
+		giveUp(err)
 	}
+	return &event.ServerMonitor{
+		TopologyDescriptionChanged: func(e *event.TopologyDescriptionChangedEvent) {
+			mu.Lock()
+			defer mu.Unlock()
+			servers = e.NewDescription.Servers
+			check()
+		},
+		ServerHeartbeatFailed: func(e *event.ServerHeartbeatFailedEvent) {
+			mu.Lock()
+			defer mu.Unlock()
+			address, _, _ := strings.Cut(e.ConnectionID, "[") // "host:port[-3]"
+			failed[address] = e.Failure
+			check()
+		},
+	}
+}
 
+func (s *session) Write(ctx context.Context, key, value string) error {
 	res, err := s.keys.ReplaceOne(ctx, bson.D{{Key: "_id", Value: key}},
 		bson.D{{Key: "_id", Value: key}, {Key: "v", Value: value}}, options.Replace().SetUpsert(true))
-	err = confirmed(res, err)
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if err == nil && s.broken {
-		err = errors.New("the connection was replaced during the write")
-	}
-	return err
+	return confirmed(res, err)
 }
 
 // confirmed returns nil only if the database clearly said that it saved the
@@ -102,4 +121,4 @@ func confirmed(res *mongo.UpdateResult, err error) error {
 }
 
 // Close doesn't wait for the server.
-func (s *session) Close() error { return disconnect(s.client) }
+func (s *session) Close() error { return s.client.close() }

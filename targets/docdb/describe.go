@@ -9,7 +9,6 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"go.mongodb.org/mongo-driver/v2/bson"
-	"go.mongodb.org/mongo-driver/v2/mongo"
 
 	"github.com/chrisjacksonn/faultline/internal/core"
 )
@@ -107,7 +106,7 @@ func (t *target) Describe(ctx context.Context) (core.Info, error) {
 
 // command runs a command that only asks the server something.
 func (t *target) command(ctx context.Context, name string, reply any) error {
-	return t.with(ctx, func(c *mongo.Client) error {
+	return t.with(ctx, func(c client) error {
 		return c.Database("admin").RunCommand(ctx, bson.D{{Key: name, Value: 1}}).Decode(reply)
 	})
 }

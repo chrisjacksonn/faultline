@@ -32,6 +32,7 @@ func runOnce(t *testing.T, target core.Target, injector core.Injector) core.Resu
 }
 
 func TestOneRunThroughAFailover(t *testing.T) {
+	t.Parallel()
 	for name, old := range map[string]demotion{"closes its connections": closes, "goes silent": goesSilent} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

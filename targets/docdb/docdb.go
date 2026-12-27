@@ -10,7 +10,6 @@ import (
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/docdb"
 	"go.mongodb.org/mongo-driver/v2/bson"
-	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 
 	"github.com/chrisjacksonn/faultline/internal/core"
@@ -48,9 +47,6 @@ func (t *target) options() (*options.ClientOptions, error) {
 	t.mu.Lock()
 	o.SetHosts(append([]string{t.cfg.Endpoint}, t.hosts...))
 	t.mu.Unlock()
-	if t.dialer != nil {
-		o.SetDialer(t.dialer)
-	}
 	return o, nil
 }
 
@@ -87,7 +83,7 @@ func (t *target) Open(ctx context.Context) (core.Session, error) {
 	if err != nil {
 		return nil, err
 	}
-	s, err := openSession(ctx, t.cfg, o)
+	s, err := openSession(ctx, t.cfg, o, t.dialer)
 	if err != nil {
 		return nil, err // not s, which would be a nil pointer that isn't == nil
 	}
@@ -95,7 +91,7 @@ func (t *target) Open(ctx context.Context) (core.Session, error) {
 }
 
 // with runs one job on a client of its own.
-func (t *target) with(ctx context.Context, job func(*mongo.Client) error) error {
+func (t *target) with(ctx context.Context, job func(client) error) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -103,11 +99,11 @@ func (t *target) with(ctx context.Context, job func(*mongo.Client) error) error 
 	if err != nil {
 		return err
 	}
-	c, err := connect(o)
+	c, err := connect(o, t.dialer)
 	if err != nil {
 		return err
 	}
-	defer disconnect(c)
+	defer c.close()
 	return job(c)
 }
 
@@ -123,7 +119,7 @@ func (t *target) SetUp(ctx context.Context) error {
 			return err
 		}
 	}
-	return t.with(ctx, func(c *mongo.Client) error {
+	return t.with(ctx, func(c client) error {
 		keys := collection(t.cfg, c)
 		if err := keys.Drop(ctx); err != nil {
 			return err
@@ -140,7 +136,7 @@ func (t *target) ReadBack(ctx context.Context, keys []string) (map[string]string
 		Key   string `bson:"_id"`
 		Value string `bson:"v"`
 	}
-	err := t.with(ctx, func(c *mongo.Client) error {
+	err := t.with(ctx, func(c client) error {
 		before, err := primary(ctx, c)
 		if err != nil {
 			return err

@@ -5,7 +5,6 @@ import (
 	"errors"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
-	"go.mongodb.org/mongo-driver/v2/mongo"
 )
 
 // hello is what a server says about itself.
@@ -17,7 +16,7 @@ type hello struct {
 }
 
 // primary asks the server that the driver takes for the primary whether it is.
-func primary(ctx context.Context, c *mongo.Client) (hello, error) {
+func primary(ctx context.Context, c client) (hello, error) {
 	var h hello
 	if err := c.Database("admin").RunCommand(ctx, bson.D{{Key: "hello", Value: 1}}).Decode(&h); err != nil {
 		return hello{}, err

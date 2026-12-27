@@ -52,6 +52,7 @@ func fireAndProve(t *testing.T, f *failover, within time.Duration) (string, erro
 }
 
 func TestAFailoverThatWorks(t *testing.T) {
+	t.Parallel()
 	f, db, api := prepared(t)
 	note, err := fireAndProve(t, f, 5*time.Second)
 	if err != nil {
@@ -74,6 +75,7 @@ func TestAFailoverThatWorks(t *testing.T) {
 }
 
 func TestAFailoverThatNeverHappens(t *testing.T) {
+	t.Parallel()
 	f, _, api := prepared(t)
 	api.failover = func() error { api.event(started); return nil }
 	note, err := fireAndProve(t, f, time.Second)
@@ -102,6 +104,7 @@ func TestAFailoverThatUndoesItself(t *testing.T) {
 
 // AWS's events can go missing. The database's own answer is enough.
 func TestAFailoverWithoutEvents(t *testing.T) {
+	t.Parallel()
 	f, db, api := prepared(t)
 	api.failover = func() error { db.failover(answers147); return nil }
 	note, err := fireAndProve(t, f, 5*time.Second)

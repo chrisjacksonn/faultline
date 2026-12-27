@@ -36,6 +36,7 @@ func open(t *testing.T, target core.Target) core.Session {
 }
 
 func TestTheWriterFindsTheNewPrimary(t *testing.T) {
+	t.Parallel()
 	for name, old := range map[string]demotion{
 		"closes its connections": closes,
 		"answers 147":            answers147,
@@ -115,11 +116,16 @@ func TestOpenNeedsAPrimary(t *testing.T) {
 	c.writer = "nobody"
 	target := onCluster(c)
 	target.cfg.Endpoint = instanceA // the address still leads somewhere
-	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
+	start := time.Now()
 	if s, err := target.Open(ctx); err == nil {
 		s.Close()
 		t.Error("Open worked although no instance takes writes")
+	}
+	// It doesn't sit out the deadline, so writers get to try again soon.
+	if took := time.Since(start); took > 500*time.Millisecond {
+		t.Errorf("Open took %s to give up", took)
 	}
 }
 
@@ -129,5 +135,26 @@ func TestReadBackNoticesThatThePrimaryMoved(t *testing.T) {
 	c.onFind = func() { c.failover(answers10107) }
 	if got, err := target.ReadBack(t.Context(), []string{"k"}); err == nil || got != nil {
 		t.Errorf("got %v, %v from a read that the primary moved during", got, err)
+	}
+}
+
+// Given a moment, the driver would connect again by itself and confirm the next
+// write as if nothing had happened.
+func TestADroppedConnectionIsNeverReplaced(t *testing.T) {
+	t.Parallel()
+	c := newCluster(t)
+	s := open(t, onCluster(c))
+	if err := write(t, s, "k", "before"); err != nil {
+		t.Fatal(err)
+	}
+	c.drop(instanceA)
+	time.Sleep(3 * heartbeat) // long enough for the driver to see the server again
+	for range 2 {
+		if err := write(t, s, "k", "after"); err == nil {
+			t.Fatal("confirmed, so the driver reconnected")
+		}
+	}
+	if values, _ := c.mostSent(); values != 1 {
+		t.Errorf("%d different writes arrived, want only the first", values)
 	}
 }

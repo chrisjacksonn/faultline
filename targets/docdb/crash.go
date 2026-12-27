@@ -11,7 +11,6 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/docdb"
 	"github.com/aws/aws-sdk-go-v2/service/docdb/types"
-	"go.mongodb.org/mongo-driver/v2/mongo"
 )
 
 const (
@@ -54,7 +53,7 @@ func (f *failover) ask(ctx context.Context) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, askTimeout)
 	defer cancel()
 	var name string
-	err := f.target.with(ctx, func(c *mongo.Client) error {
+	err := f.target.with(ctx, func(c client) error {
 		h, err := primary(ctx, c)
 		f.target.remember(h)
 		name = instanceName(h.Me)

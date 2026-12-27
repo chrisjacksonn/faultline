@@ -140,6 +140,7 @@ func healthy(t *testing.T, target core.Target) error {
 }
 
 func TestHealthyNeedsTheWholeCluster(t *testing.T) {
+	t.Parallel()
 	for want, breakIt := range map[string]func(*cluster, *fakeAWS){
 		"":                                   func(*cluster, *fakeAWS) {},
 		"the cluster, which is failing-over": func(_ *cluster, a *fakeAWS) { a.clusterStatus = "failing-over" },

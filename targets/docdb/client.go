@@ -34,7 +34,11 @@ func clientOptions(cfg core.Config) (*options.ClientOptions, error) {
 		SetWriteConcern(writeconcern.Majority()).
 		SetReadPreference(readpref.Primary()).
 		SetHeartbeatInterval(heartbeat).
-		SetConnectTimeout(connectTimeout)
+		SetConnectTimeout(connectTimeout).
+		// Asking who's primary then takes one connection to each server, not two.
+		SetServerMonitoringMode(options.ServerMonitoringModePoll).
+		// No web request in the middle of connecting.
+		SetDisableOCSPEndpointCheck(true)
 
 	// DocumentDB is a replica set, and the driver has to know that to follow the
 	// primary. A direct connection can stay on the old primary for good. Off AWS
@@ -60,14 +64,24 @@ func clientOptions(cfg core.Config) (*options.ClientOptions, error) {
 	return o, nil
 }
 
-// connect makes a client. It doesn't wait for the server, the first command does.
-func connect(o *options.ClientOptions) (*mongo.Client, error) {
-	return mongo.Connect(o)
+// client is a driver client together with the dialer that made its connections.
+type client struct {
+	*mongo.Client
+	dialer *dialer
 }
 
-// disconnect closes a client without waiting for the server: with a context that
-// has already ended, the driver drops its connections without saying goodbye.
-func disconnect(c *mongo.Client) error {
+// connect makes a client. It doesn't wait for the server, the first command
+// does. next is nil except in tests.
+func connect(o *options.ClientOptions, next options.ContextDialer) (client, error) {
+	d := newDialer(next)
+	c, err := mongo.Connect(o.SetDialer(d))
+	return client{c, d}, err
+}
+
+// close doesn't wait for the server: the connections are shut first, and with a
+// context that has already ended the driver doesn't try to say goodbye.
+func (c client) close() error {
+	c.dialer.Close()
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	if err := c.Disconnect(ctx); !errors.Is(err, context.Canceled) {
@@ -77,6 +91,6 @@ func disconnect(c *mongo.Client) error {
 }
 
 // collection is where the keys are kept.
-func collection(cfg core.Config, c *mongo.Client) *mongo.Collection {
+func collection(cfg core.Config, c client) *mongo.Collection {
 	return c.Database(cmp.Or(cfg.Database, "faultline")).Collection("faultline")
 }

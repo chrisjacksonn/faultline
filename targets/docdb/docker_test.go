@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
-	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/writeconcern"
 
 	"github.com/chrisjacksonn/faultline/internal/core"
@@ -114,7 +113,7 @@ func TestAServerThatSaysNo(t *testing.T) {
 	if err := target.SetUp(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	err := target.with(t.Context(), func(c *mongo.Client) error {
+	err := target.with(t.Context(), func(c client) error {
 		keys := collection(target.cfg, c)
 		return keys.Database().RunCommand(t.Context(), bson.D{
 			{Key: "collMod", Value: keys.Name()},
@@ -138,7 +137,7 @@ func TestAWriteNobodyConfirmed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s, err := openSession(t.Context(), cfg, o.SetWriteConcern(writeconcern.Unacknowledged()))
+	s, err := openSession(t.Context(), cfg, o.SetWriteConcern(writeconcern.Unacknowledged()), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

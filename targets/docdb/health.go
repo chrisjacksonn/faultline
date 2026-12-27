@@ -29,7 +29,7 @@ func (t *target) Healthy(ctx context.Context) error {
 			return err
 		}
 	}
-	return t.with(ctx, func(c *mongo.Client) error {
+	return t.with(ctx, func(c client) error {
 		h, err := primary(ctx, c)
 		if err != nil {
 			return err
@@ -46,7 +46,7 @@ func (t *target) Healthy(ctx context.Context) error {
 }
 
 // replicaKeepsUp writes a new value and waits until the replica has it.
-func (t *target) replicaKeepsUp(ctx context.Context, c *mongo.Client) error {
+func (t *target) replicaKeepsUp(ctx context.Context, c client) error {
 	db := collection(t.cfg, c).Database()
 	filter := bson.D{{Key: "_id", Value: "health"}}
 	now := time.Now().Format(time.RFC3339Nano)
