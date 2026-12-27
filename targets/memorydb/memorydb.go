@@ -6,7 +6,11 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"sync"
+
+	"github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/service/memorydb"
 
 	"github.com/chrisjacksonn/faultline/internal/core"
 )
@@ -14,6 +18,10 @@ import (
 // Target is one MemoryDB cluster.
 type Target struct {
 	cfg core.Config
+	aws memoryDB // nil when it isn't on AWS, and then nothing calls AWS
+
+	// ask finds out a node's role. Tests that have no server replace it.
+	ask func(ctx context.Context, addr string) (role, error)
 
 	mu    sync.Mutex
 	addrs []string // of every node
@@ -21,13 +29,52 @@ type Target struct {
 
 // New is this target's core.NewFunc.
 func New(ctx context.Context, cfg core.Config) (core.Target, map[core.CrashType]core.Injector, error) {
-	return nil, nil, errors.New("the memorydb target isn't built yet")
+	var api memoryDB
+	if cfg.Region != "" {
+		login, err := config.LoadDefaultConfig(ctx, config.WithRegion(cfg.Region))
+		if err != nil {
+			return nil, nil, err
+		}
+		api = memorydb.NewFromConfig(login)
+	}
+	t, err := connect(ctx, cfg, api)
+	if err != nil {
+		return nil, nil, err
+	}
+	return t, map[core.CrashType]core.Injector{}, nil
+}
+
+// connect finds the nodes. On AWS it asks for them, and off AWS they're listed
+// in the config.
+func connect(ctx context.Context, cfg core.Config, api memoryDB) (*Target, error) {
+	t := &Target{cfg: cfg, aws: api}
+	t.ask = t.askRole
+	if api == nil {
+		if cfg.IDs["nodes"] == "" {
+			return nil, errors.New(`off AWS, IDs["nodes"] has to list the address of every node`)
+		}
+		t.addrs = strings.Split(cfg.IDs["nodes"], ",")
+		return t, nil
+	}
+	if cfg.IDs["cluster"] == "" {
+		return nil, errors.New(`IDs["cluster"] has to hold the cluster name`)
+	}
+	if _, err := t.nodes(ctx); err != nil {
+		return nil, err
+	}
+	return t, nil
 }
 
 func (t *Target) addresses() []string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return slices.Clone(t.addrs)
+}
+
+func (t *Target) setAddresses(addrs []string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.addrs = addrs
 }
 
 // Open makes one writer's connection to whichever node is the primary now.
@@ -38,3 +85,6 @@ func (t *Target) Open(ctx context.Context) (core.Session, error) {
 	}
 	return c, nil
 }
+
+// Close has nothing to do, because every call closes what it opened.
+func (t *Target) Close() error { return nil }

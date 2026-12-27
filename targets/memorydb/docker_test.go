@@ -14,6 +14,7 @@ import (
 
 	"github.com/chrisjacksonn/faultline/internal/core"
 	"github.com/chrisjacksonn/faultline/internal/dockertest"
+	"github.com/chrisjacksonn/faultline/internal/targettest"
 )
 
 const image = "valkey/valkey:8-alpine"
@@ -101,7 +102,9 @@ func (s *shard) waitHealthy(t *testing.T) {
 
 // target makes a Target that reaches the servers at these addresses.
 func target(addrs ...string) *Target {
-	return &Target{cfg: core.Config{Target: "memorydb", Setup: "default"}, addrs: addrs}
+	t := &Target{cfg: core.Config{Target: "memorydb", Setup: "default"}, addrs: addrs}
+	t.ask = t.askRole
+	return t
 }
 
 func TestOpenFindsThePrimary(t *testing.T) {
@@ -174,5 +177,58 @@ func TestSetUp(t *testing.T) {
 	}
 	if got := cli(s.nodes[0], "dbsize"); got != "1" {
 		t.Error("SetUp emptied a database that it refused")
+	}
+}
+
+func TestSharedChecks(t *testing.T) {
+	// The checks reach one address through a proxy, so this cluster is one node.
+	s := server(t, "", "")
+	cli(s, "cluster", "addslotsrange", "0", "16383")
+	eventually(t, "waiting for the cluster", func(context.Context) error {
+		if info := cli(s, "cluster", "info"); !strings.Contains(info, "cluster_state:ok") {
+			return errors.New(info)
+		}
+		return nil
+	})
+	targettest.Run(t, targettest.Server{
+		Addr: s.Addr(),
+		Connect: func(t *testing.T, addr string) core.Target {
+			tg, _, err := New(t.Context(), core.Config{Target: "memorydb", Setup: "default", IDs: map[string]string{"nodes": addr}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return tg
+		},
+	})
+}
+
+func TestHealthy(t *testing.T) {
+	s := startShard(t)
+	tg := target(s.nodes[0].Addr(), s.nodes[1].Addr())
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	if err := tg.Healthy(ctx); err != nil {
+		t.Fatal(err)
+	}
+	s.nodes[1].Kill()
+	if err := tg.Healthy(ctx); err == nil {
+		t.Error("healthy without a replica")
+	}
+	s.nodes[1].Restart()
+	s.waitHealthy(t)
+	eventually(t, "healthy after the replica came back", tg.Healthy)
+}
+
+func TestDescribe(t *testing.T) {
+	s := startShard(t)
+	tg := target(s.nodes[0].Addr(), s.nodes[1].Addr())
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	info, err := tg.Describe(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(info.Engine, "valkey 8.") || info.Settings["maxmemory_policy"] != "noeviction" || info.Price != (core.Price{}) {
+		t.Errorf("described as %+v", info)
 	}
 }
