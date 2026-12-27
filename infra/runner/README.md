@@ -25,7 +25,7 @@ A test that mocks the AWS provider has to give it three availability zones.
 - **Starting a batch:** one command that can be sent with `aws ssm send-command` and returns straight away. The batch keeps going when the session ends, and a batch that was cut off by a restart of the server isn't started again by itself. Several can run side by side, one per database in the stack.
 - **Watching a batch:** one command that shows the latest progress lines.
 - **Logs in S3:** finished logs and results are copied to the bucket within a minute, and once more when a batch ends. A log that's still being written isn't copied. Before a batch starts, what the bucket holds under its name is copied back, so that a new server carries on with new run numbers and replaces nothing. The README says how to copy them to a laptop, which has to happen often, because AWS blocks S3 if the spending limit is reached.
-- **Permissions:** the server may read its own parameters, write to its own bucket, read and move the tags of its own stack, and make the calls in `crash_policy`. Nothing else.
+- **Permissions:** the server may read its own parameters, use its own bucket, read and move the tags of its own stack, and make the calls in `crash_policy`. Nothing else.
 - **Tags:** the provider in each database folder sets `project`, `stack` and `delete-after` on everything. This module has to leave nothing untagged, including the disk.
 - **Going away:** `terraform destroy` works first time, with files in the bucket.
 
@@ -40,14 +40,14 @@ aws ssm send-command --instance-ids ID --document-name AWS-RunShellScript \
   --parameters 'commands=["faultline-start main --target aurora --setup default --crash failover --count 25"]'
 ```
 
-The command's output says if it couldn't be started. A batch that starts and gives up at once, for example over a database name that isn't in the stack, only shows in the journal, so look there once. The rest happens on the server, where `aws ssm start-session --target ID` and `sudo -i` give a shell:
+The command's output says if it couldn't be started. A batch that starts and gives up at once, for example over a database name that isn't in the stack, only shows in the journal, so look there once. The rest happens on the server, where `aws ssm start-session --target ID` and `sudo -i` give a shell. `start-session` needs AWS's Session Manager plugin, which is installed separately from the `aws` command.
 
 ```
 journalctl -u 'batch-*' -n 20 --no-pager   # latest progress
 systemctl stop batch-main                  # end the current run cleanly and stop
 ```
 
-Copy the logs and results to your laptop after every batch, and during long ones. AWS blocks S3 if the spending limit is reached, and `terraform destroy` deletes the bucket.
+Copy the logs and results to your laptop after every batch, and during long ones. AWS blocks S3 if the spending limit is reached, and `terraform destroy` deletes the bucket. The cleanup deletes it as well, along with the rest of the stack, 4 hours after the last finished crash. So a batch that ends in the evening and isn't copied has no logs in the morning.
 
 ```
 aws s3 sync s3://BUCKET/runs runs-from-aws/BUCKET
@@ -57,6 +57,7 @@ A stack that's put up again has a new bucket, and numbers its runs from 1 again.
 
 - A new binary needs `make runner` and `terraform apply`. The next batch picks it up.
 - A change in `server/` replaces the server on the next apply, which ends whatever is running. A newer Amazon Linux image doesn't. The next batch gets the earlier runs back from the bucket and numbers its own after them.
+- Every stack makes a VPC of its own, and AWS allows 5 VPCs in a region unless you ask for more. A default VPC counts too, so expect the fifth stack at the same time to be refused.
 - After a restart of the server, start the batch again with the same name. The log that was cut off is only copied once that has happened, because faultline judges it first.
 
 ## How we'll know it works
@@ -71,7 +72,7 @@ A stack that's put up again has a new bucket, and numbers its runs from 1 again.
 ## What only a real account can show
 
 - That the server comes up, runs its user data and appears in Session Manager with these permissions.
-- That the real `aws` command downloads the binary and copies only what `faultline-sync` means it to.
+- That the real `aws` command downloads the binary, copies only what `faultline-sync` means it to, and brings the earlier runs back to a new server.
 - That every service accepts the runner's condition on the `stack` tag, so that a finished crash moves `delete-after` on the whole stack. Check the tags after the first crash. If one is refused, faultline stops the batch and says so.
 - That `send-command` finds `faultline-start` and the batch keeps going after the command is over.
 - That everything is tagged, including the disk and the network interface. The default route table, network ACL and security group that come with a VPC have no tags: nothing uses them, and they go with the VPC.
