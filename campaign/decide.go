@@ -44,7 +44,7 @@ func decide(_ context.Context, args []string, stdout io.Writer) error {
 		}
 	}
 
-	d := core.Decide(unrecordedAsKept(sides[0]), unrecordedAsKept(sides[1]))
+	d := core.Decide(sides[0], sides[1])
 	// A lost write is enough for GO. STOP says that both were measured and are
 	// alike, which takes at least one valid run of each.
 	for i, side := range sides {
@@ -101,20 +101,6 @@ func decide(_ context.Context, args []string, stdout io.Writer) error {
 	}
 	fmt.Fprintf(stdout, "\nGO means that a confirmed write was lost, or that one middle failover downtime is at least %d times the other. Lost writes count every crash type, downtime only failovers.\n", core.GoRatio)
 	return nil
-}
-
-// unrecordedAsKept copies the runs for core.Decide, which warns that AWS
-// doesn't promise to keep writes wherever Kept is false. Without a page there's
-// nothing to claim either way, so those runs are marked as kept, which changes
-// nothing but that warning.
-func unrecordedAsKept(results []core.Result) []core.Result {
-	out := slices.Clone(results)
-	for i := range out {
-		if out[i].Run.Info.Promise.Source == "" {
-			out[i].Run.Info.Promise.Kept = true
-		}
-	}
-	return out
 }
 
 // printed gives the two middle downtimes in words. Right at the limit, rounding

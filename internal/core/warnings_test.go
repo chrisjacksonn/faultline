@@ -41,8 +41,13 @@ func TestWarnings(t *testing.T) {
 			"another answer for aurora/default and elasticache/redis alone"},
 		"other ways to find the new server": {aurora, runs(3, "elasticache", "redis", 30*sec, func(r *Result) { r.Run.Info.Finds = "asks every node for its role" }),
 			"aurora looks up the endpoint again; elasticache asks every node for its role"},
-		"lost what nobody promised to keep": {aurora, runs(1, "elasticache", "redis", 30*sec, func(r *Result) { r.Judged.Lost = 2 }), "doesn't promise to keep"},
-		"lost what AWS promised to keep":    {aurora, runs(1, "docdb", "default", 30*sec, func(r *Result) { r.Judged.Lost, r.Run.Info.Promise.Kept = 2, true }), ""},
+		"lost what nobody promised to keep": {aurora, runs(1, "elasticache", "redis", 30*sec, func(r *Result) {
+			r.Judged.Lost, r.Run.Info.Promise = 2, Promise{Source: "https://docs.aws.amazon.com/"}
+		}), "doesn't promise to keep"},
+		"lost what AWS promised to keep": {aurora, runs(1, "docdb", "default", 30*sec, func(r *Result) {
+			r.Judged.Lost, r.Run.Info.Promise = 2, Promise{Kept: true, Source: "https://docs.aws.amazon.com/"}
+		}), ""},
+		"lost, and nobody recorded a promise": {aurora, runs(1, "docdb", "default", 30*sec, func(r *Result) { r.Judged.Lost = 2 }), ""},
 		"missing in a stuck run": {aurora, append(runs(3, "docdb", "default", 30*sec, nil), runs(1, "docdb", "bad", 0, func(r *Result) { r.Outcome, r.Judged, r.Missing = Stuck, nil, 4 })...),
 			"look at their logs: docdb-bad"},
 		"nobody noticed": {aurora, runs(7, "docdb", "default", 30*sec, func(r *Result) { r.Judged.Untouched = 1 }), "and 2 more"},

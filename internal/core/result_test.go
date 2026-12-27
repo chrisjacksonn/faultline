@@ -64,6 +64,17 @@ func TestTable(t *testing.T) {
 	}
 }
 
+// TestTableKeepsThePromise has a first run whose log broke off before it said
+// anything about the database. The runs after it know what AWS promises.
+func TestTableKeepsThePromise(t *testing.T) {
+	runs := []Result{other("a", Failover, Invalid), result("a", Failover, 0, sec), result("a", Failover, 0, sec)}
+	promise := Promise{Kept: true, Source: "https://docs.aws.amazon.com/"}
+	runs[1].Run.Info.Promise, runs[2].Run.Info.Promise = promise, promise
+	if got := Table(runs)[0].Promise; got != promise {
+		t.Errorf("the promise in the table is %+v, want %+v", got, promise)
+	}
+}
+
 // TestDecide is rule 3: go only if a confirmed write was lost, or if one median
 // failover downtime is at least twice the other.
 func TestDecide(t *testing.T) {

@@ -45,7 +45,7 @@ func warnings(sides [2][]Result, d Decision) (out []string) {
 		case r.Outcome != Valid && r.Missing > 0:
 			unclear = append(unclear, r.Run.ID)
 		case r.Judged == nil:
-		case r.Judged.Lost > 0 && !r.Run.Info.Promise.Kept:
+		case r.Judged.Lost > 0 && r.Run.Info.Promise.Source != "" && !r.Run.Info.Promise.Kept:
 			lossy = append(lossy, r.Run.ID)
 		}
 		if r.Judged != nil && r.Judged.Untouched > 0 {

@@ -53,7 +53,7 @@ type Info struct {
 type Promise struct {
 	Kept   bool   `json:"kept"`             // AWS says that it's safe
 	Words  string `json:"words,omitempty"`  // in AWS's own words
-	Source string `json:"source,omitempty"` // the page that says so
+	Source string `json:"source,omitempty"` // the page that says so; without one there's nothing to claim either way
 }
 
 // Price is what a setup costs in US dollars, at list price.

@@ -133,3 +133,65 @@ func TestReportPointsAtRunsToLookAt(t *testing.T) {
 		t.Errorf("there's nothing to look at, but:\n%s", fine)
 	}
 }
+
+// DESIGN.md says that a late write is reported but isn't lost.
+func TestReportShowsLateWrites(t *testing.T) {
+	r := made("elasticache", "redis", 1, core.Valid, 5*sec, 0)
+	r.Judged.Late = 37
+	got := command(t, "report", saved(t, r))
+	if want := "- elasticache redis, Failover: 37 late writes"; !strings.Contains(got, want) {
+		t.Errorf("no %q in:\n%s", want, got)
+	}
+}
+
+// A batch refuses to mix settings, but a report of two folders can.
+func TestReportSaysWhenSettingsDiffer(t *testing.T) {
+	first := made("aurora", "default", 1, core.Valid, 5*sec, 0)
+	second := made("aurora", "default", 2, core.Valid, 25*sec, 0)
+	second.Run.Settings.WriteTimeout = 20 * time.Second
+	const warning = "didn't all use the same settings"
+	if got := command(t, "report", saved(t, first), saved(t, second)); !strings.Contains(got, warning) {
+		t.Errorf("one run waited 1 second for a write and one 20, but:\n%s", got)
+	}
+	if got := command(t, "report", saved(t, first)); strings.Contains(got, warning) {
+		t.Errorf("there's only one run, but:\n%s", got)
+	}
+}
+
+// Leaving a folder out would change the numbers without saying so.
+func TestReportSkipsNoFolder(t *testing.T) {
+	good := saved(t, made("aurora", "default", 1, core.Valid, 5*sec, 0))
+	// Results that are a link to another disk are read like any others.
+	linked := saved(t, made("aurora", "default", 2, core.Stuck, 0, 0))
+	moved := filepath.Join(t.TempDir(), "elsewhere")
+	if err := os.Rename(filepath.Join(linked, "results"), moved); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(moved, filepath.Join(linked, "results")); err != nil {
+		t.Fatal(err)
+	}
+	if got := command(t, "report", good, linked); !strings.Contains(got, "aurora-default-failover-0002, stuck") {
+		t.Errorf("the linked results are missing:\n%s", got)
+	}
+	// A link further down isn't followed, so it has to be refused.
+	inside := t.TempDir()
+	if err := os.Symlink(moved, filepath.Join(inside, "more")); err != nil {
+		t.Fatal(err)
+	}
+	for name, folder := range map[string]string{"it's empty": t.TempDir(), "it has a link to a folder in it": inside} {
+		if code, out, _ := cli(t.Context(), Parts{}, "report", good, folder); code != 1 || out != "" {
+			t.Errorf("%s: exit %d with:\n%s", name, code, out)
+		}
+	}
+}
+
+// A run that broke before it began knows nothing about the database, and it
+// mustn't hide what the other runs of its row recorded.
+func TestReportTakesThePromiseFromAnyRun(t *testing.T) {
+	broken := made("aurora", "default", 1, core.Invalid, 0, 0)
+	fine := made("aurora", "default", 2, core.Valid, 5*sec, 0)
+	fine.Run.Info.Promise = core.Promise{Kept: true, Source: "https://docs.aws.amazon.com/kept"}
+	if got := command(t, "report", saved(t, broken, fine)); !strings.Contains(got, "[yes](https://docs.aws.amazon.com/kept)") {
+		t.Errorf("a valid run knows what AWS promises, but:\n%s", got)
+	}
+}

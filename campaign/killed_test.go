@@ -102,3 +102,27 @@ func unzip(t *testing.T, path string) {
 		t.Fatal(err)
 	}
 }
+
+// The tool can die during a run without the batch ever being started again.
+// Then the log is all there is, and the report still has to show the run.
+func TestReportShowsALogWithoutAResult(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		out := t.TempDir()
+		if code, _, errs := cli(t.Context(), pretend(), "run", "--count", "2", "--out", out); code != 0 {
+			t.Fatal(errs)
+		}
+		const killed = "fake-default-failover-0002"
+		if err := os.Remove(filepath.Join(out, "results", "fake-default-failover", killed+".json")); err != nil {
+			t.Fatal(err)
+		}
+		want := "- " + killed + ": no result, log " + killed + ".jsonl.gz"
+		if got := command(t, "report", out); !strings.Contains(got, want) || strings.Contains(got, "0001: no result") {
+			t.Errorf("want only %q, in:\n%s", want, got)
+		}
+		unzip(t, filepath.Join(out, "logs", killed+".jsonl"))
+		if got := command(t, "report", out); strings.Count(got, killed+": no result") != 1 {
+			t.Errorf("the log isn't compressed yet, and:\n%s", got)
+		}
+	})
+}

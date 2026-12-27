@@ -132,8 +132,12 @@ func Table(results []Result) []Row {
 		k := key{r.Run.Target, r.Run.Setup, r.Run.Crash}
 		row := rows[k]
 		if row == nil {
-			row = &Row{Target: k.target, Setup: k.setup, Crash: k.crash, Promise: r.Run.Info.Promise}
+			row = &Row{Target: k.target, Setup: k.setup, Crash: k.crash}
 			rows[k] = row
+		}
+		// A run whose log broke off early doesn't know what AWS promises.
+		if row.Promise.Source == "" {
+			row.Promise = r.Run.Info.Promise
 		}
 		row.CostUSD += r.CostUSD
 		if r.Outcome != Valid && r.Missing > 0 {
