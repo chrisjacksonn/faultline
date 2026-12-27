@@ -23,16 +23,16 @@ So the most is 35 crashes a day, however many clusters there are.
 
 ## What it must do
 
-- **Write:** `SET key value`, with no expiry, on a plain go-redis connection from `Conn()`, never a `ClusterClient`. `MaxRetries` at -1, `DialerRetries` at 1 (0 means 5), and `ContextTimeoutEnabled` on, or deadlines are ignored.
-- **Finding the primary:** ask each node for its `ROLE`. The AWS API doesn't say who the primary is in cluster mode, and the configuration endpoint can lead to a dead node. Twenty writers share one lookup, so they don't flood a small server that's still starting. A replaced node keeps its name and gets a new IP address.
+- **Write:** `SET key value`, with no expiry, on a plain go-redis connection from `Conn()`, never a `ClusterClient`. `MaxRetries` at -1, `DialerRetries` at 1 (0 means 5), and `ContextTimeoutEnabled` on, or deadlines are ignored. Each client also gets a dialer that works once, because after a failed dial go-redis starts dialling again in the background whatever `DialerRetries` says.
+- **Finding the primary:** ask each node for its `ROLE`. The AWS API doesn't say who the primary is in cluster mode, and the configuration endpoint can lead to a dead node. Twenty writers share one lookup, so they don't flood a small server that's still starting. A replaced node keeps its name and gets a new IP address. An old primary that was cut off can go on calling itself the primary, so a node with a lower config epoch than one seen before isn't believed.
 - **`SetUp`** empties it, and refuses to run unless `maxmemory_policy` is `noeviction` and the durability that's really in effect is what the setup says.
 - **Reading back:** a pipeline of `GET`s, because `MGET` refuses keys in different slots.
 - **Counting:** `internal/limit` counts both crash types. On AWS, `Prepare` also looks at what the account really did in the last 24 hours, with CloudTrail for `TestFailover` and `ListExperiments` for FIS, because the file disappears with the server.
 - **Power cut:** 3 minutes, not 1. AWS measured that the power goes 42 to 74 seconds after the experiment starts, so a 1 minute cut can be over before it does anything. There's one template per zone, and `Prepare` picks the zone that the primary is in right now.
-- **Proof:** the other node now says that it's the primary. Compare with the node from just before, because the two take turns. An experiment that says `completed` proves nothing.
+- **Proof:** the other node now says that it's the primary. Compare with the node from just before, because the two take turns. An experiment that says `completed` proves nothing. For a power cut, a promotion that is already there when the command has only just been sent doesn't count: the power takes most of a minute to go, so the cut will miss that primary.
 - **Healthy:** the group and both nodes are `available`, both answer, one is the primary and the other a replica whose link is up, and they're in different zones. A node can take 10 minutes to answer again after AWS already says `available`.
-- **Terraform:** any number of clusters in one stack, given as a map from a name to a setup, so that several can run side by side. TLS on. Our own parameter groups, because the default one evicts keys. The FIS templates pick a cluster by a tag that only that cluster has.
-- **Price:** for each setup's two nodes, plus $0.30 for every power cut.
+- **Terraform:** any number of clusters in one stack, given as a map from a name to a setup, so that several can run side by side. TLS on. Our own parameter groups, because the default one evicts keys. The FIS templates pick a cluster by a tag that only that cluster has. There are no backups or automatic upgrades, and maintenance is on Mondays from 18:00 to 19:00 UTC.
+- **Price:** for each setup's two nodes and one runner per hour, plus $0.30 for every power cut.
 
 ## How we'll know it works
 
@@ -41,3 +41,14 @@ So the most is 35 crashes a day, however many clusters there are.
 - The number of commands that the server counts matches what was sent, so nothing retries in secret.
 - With a pretend AWS: a failover that works, one that never happens, a power cut in the wrong zone, an experiment that fails after it started, and both limits.
 - One whole run with `campaign.RunOnce` against the containers is valid.
+
+## What only a real account can show
+
+- That the IAM policies are enough, that `terraform apply` twice changes nothing, and that `terraform destroy` works first time.
+- That `TestFailover` and the power cut work on clusters with `async` or `sync` durability.
+- That a failover raises the config epoch, as it does in open source Redis and Valkey.
+- What the old primary does while it's cut off, and whether it goes on confirming writes.
+- Which errors the 16th `TestFailover` and the 21st power cut get.
+- How long a node takes to answer again after each crash, in cluster mode. AWS only measured it without.
+- That the certificate matches the node names, and that `INFO` shows `maxmemory_policy` and the version.
+- The wording of the failover events.
