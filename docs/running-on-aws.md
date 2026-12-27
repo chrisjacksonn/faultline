@@ -21,7 +21,9 @@ the runner. Together they're a stack.
   Injection Service, and it doesn't allow the Aurora and MySQL setups used here.
 - Set a monthly spend limit before anything is running, if your account offers one.
   AWS stops everything in the project when it's reached, also a test that is
-  halfway. The limit is a safety net, and not a way to turn things off.
+  halfway. The limit is a safety net, and not a way to turn things off. Leave its three early
+  cost controls unticked. They go by a forecast, and can refuse new servers or pause a
+  running database days before the limit.
 - Every runner uses 2 vCPUs, and a new account often starts with 5, which is enough for
   two databases at a time. Ask for more on the first day (below), because it can take a
   couple of days.
@@ -70,6 +72,9 @@ the same in us-east-2.
 | ElastiCache, one small cluster | 0.05 to 0.06 | 0.30 per power cut |
 | ElastiCache, one large cluster | 0.26 to 0.31 | 0.30 per power cut |
 
+ElastiCache bills every started hour in full, and MemoryDB's guide says the same. The
+others go by the second, with at least 10 minutes.
+
 One crash sends about 40,000 writes, so on Aurora those cost less than a cent. What
 costs money is time, above all a stack that somebody forgot.
 
@@ -98,8 +103,9 @@ aws ssm put-parameter --name /faultline/try/me --type String --value x \
 bin/faultline sweep
 ```
 
-`sweep` lists it as past its deadline. Within 15 minutes the Lambda removes it, and
-then this has to answer `ParameterNotFound`:
+`sweep` lists it as past its deadline. A new tag can take a few minutes to show up, so run it
+again if it isn't there yet. Within 15 minutes the Lambda removes the parameter, and then this
+has to answer `ParameterNotFound`:
 
 ```
 aws ssm get-parameter --name /faultline/try/me
@@ -120,7 +126,8 @@ server=$(terraform -chdir=targets/$stack/terraform output -json runner | jq -r .
 bucket=$(terraform -chdir=targets/$stack/terraform output -json runner | jq -r .log_bucket)
 ```
 
-`stack` is `aurora`, `mysql`, `docdb`, `memorydb` or `elasticache`. The stack has 4
+`stack` is `aurora`, `mysql`, `docdb`, `memorydb` or `elasticache`. The `apply` usually takes
+5 to 15 minutes, because AWS needs that long to make a database. The stack has 4
 hours to live from the moment of the apply, and every finished crash starts those 4
 hours again, unless the database got stuck. Then the cleanup deletes all of it, also the
 bucket with the logs. So copy the results (step 4) before that. For a night, step 4 has a
@@ -144,7 +151,8 @@ server=$(terraform -chdir=targets/$stack/terraform output -json runner | jq -r .
 bucket=$(terraform -chdir=targets/$stack/terraform output -json runner | jq -r .log_bucket)
 ```
 
-Steps 3 and 5 also need `on_server`, so paste that in again as well.
+Steps 3 and 5 and the loop for a night in step 4 also need `on_server`, so paste that in again
+as well.
 
 If copying the results says `NoSuchBucket`, the cleanup has deleted the stack. The next
 `apply` makes a new server and a new bucket, so run the last two lines again after it.
@@ -222,6 +230,22 @@ limit stops it, copy the results and take it down.
 same stack carries on up to that number, and does nothing once it's reached. A new stack
 starts from 0, so give it only what's still missing.
 
+**Before the first power cut** on a new stack, AWS can look for the cluster without cutting
+anything. It's free, but the tool counts it as one of the day's 20:
+
+```
+aws fis list-experiment-templates --query 'experimentTemplates[].[id,description]' --output text
+aws fis start-experiment --experiment-template-id EXT... --experiment-options actionsMode=skip-all \
+  --query experiment.id --output text
+aws fis get-experiment --id EXP... --query experiment.state
+aws fis list-experiment-resolved-targets --experiment-id EXP...
+```
+
+The first line lists one experiment for each cluster and zone. Put its `EXT...` in the second,
+and the `EXP...` that comes back in the last two. The state has to become `completed`, and the
+last line has to name that one cluster. If it's `failed` and names nothing, no node of the
+cluster is in that zone. They're in two of the three, so try the next one.
+
 Don't test while AWS backs a database up or may restart it for maintenance. All times are
 in UTC:
 
@@ -231,6 +255,13 @@ in UTC:
 | `elasticache` | none | Mondays, 18:00 to 19:00 |
 | `docdb` | 19:00 to 19:30 | Mondays, 20:00 to 20:30 |
 | `memorydb` | none | Sundays, 08:00 to 09:00 |
+
+AWS can also plan an update of its own for that time. Before a batch on DocumentDB, nothing in
+this list should have an `AutoAppliedAfterDate` or a `ForcedApplyDate`:
+
+```
+aws docdb describe-pending-maintenance-actions
+```
 
 **Several batches in a row**, for example overnight, go in a plan. The tool runs one
 after the other:
@@ -251,7 +282,7 @@ dollars, also the ones from earlier commands. It works from list prices and only
 this stack cost while it was crashing.
 
 At 5 to 15 minutes each, 100 crashes take 8 to 25 hours. If that runs into the database's
-backup, stop the batch before it and start the same plan again afterwards.
+backup or maintenance, stop the batch before it and start the same plan again afterwards.
 
 ## 4. Copy the results, often
 
@@ -334,6 +365,17 @@ aws memorydb describe-events --duration 20160 --output yaml > $folder/events.yam
 
 They're YAML, so `report` can't take them for results.
 
+The micro nodes of ElastiCache may only use a little CPU for long. A node that has used up its
+credits gets slow, and that would look like downtime. This saves what was left of them:
+
+```
+for node in $(aws elasticache describe-cache-clusters --query 'CacheClusters[].CacheClusterId' --output text); do
+  aws cloudwatch get-metric-statistics --namespace AWS/ElastiCache --metric-name CPUCreditBalance \
+    --dimensions Name=CacheClusterId,Value=$node --period 300 --statistics Minimum --output yaml \
+    --start-time "$(jq -nr 'now - 86400 | todate')" --end-time "$(jq -nr 'now | todate')" > $folder/credits-$node.yaml
+done
+```
+
 Did something cut a run off, such as a restart of the server or a paused project? Then its
 log is still only on the server, and it has no result. Start that batch again with
 `--count 1`. It judges the log, saves the run as invalid and copies both, and it doesn't cause
@@ -343,15 +385,17 @@ another crash if the batch already has a finished one:
 on_server "faultline-start main --target aurora --setup default --crash failover --count 1"
 ```
 
-Stop a batch that's still running, copy the results one last time, and:
+Stop a batch that's still running, and wait a few minutes if a crash was going on, because AWS
+doesn't delete a database that's failing over. Copy the results one last time, and:
 
 ```
 terraform -chdir=targets/$stack/terraform destroy
 bin/faultline sweep
 ```
 
-`sweep` has to show nothing but the cleanup itself. Only the server can stay on the list for
-about an hour after it's gone. The cleanup deletes anything else that's left once its time is
+If `destroy` stops with an error, run it again. Once it has ended without one, everything is
+gone. AWS can keep things on its list for a while all the same, the server for about an hour.
+After that, `sweep` has to show nothing but the cleanup itself. The cleanup deletes anything else that's left once its time is
 up, and `bin/faultline sweep --delete-expired` does the same from your own computer. Take
 down the cleanup last, when everything else is gone:
 
@@ -366,7 +410,7 @@ The last word belongs to `sweep`: `Nothing is tagged project=faultline.`
 
 | Stack | Setup | Failovers | Other crashes | Most in a day |
 |---|---|---|---|---|
-| Aurora | `default` | 75 | 50 `instance-crash`, 25 `node-crash` | |
+| Aurora | `default` | 75 | 50 `instance-crash`, 25 `node-crash` | a failover every 6 to 7 minutes |
 | MySQL | `default` | 100 | | one every 7 to 8 minutes |
 | DocumentDB | `default` | 75 | | |
 | MemoryDB | `default` | 25 | | 5 |
@@ -426,6 +470,10 @@ gzip -dc runs-from-aws/*/*/*/logs/*.jsonl.gz | cat - results/*.json |
 
 Searching for any 12 digits would find the times in the logs too.
 
+[AWS's terms](https://aws.amazon.com/service-terms/) (1.8) allow publishing a test like this
+if everything that's needed to repeat it is published too, and if AWS gets that as well. So
+before anything goes out, open a case with AWS support and send them the link to the repo.
+
 Then the release, and the page with a replay of the crash in `LOG`:
 
 ```
@@ -441,10 +489,6 @@ in the repo's settings under Pages. The page is then at
 In the README, the tables from `bin/faultline report results` take the place of "No results
 yet". Link the page right under them. Its section "How it was measured" has the region,
 dates, versions, sizes and settings of every database, which `report` doesn't print.
-
-[AWS's terms](https://aws.amazon.com/service-terms/) (1.8) allow publishing a test like this
-if everything that's needed to repeat it is published too, and if AWS gets that as well. So
-open a case with AWS support, and send them the link to the repo.
 
 ## If the project is paused
 

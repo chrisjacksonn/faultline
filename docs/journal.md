@@ -591,6 +591,29 @@ only believes that one. And a server that has no part of the data isn't the prim
 it says. That's less code, it's the same for both databases, and it doesn't depend on
 something that only AWS can answer.
 
+### A higher number instead of a clock
+
+Every run signs the database with its name and the time. If its writes are gone later, the
+signature says why. A later time than its own means that somebody started another run and
+emptied the database. An earlier time means that the database went back to before this run,
+and that would be the biggest loss there is.
+
+Then a review started the second run on a computer whose clock was 5 hours behind. The first
+run took the new name for an old one, and reported that all of its 1,203 confirmed writes were
+lost. The database had done nothing wrong. It would have gone wrong the other way round too. If
+the clock of an earlier run was ahead, a real loss would have been blamed on somebody else. Now
+a run reads the number that's there first and signs with a higher one, so no clock has to be
+right.
+
+### A second try that hid the first
+
+The tests that kill real databases compare the tool's answer with a list of their own. If a busy
+computer spoiled a run, they tried again. But every try starts by emptying the database. If the
+first one had really lost writes, nobody would have known, because the tool only tries to read a
+spoiled run for 10 seconds and a slow restart takes longer. This project has a rule against that:
+never rerun a bad run to hide it. Its own tests broke it. Now they wait for the server and look
+for themselves before they try again.
+
 ### Three red checks that weren't the tool's fault
 
 GitHub runs the unit tests again on each push, on Linux. That found three things in one
@@ -608,3 +631,38 @@ afternoon.
   is. So a new test counts how often the program waits while it writes one. On a Mac that was
   right. On Linux, Go's other threads go to sleep and wake up so often that it counted up to 97
   waits for 100 lines, and took that for a slow log. Now it only counts the thread that writes.
+
+### Reading our own notes again
+
+Before there was any code, a few readers collected what AWS's guides say about these five
+databases. At the end, all 581 facts were compared with the code. About 20 had never been
+followed. The one that mattered most was a time limit. DocumentDB's driver got 2 seconds to log
+in, and the other databases' drivers got 5. When 20 writers log in at once right after a crash,
+that alone could have made DocumentDB look slower than the rest.
+
+### Answering again isn't the same as being back
+
+After a failover AWS replaces the old primary. Faultline waited until that server answered and
+called itself a replica, and then crashed the cluster again. But AWS's own sample for this
+crash says to run it again "once the recovery has finished", and its test report has the times:
+the server answers about 20 seconds before AWS logs `Finished recovery`. The status says
+`available` all the while. So now the tool waits for that line, for 15 minutes at the most,
+because AWS says that events can go missing.
+
+### A wait that came out again
+
+The same reading found two events for MySQL, one when AWS starts to rebuild a standby and one
+when it's done. Crashing a database in between wouldn't be fair, so the tool learned to wait for
+the second one. Then a skeptic looked up where that came from. The advice to wait is on a page
+about SQL Server, and in two published failovers of databases like ours, neither event shows up.
+So the wait came out again, and the first real session has the names of the events to look for.
+
+### A comment in somebody else's script
+
+Somebody else has published [scripts](https://github.com/sh-fk2/elasticache-valkey-durability-verification)
+for the same power cut. A comment in one of them says that AWS's fault tool called the cluster an
+invalid target in 2 of 3 tries, although AWS listed it as available. It had just recovered from a
+failover, or just been emptied, and Faultline empties the cluster before every crash. Three
+failed crashes in a row stop a batch, so a whole night could have been over after a few minutes.
+AWS's manual says that nothing is cut when this happens. So now the tool asks again, up to three
+times, and the log says which try it was.

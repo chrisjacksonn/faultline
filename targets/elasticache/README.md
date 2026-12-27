@@ -51,6 +51,7 @@ So the most is 35 crashes a day, however many clusters there are.
 - That `TestFailover` and the power cut work on clusters with `async` or `sync` durability.
 - How long a login takes on the small nodes. In a simulation, asking 10 times a second costs almost nothing up to 0.04 seconds per login. From about 0.15 seconds on, the questions would keep the server busy and make the downtime longer.
 - What the old primary does while it's cut off, and whether it goes on confirming writes.
+- Whether the power is really gone for 3 minutes. `aws fis get-experiment` says when the cut began and ended.
 - Which errors the 16th `TestFailover` and the 21st power cut get.
 - How long a node takes to answer again after each crash, and how long until AWS is done with it, in cluster mode. AWS only measured it without: 393 to 490 seconds, and 6.8 to 9.0 minutes.
 - Whether the `t4g.micro` nodes run out of CPU credits, which would slow them down and count as downtime. `CPUCreditBalance` in CloudWatch shows it for both nodes.
