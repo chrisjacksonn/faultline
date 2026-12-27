@@ -56,3 +56,52 @@ func TestLinesOutOfOrder(t *testing.T) {
 		})
 	}
 }
+
+// TestWholeLogOutOfOrder mixes all the lines between the first and the last, in logs
+// that are valid and in logs that aren't. Only the lines of one writer stay in order,
+// because that's all DESIGN.md promises. TestLinesOutOfOrder stops at the first read
+// and leaves out the logs that aren't valid. So it can't tell if the rules about
+// reading back go by the time of a line, as they have to, or by its place in the file.
+// Going by the place, a write confirmed after the last read can look lost.
+func TestWholeLogOutOfOrder(t *testing.T) {
+	// who is the writer a line is about, or -1 if there's none.
+	who := func(r core.Record) int {
+		switch r.E {
+		case core.EvSend, core.EvOK, core.EvUnknown, core.EvRead:
+			return r.W
+		}
+		return -1
+	}
+	for i, c := range golden.Cases() {
+		recs, err := core.ReadLog(bytes.NewReader(c.Log))
+		if err != nil {
+			continue // it has a line that can't be read
+		}
+		t.Run(c.Name, func(t *testing.T) {
+			t.Parallel()
+			rng := rand.New(rand.NewPCG(3, uint64(i)))
+			want, wantVerdicts := checkLines(recs, nil)
+			for range 40 {
+				mixed := slices.Clone(recs)
+				middle := mixed[1 : len(mixed)-1]
+				rng.Shuffle(len(middle), func(i, j int) { middle[i], middle[j] = middle[j], middle[i] })
+				lines := map[int][]core.Record{}
+				for _, r := range recs[1 : len(recs)-1] {
+					lines[who(r)] = append(lines[who(r)], r)
+				}
+				for i, r := range middle {
+					if w := who(r); w >= 0 {
+						middle[i], lines[w] = lines[w][0], lines[w][1:]
+					}
+				}
+				got, gotVerdicts := checkLines(mixed, nil)
+				why := got.Reason
+				got.Reason = want.Reason // with two things wrong, it's the first one in the file
+				if !reflect.DeepEqual(got, want) || !reflect.DeepEqual(gotVerdicts, wantVerdicts) {
+					t.Fatalf("the order of the lines changed the answer from %s, %d missing, %+v to %s, %d missing, %+v (%s)",
+						want.Outcome, want.Missing, want.Judged, got.Outcome, got.Missing, got.Judged, why)
+				}
+			}
+		})
+	}
+}

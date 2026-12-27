@@ -59,7 +59,7 @@ func TestCheckCommand(t *testing.T) {
 	if got := command(t, "check", damaged); !strings.HasPrefix(got, damaged+"  invalid: ") {
 		t.Errorf("a damaged log gave %q", got)
 	}
-	for _, args := range [][]string{{"check"}, {"check", "--writes", "--json", log}, {"check", log + ".missing"}} {
+	for _, args := range [][]string{{"check"}, {"check", "--writes", "--json", log}, {"check", log + ".missing"}, {"check", filepath.Dir(log)}} {
 		var out, errs bytes.Buffer
 		if code := Main(context.Background(), Parts{}, args, &out, &errs); code != 1 {
 			t.Errorf("%v: exit %d, %q", args, code, &out)

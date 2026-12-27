@@ -3,6 +3,10 @@
 package checker
 
 import (
+	"bytes"
+	"compress/gzip"
+	"errors"
+	"fmt"
 	"io"
 	"math"
 
@@ -29,8 +33,32 @@ type Verdict struct {
 // returns a verdict on every write, sorted by writer and write number. A damaged
 // log isn't an error, it's an invalid run.
 func Check(r io.Reader) (core.Result, []Verdict) {
-	recs, err := core.ReadLog(r)
+	data, failed := io.ReadAll(r)
+	recs, err := core.ReadLog(bytes.NewReader(data))
+	// core.ReadLog blames a line for whatever stops it, so look for other causes
+	// first. The error from the disk isn't quoted, because it can hold a path and
+	// the reason gets published.
+	switch {
+	case failed != nil:
+		err = errors.New("the file couldn't be read to its end")
+	case err != nil && !unzips(data):
+		err = fmt.Errorf("%w: its compression is broken", core.ErrCut)
+	}
 	return checkLines(recs, err)
+}
+
+// unzips reports whether a compressed log can be unpacked to its end. A log that
+// isn't compressed has nothing to unpack.
+func unzips(data []byte) bool {
+	if !bytes.HasPrefix(data, []byte{0x1f, 0x8b}) {
+		return true
+	}
+	zr, err := gzip.NewReader(bytes.NewReader(data))
+	if err != nil {
+		return false
+	}
+	_, err = io.Copy(io.Discard, zr)
+	return err == nil
 }
 
 // checkLines judges the lines of a log. err says what stopped the reading, if

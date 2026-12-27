@@ -42,7 +42,13 @@ func (w *writer) downtime(crash int64) (longest, total int64) {
 	return longest, total
 }
 
-func (c *check) judge(downtimes, totals []int64) (core.Result, []Verdict) {
+// judge says what became of every write of a valid run, and how long its writers
+// were down.
+func (c *check) judge() (core.Result, []Verdict) {
+	downtimes, totals := make([]int64, len(c.writers)), make([]int64, len(c.writers))
+	for i := range downtimes {
+		downtimes[i], totals[i] = c.writers[i+1].downtime(c.crash[0])
+	}
 	j := &core.Judged{Downtime: core.Median(downtimes), Worst: slices.Max(downtimes), Total: core.Median(totals), Writers: downtimes}
 	verdicts := make([]Verdict, 0, c.res.Sent)
 	for _, w := range c.writers {

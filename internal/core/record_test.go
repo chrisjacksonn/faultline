@@ -4,9 +4,14 @@ import (
 	"bytes"
 	"compress/gzip"
 	"errors"
+	"io"
+	"io/fs"
+	"os"
 	"reflect"
 	"strings"
+	"syscall"
 	"testing"
+	"testing/iotest"
 )
 
 const twoLines = `{"t":1,"e":"send","w":1,"k":1,"n":1}` + "\n" + `{"t":2,"e":"read","w":1,"k":1,"p":1,"v":""}` + "\n"
@@ -47,6 +52,44 @@ func TestReadLog(t *testing.T) {
 		}
 		if len(got) > 2 {
 			t.Errorf("%q gave %d records", bad, len(got))
+		}
+	}
+}
+
+// TestWhyALogStops has logs with something else wrong than a line. The reason has to say
+// what, or somebody goes looking for a broken line that isn't there.
+func TestWhyALogStops(t *testing.T) {
+	var zipped bytes.Buffer
+	zw := gzip.NewWriter(&zipped)
+	zw.Write([]byte(twoLines))
+	zw.Close()
+	flip := func(at int) io.Reader {
+		b := bytes.Clone(zipped.Bytes())
+		b[at] ^= 0xff
+		return bytes.NewReader(b)
+	}
+	folder, err := os.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer folder.Close()
+	for name, c := range map[string]struct {
+		log     io.Reader
+		damaged bool
+		want    string
+	}{
+		"a line that's cut off":        {strings.NewReader(twoLines[:len(twoLines)-3]), true, "line 2 has no end"},
+		"a wrong checksum":             {flip(zipped.Len() - 8), true, "its compression is broken after line 2"},
+		"a wrong length":               {flip(zipped.Len() - 1), true, "its compression is broken after line 2"},
+		"a wrong bit in the middle":    {flip(10), true, "its compression is broken after line 0"},
+		"compressed and then cut off":  {bytes.NewReader(zipped.Bytes()[:zipped.Len()-4]), true, "its compression is broken after line 2"},
+		"something after the last one": {io.MultiReader(bytes.NewReader(zipped.Bytes()), strings.NewReader("\n")), true, "its compression is broken after line 2"},
+		"a disk that fails":            {io.MultiReader(strings.NewReader(twoLines), iotest.ErrReader(&fs.PathError{Op: "read", Path: "/home/me/a.jsonl", Err: syscall.EIO})), false, "can't be read after line 2: " + syscall.EIO.Error()},
+		"a folder":                     {folder, false, "can't be read after line 0: " + syscall.EISDIR.Error()},
+	} {
+		_, err := ReadLog(c.log)
+		if err == nil || !strings.HasSuffix(err.Error(), c.want) || errors.Is(err, ErrCut) != c.damaged {
+			t.Errorf("%s: got %v, want %q", name, err, c.want)
 		}
 	}
 }

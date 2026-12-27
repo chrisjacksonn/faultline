@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 
 	"github.com/chrisjacksonn/faultline/checker"
 	"github.com/chrisjacksonn/faultline/internal/core"
@@ -28,6 +29,10 @@ func check(_ context.Context, args []string, stdout io.Writer) error {
 		file, err := os.Open(path)
 		if err != nil {
 			return err
+		}
+		if info, err := file.Stat(); err == nil && info.IsDir() {
+			file.Close()
+			return fmt.Errorf("%s is a folder, so name the logs in it, such as %s", path, filepath.Join(path, "*.jsonl.gz"))
 		}
 		res, verdicts := checker.Check(file)
 		file.Close()
