@@ -1,8 +1,11 @@
+//go:build unix
+
 package eventlog
 
 import (
 	"path/filepath"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -10,8 +13,10 @@ import (
 )
 
 // A run writes about 2,000 lines a second. This is two seconds' worth from 20
-// writers at once, with an error to scrub in every fourth line. The limit is
-// loose, because the race detector and a busy computer slow it down a lot.
+// writers at once, with an error to scrub in every fourth line. It counts the
+// processor time they take, not the time on the clock, because on a busy computer
+// that mostly measures the other programs. The limit is loose, because the race
+// detector slows everything down a lot.
 func TestKeepsUpWithTwentyWriters(t *testing.T) {
 	const writers, each = 20, 200
 	path := filepath.Join(t.TempDir(), "run.jsonl")
@@ -20,7 +25,7 @@ func TestKeepsUpWithTwentyWriters(t *testing.T) {
 		t.Fatal(err)
 	}
 	const failed = "dial tcp 10.0.1.57:5432: connect: connection refused"
-	start := time.Now()
+	start := processorTime(t)
 	var wg sync.WaitGroup
 	for w := 1; w <= writers; w++ {
 		wg.Go(func() {
@@ -37,12 +42,12 @@ func TestKeepsUpWithTwentyWriters(t *testing.T) {
 		})
 	}
 	wg.Wait()
-	took := time.Since(start)
+	took := processorTime(t) - start
 	if err := l.Close(); err != nil {
 		t.Fatal(err)
 	}
 	if took > 2*time.Second {
-		t.Errorf("%d lines took %s", writers*each, took)
+		t.Errorf("%d lines took %s of processor time", writers*each, took)
 	}
 
 	// Every line is whole, and each writer's are in the order it wrote them.
@@ -57,4 +62,14 @@ func TestKeepsUpWithTwentyWriters(t *testing.T) {
 		}
 		last[r.W] = r.N
 	}
+}
+
+// processorTime is how long this process has been running on a processor so far.
+func processorTime(t *testing.T) time.Duration {
+	t.Helper()
+	var used syscall.Rusage
+	if err := syscall.Getrusage(syscall.RUSAGE_SELF, &used); err != nil {
+		t.Fatal(err)
+	}
+	return time.Duration(used.Utime.Nano() + used.Stime.Nano())
 }

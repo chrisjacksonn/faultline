@@ -23,7 +23,8 @@ func Scrub(s string) string
 ## Choices worth knowing
 
 - A version such as `17.5.1.2` looks exactly like an IPv4 address. A private address or one with a port is always removed. Any other is kept only if it is the whole text, such as a setting's value, or comes right after a word like `version` or `PostgreSQL`.
-- A value that is exactly what the writer put in that key is never touched. A secret such as a user called `aurora` is part of the run's name, and changing the values would make every write look lost. For the same reason secrets aren't looked for in the run's ID, target and setup.
+- In every line, addresses and ARNs are taken out first, then the secrets, then account numbers and other IDs. A user called `rds` is part of every server's address and a password can hold 12 digits, so in any other order part of one of them would be left behind.
+- A value that is exactly what the writer put in that key is never touched. A secret such as a user called `aurora` is part of the run's name, and changing the values would make every write look lost. For the same reason the run's ID, target, setup and crash type are left exactly as they are. `core` only accepts plain names in them, and a setup called `p` would otherwise look like the ID of an AWS organization policy.
 - The start line is scrubbed by going through its JSON, so a field added to `core.RunInfo` later is covered too.
 - Bytes that aren't UTF-8 can't be written as JSON and become U+FFFD. A value like that is still not one that was sent, so the verdict is the same.
 

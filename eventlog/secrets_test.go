@@ -2,6 +2,7 @@ package eventlog
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -21,6 +22,31 @@ func TestSecretsAreRemoved(t *testing.T) {
 	}
 	if want := "hello <removed>"; got[1].Note != want {
 		t.Errorf("note is %q, want %q", got[1].Note, want)
+	}
+}
+
+// A user can be named after the database, and then that name is also a part of
+// every server's address. Taking it out mustn't leave the rest of the address
+// behind. The cluster's own address is a secret too, but errors also name the
+// servers behind it. The other way round, a password with 12 digits in it has to
+// go as a whole.
+func TestSecretsAndAddressesDontBreakEachOtherUp(t *testing.T) {
+	for _, c := range []struct{ user, cluster, server string }{
+		{"rds", "faultline.cluster-abc123def456.us-east-1.rds.amazonaws.com", "faultline-2.abc123def456.us-east-1.rds.amazonaws.com"},
+		{"docdb", "faultline.cluster-abc123def456.us-east-1.docdb.amazonaws.com", "faultline-2.abc123def456.us-east-1.docdb.amazonaws.com"},
+		{"memorydb", "clustercfg.faultline.abc123def456.memorydb.us-east-1.amazonaws.com", "faultline-0001-002.faultline.abc123def456.memorydb.us-east-1.amazonaws.com"},
+	} {
+		got := write(t, []core.Record{
+			{E: core.EvUnknown, W: 1, K: 1, N: 1, Err: "dial tcp: lookup " + c.server + ": no such host"},
+		}, c.user, c.cluster, c.cluster+":27017")
+		if strings.Contains(got[0].Err, "abc123def456") {
+			t.Errorf("with a user called %s the log says %q", c.user, got[0].Err)
+		}
+	}
+	const password = "pw-123456789012-x"
+	got := write(t, []core.Record{{E: core.EvNote, Note: "tried " + password}}, password)
+	if want := "tried <removed>"; got[0].Note != want {
+		t.Errorf("note is %q, want %q", got[0].Note, want)
 	}
 }
 
@@ -44,6 +70,30 @@ func TestValuesSurviveSecrets(t *testing.T) {
 	// Anything the writer didn't make is scrubbed like other text.
 	if want := "<removed>-<removed>-failover-0007/1/2/4/" + value[len(value)-8:] + " <removed>"; *got[2].V != want {
 		t.Errorf("value is %q, want %q", *got[2].V, want)
+	}
+}
+
+// The checker rebuilds every value from the run's ID in the start line. If that
+// ID isn't the one the writers used, each confirmed write looks lost. Scrub takes
+// p-instances for the ID of an AWS organization policy.
+func TestRunNamesSurvive(t *testing.T) {
+	for _, setup := range []string{"p", "eu-p", "p-instances"} {
+		b := core.Batch{Target: "aurora", Setup: setup, Crash: core.Failover, Count: 1, Settings: core.Defaults()}
+		if err := b.Validate(); err != nil {
+			t.Fatal(err)
+		}
+		run := b.Run(1, "test")
+		value := core.Value(run.ID, core.Write{W: 1, K: 1, N: 1})
+		got := write(t, []core.Record{
+			{E: core.EvStart, Run: &run},
+			{E: core.EvRead, W: 1, K: 1, P: 2, V: &value},
+		})
+		if r := got[0].Run; r.ID != run.ID || r.Setup != setup {
+			t.Errorf("setup %s: the log calls the run %q and the setup %q", setup, r.ID, r.Setup)
+		}
+		if *got[1].V != value {
+			t.Errorf("setup %s: value is %q, want %q", setup, *got[1].V, value)
+		}
 	}
 }
 

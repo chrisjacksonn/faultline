@@ -108,10 +108,11 @@ func (l *File) cleanRun(run core.RunInfo) (clean core.RunInfo, err error) {
 	if err := json.Unmarshal(text, &clean); err != nil {
 		return clean, err
 	}
-	// The tool made these itself, and the values are built from the ID, so
-	// secrets aren't looked for in them.
-	clean.ID, clean.Target, clean.Setup = Scrub(run.ID), Scrub(run.Target), Scrub(run.Setup)
-	clean.Crash, clean.Started = run.Crash, run.Started
+	// The log can't be read without these, and core only accepts plain names in
+	// them. So they aren't scrubbed: a setup called p would look like the ID of
+	// an AWS organization policy, and then every write would look lost.
+	clean.ID, clean.Target, clean.Setup, clean.Crash = run.ID, run.Target, run.Setup, run.Crash
+	clean.Started = run.Started
 	return clean, nil
 }
 
@@ -144,12 +145,17 @@ func (l *File) scrub(s string) string {
 	if s == "" {
 		return s
 	}
+	// Addresses go first. A user called rds is also a part of every server's
+	// address, and taking it out first would leave the rest of the address in.
+	// The other IDs go last, because a password can have 12 digits in it, and
+	// then the rest of the password would be left behind.
+	s = scrubAddresses(s)
 	for _, secret := range l.secrets {
 		if secret != "" {
 			s = strings.ReplaceAll(s, secret, "<removed>")
 		}
 	}
-	return Scrub(s)
+	return scrubIDs(s)
 }
 
 // Compress makes path.gz, deletes path once the compressed copy is safely on

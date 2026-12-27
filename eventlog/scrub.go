@@ -30,11 +30,20 @@ var (
 
 // Scrub takes database addresses and account numbers out of a piece of text.
 func Scrub(s string) string {
+	return scrubIDs(scrubAddresses(s))
+}
+
+// scrubAddresses takes out ARNs, host names and IP addresses.
+func scrubAddresses(s string) string {
 	s = arn.ReplaceAllString(s, "<arn>") // first, because it's full of colons
 	s = hostName.ReplaceAllString(s, "<address>")
 	s = ec2Name.ReplaceAllString(s, "<address>")
 	s = scrubIPv6(s) // first, because some IPv6 addresses end in an IPv4 one
-	s = scrubIPv4(s)
+	return scrubIPv4(s)
+}
+
+// scrubIDs takes out account numbers and the other IDs that AWS gives out.
+func scrubIDs(s string) string {
 	s = organization.ReplaceAllString(s, "<organization>")
 	s = accessKey.ReplaceAllString(s, "<key>")
 	// An account number is exactly 12 digits, whatever is around them.
