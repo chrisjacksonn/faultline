@@ -14,6 +14,9 @@ import (
 const (
 	healthLimit = 30 * time.Minute // for the database to be ready for the next crash
 	inARow      = 3                // this many runs in a row that measure nothing stop a batch
+
+	nextDay     = "Run the same command again once AWS allows another one."
+	newDeadline = "Put the deadline later with terraform apply, or destroy the stack."
 )
 
 // campaign is one faultline run command: one batch, or the batches of a plan.
@@ -93,13 +96,25 @@ func (c *campaign) run(ctx context.Context, batches []core.Batch, from, state st
 		for _, r := range b.done {
 			c.spent += r.CostUSD
 		}
-	}
-	for _, b := range all {
-		if err := c.crashes(ctx, b); err != nil {
-			return err
+		for _, r := range b.killed {
+			fmt.Fprintf(c.stdout, "%s  %s\n", r.Run.ID, howItWent(r))
 		}
 	}
-	return nil
+
+	var stopped error
+	for i, b := range all {
+		if err := c.crashes(ctx, b); err != nil {
+			stopped = hideSecrets(err, secrets)
+			// Another crash type may still have room today.
+			if !errors.Is(err, core.ErrLimit) || ctx.Err() != nil {
+				break
+			}
+			if i < len(all)-1 {
+				fmt.Fprintf(c.stdout, "%s stops for now: %v\n", b.Name(), stopped)
+			}
+		}
+	}
+	return c.summary(ctx, all, stopped)
 }
 
 // waitHealthy waits until the database and its standby are ready for a crash.
@@ -125,7 +140,7 @@ func (c *campaign) crashes(ctx context.Context, b *batch) error {
 	paid := time.Now() // the stack's hours are counted up to here
 	for b.finished() < b.Count {
 		if c.maxUSD > 0 && c.spent > c.maxUSD {
-			return fmt.Errorf("the cost passed --max-usd, with about $%.2f spent at list prices", c.spent)
+			return halt{errors.New("the estimate passed --max-usd"), "To carry on, run it again with a higher --max-usd."}
 		}
 		// Moving the deadline can leave a database busy for a while, so the health
 		// check comes after it and before the next crash.
@@ -133,7 +148,7 @@ func (c *campaign) crashes(ctx context.Context, b *batch) error {
 			return err
 		}
 		if err := timeLeft(ctx, b.lease); err != nil {
-			return err
+			return halt{err, newDeadline}
 		}
 		n := b.next
 		info := b.Run(n, version())
@@ -145,7 +160,10 @@ func (c *campaign) crashes(ctx context.Context, b *batch) error {
 		})
 		if res.Outcome == "" {
 			// It never started, so there's no log and the number is still free.
-			if errors.Is(runErr, core.ErrLimit) || ctx.Err() != nil {
+			if errors.Is(runErr, core.ErrLimit) {
+				return halt{runErr, nextDay}
+			}
+			if ctx.Err() != nil {
 				return runErr
 			}
 			invalid++
@@ -169,19 +187,21 @@ func (c *campaign) crashes(ctx context.Context, b *batch) error {
 			return fmt.Errorf("saving the result of %s: %w", b.RunID(n), err)
 		}
 		b.add(n, res)
-		fmt.Fprintln(c.stdout, line(res))
+		fmt.Fprintln(c.stdout, c.progress(b, res))
 		// A stuck run doesn't move the deadline, so a stack that's really stuck
 		// still gets deleted.
 		if res.Outcome != core.Stuck {
 			if err := extend(ctx, b.lease); err != nil {
-				return err
+				return halt{err, newDeadline}
 			}
 		}
 
 		switch {
-		case errors.Is(runErr, core.ErrLimit):
+		// RunOnce joins the limit with anything else that went wrong, and only the
+		// limit on its own lets another batch go on.
+		case runErr != nil && runErr.Error() == core.ErrLimit.Error():
 			// The run's own reason says when the next crash is allowed.
-			return fmt.Errorf("%w: %s", core.ErrLimit, res.Reason)
+			return halt{fmt.Errorf("%w: %s", core.ErrLimit, res.Reason), nextDay}
 		case runErr != nil:
 			return fmt.Errorf("%s was saved, but then: %w", b.RunID(n), runErr)
 		case ctx.Err() != nil:

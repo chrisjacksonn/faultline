@@ -31,6 +31,7 @@ type batch struct {
 
 	logs, results string
 	done          []core.Result // every run so far, from this time and earlier ones
+	killed        []core.Result // the ones that were only now found and judged
 	next          int           // the number of the next run, above any used before
 }
 
@@ -108,6 +109,7 @@ func (b *batch) judgeKilled() error {
 			return err
 		}
 		b.add(n, res)
+		b.killed = append(b.killed, res)
 		if zerr != nil {
 			return fmt.Errorf("compressing the log of %s: %w", b.RunID(n), zerr)
 		}
