@@ -81,6 +81,9 @@ func (t *target) describeInstance(ctx context.Context, info *core.Info) error {
 	if !known || !aws.ToBool(inst.MultiAZ) {
 		return fmt.Errorf("there's only a price for a db.t4g.micro with a standby, and this is a %s", class)
 	}
+	if kind := aws.ToString(inst.StorageType); kind != "gp3" {
+		return fmt.Errorf("there's only a price for a gp3 disk, and this is %s", kind)
+	}
 	disk := aws.ToInt32(inst.AllocatedStorage)
 	info.Size = class + " with a standby"
 	info.Region = t.cfg.Region

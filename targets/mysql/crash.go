@@ -36,6 +36,7 @@ const (
 	fireTimeout  = 30 * time.Second
 	eventsEvery  = 5 * time.Second // AWS limits how often events can be asked for
 	waitForEvent = time.Minute     // for the event that goes in the note, once the server has given proof
+	clockSlack   = time.Minute     // how far this computer's clock may be ahead of AWS's
 )
 
 // failover reboots the instance and makes the standby take over.
@@ -144,8 +145,10 @@ func (f *failover) completedEvent(ctx context.Context) string {
 	}
 }
 
-// newEvent returns the message of an event that wasn't there before the crash
-// and contains part, or "" if there's none or AWS can't be asked right now.
+// newEvent returns the message of an event about this crash that contains part,
+// or "" if there's none or AWS can't be asked right now. AWS can show an event
+// long after it happened, so one that Prepare didn't see can still be old, and
+// its date has to say so.
 func (f *failover) newEvent(ctx context.Context, part string) string {
 	ctx, cancel := context.WithTimeout(ctx, lookTimeout)
 	defer cancel()
@@ -153,8 +156,10 @@ func (f *failover) newEvent(ctx context.Context, part string) string {
 	if err != nil {
 		return ""
 	}
+	earliest := f.fired.Add(-clockSlack)
 	for _, e := range events {
-		if msg := aws.ToString(e.Message); !f.seen[eventKey(e)] && strings.Contains(msg, part) {
+		msg := aws.ToString(e.Message)
+		if !f.seen[eventKey(e)] && aws.ToTime(e.Date).After(earliest) && strings.Contains(msg, part) {
 			return msg
 		}
 	}

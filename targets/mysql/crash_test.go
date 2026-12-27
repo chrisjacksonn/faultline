@@ -51,6 +51,67 @@ func TestFailoverWithoutEvents(t *testing.T) {
 	})
 }
 
+// lateEvents is AWS when it's slow to publish: nothing shows up before a certain
+// time.
+type lateEvents struct {
+	*pretend
+	from time.Time
+}
+
+func (l lateEvents) DescribeEvents(ctx context.Context, in *rds.DescribeEventsInput, opts ...func(*rds.Options)) (*rds.DescribeEventsOutput, error) {
+	if time.Now().Before(l.from) {
+		return &rds.DescribeEventsOutput{}, nil
+	}
+	return l.pretend.DescribeEvents(ctx, in, opts...)
+}
+
+// An event from long before the crash command says nothing about this crash,
+// also if AWS only shows it once the command has been sent.
+func TestOldEventsThatShowUpLate(t *testing.T) {
+	for _, old := range []string{
+		"Abandoning user requested failover since a failover recently occurred on the database instance.",
+		"Multi-AZ instance failover completed",
+	} {
+		t.Run(old, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				p := newPretend()
+				p.completeAfter = 0
+				p.event(-20*time.Minute, old)
+				db := p.target()
+				db.aws = lateEvents{p, time.Now().Add(10 * time.Second)}
+				note, err := crash(t, &failover{t: db})
+				if err != nil {
+					t.Fatalf("the failover happened, but the run is invalid: %v", err)
+				}
+				if strings.Contains(note, old) {
+					t.Errorf("the note quotes an event from 20 minutes before the crash: %s", note)
+				}
+			})
+		})
+	}
+}
+
+// AWS's clock isn't this computer's, so an event about this crash can be dated a
+// little before the command.
+func TestAWSClockThatIsBehind(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := newPretend()
+		p.completeAfter = 0
+		db := p.target()
+		f := &failover{t: db}
+		if err := f.Prepare(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.Fire(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		p.event(-10*time.Second, "Multi-AZ instance failover completed")
+		if note, err := f.Proof(t.Context()); err != nil || !strings.Contains(note, "AWS says") {
+			t.Errorf("got %q and %v", note, err)
+		}
+	})
+}
+
 func TestAbandonedFailover(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		p := newPretend()
