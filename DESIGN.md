@@ -68,12 +68,12 @@ A newer write hides what became of the older ones on its key. So each key with a
 
 A writer's downtime is the longest gap between two of its `ok` lines in a row that ends after the `crash` line. The crash's downtime is the median of its writers: with an even number, the average of the middle two, rounded down. The longest one is reported next to it.
 
-That's how long an application would have waited, including the search for the new server. It's about 0.1 seconds more than the database was really away. An outage under a second can look like a whole one, because a writer waits that long for a silent server.
+That's how long an application would have waited, including the search for the new server. It's a little more than the database was really away: up to 0.1 seconds until the next try, and the time it takes to log in and write. An outage under a second can look like a whole one, because a writer waits that long for a silent server.
 
 Two more numbers are reported:
 
 - **Total**, because a database can go away more than once: add up a writer's gaps that end after the `crash` line and have an unknown write in them, and take the median of the writers.
-- **Untouched** writers, with no unknown write after the `crash` line. There should be none, because a connection can't survive its server. If there are, the crash never reached them, or two servers were taking writes at once.
+- **Untouched** writers, with no unknown write after the `crash` line. There should be none, because a connection can't survive its server. If there are, the crash never reached them, the database only froze for less than a second, or two servers were taking writes at once.
 
 ## Invalid runs and stuck runs
 
