@@ -10,9 +10,10 @@ import (
 
 // hello is what a server says about itself.
 type hello struct {
-	Writable bool   `bson:"isWritablePrimary"`
-	Master   bool   `bson:"ismaster"` // the older name for the same thing
-	Me       string `bson:"me"`       // its own address, empty outside a replica set
+	Writable bool     `bson:"isWritablePrimary"`
+	Master   bool     `bson:"ismaster"` // the older name for the same thing
+	Me       string   `bson:"me"`       // its own address, empty outside a replica set
+	Hosts    []string `bson:"hosts"`    // every instance's address
 }
 
 // primary asks the server that the driver takes for the primary whether it is.

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
@@ -17,7 +18,38 @@ import (
 // target is one DocumentDB cluster. It keeps no connection open: every call
 // makes its own client, so each one looks up where the primary is now.
 type target struct {
-	cfg core.Config
+	cfg    core.Config
+	dialer options.ContextDialer // nil but in tests, which dial a pretend cluster
+
+	mu    sync.Mutex
+	hosts []string // the instances' own addresses, as the database last gave them
+}
+
+// A new client that only knows the cluster endpoint depends on DNS to find the
+// primary after a failover, and DNS is late. An application that was already
+// connected knows every instance, so each new client is given them too. The
+// driver still asks them who the primary is.
+func (t *target) remember(h hello) {
+	if t.cfg.Region == "" || len(h.Hosts) == 0 {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.hosts = h.Hosts
+}
+
+func (t *target) options() (*options.ClientOptions, error) {
+	o, err := clientOptions(t.cfg)
+	if err != nil {
+		return nil, err
+	}
+	t.mu.Lock()
+	o.SetHosts(append([]string{t.cfg.Endpoint}, t.hosts...))
+	t.mu.Unlock()
+	if t.dialer != nil {
+		o.SetDialer(t.dialer)
+	}
+	return o, nil
 }
 
 // New is this target's core.NewFunc.
@@ -37,7 +69,7 @@ func New(ctx context.Context, cfg core.Config) (core.Target, map[core.CrashType]
 
 // Open makes a new client with one connection.
 func (t *target) Open(ctx context.Context) (core.Session, error) {
-	o, err := clientOptions(t.cfg)
+	o, err := t.options()
 	if err != nil {
 		return nil, err
 	}
@@ -53,7 +85,7 @@ func (t *target) with(ctx context.Context, job func(*mongo.Client) error) error 
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	o, err := clientOptions(t.cfg)
+	o, err := t.options()
 	if err != nil {
 		return err
 	}
@@ -125,7 +157,8 @@ func (t *target) Healthy(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, checkTimeout)
 	defer cancel()
 	return t.with(ctx, func(c *mongo.Client) error {
-		_, err := primary(ctx, c)
+		h, err := primary(ctx, c)
+		t.remember(h)
 		return err
 	})
 }
