@@ -396,4 +396,14 @@ else, because paused things can come back and cost money again.
 
 The runner stops together with everything else, so the crash that was going on is
 cut off halfway. Its log has no end, which makes it an invalid run and never a lost
-write. Starting the batch again finishes that log, as step 5 shows.
+write. That log is still only on the server's disk.
+
+By now the stack's deadline may have passed, and then the cleanup deletes the stack with that
+disk. So run the `apply` from step 2 first, which puts the deadline later. It keeps a server
+that was stopped, but it doesn't start it:
+
+```
+aws ec2 start-instances --instance-ids "$server"
+```
+
+Then start the batch again, which finishes the log, as step 5 shows.
