@@ -23,7 +23,11 @@ type target struct {
 
 // New is this target's core.NewFunc.
 func New(ctx context.Context, cfg core.Config) (core.Target, map[core.CrashType]core.Injector, error) {
-	return nil, nil, errors.New("the mysql target isn't built yet")
+	t, err := newTarget(cfg)
+	if err != nil {
+		return nil, nil, err
+	}
+	return t, nil, nil
 }
 
 func newTarget(cfg core.Config) (*target, error) {
@@ -172,3 +176,15 @@ func (t *target) Open(ctx context.Context) (core.Session, error) {
 func (s session) Write(ctx context.Context, key, value string) error {
 	return s.exec(ctx, "INSERT INTO faultline_kv (k, v) VALUES (?, ?) AS new ON DUPLICATE KEY UPDATE v = new.v", key, value)
 }
+
+// Healthy returns nil when the server takes writes.
+func (t *target) Healthy(ctx context.Context) error {
+	c, err := t.openConn(ctx)
+	if err != nil {
+		return err
+	}
+	return c.Close()
+}
+
+// Close has nothing to do, because every call closes what it opens.
+func (t *target) Close() error { return nil }

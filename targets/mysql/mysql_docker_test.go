@@ -4,24 +4,26 @@ package mysql
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/chrisjacksonn/faultline/internal/core"
 	"github.com/chrisjacksonn/faultline/internal/dockertest"
+	"github.com/chrisjacksonn/faultline/internal/targettest"
 )
 
 const password = "test-only"
 
 // startMySQL starts MySQL 8.4 set up the way RDS is: it looks up the names of
 // its clients, and it allows a million broken connections before it blocks one.
-func startMySQL(t *testing.T) *dockertest.Container {
+func startMySQL(t *testing.T, flags ...string) *dockertest.Container {
 	t.Helper()
 	return dockertest.Start(t, dockertest.Spec{
 		Image: "mysql:8.4",
 		Port:  3306,
 		Env:   map[string]string{"MYSQL_ROOT_PASSWORD": password, "MYSQL_DATABASE": "faultline"},
-		Cmd:   []string{"--max-connect-errors=1000000", "--skip-name-resolve=OFF", "--host-cache-size=200"},
+		Cmd:   append([]string{"--max-connect-errors=1000000", "--skip-name-resolve=OFF", "--host-cache-size=200"}, flags...),
 		Ready: func(ctx context.Context, addr string) error {
 			c, err := testTarget(addr).openConn(ctx)
 			if err != nil {
@@ -66,8 +68,30 @@ func TestMySQL(t *testing.T) {
 	server := startMySQL(t)
 	addr := server.Addr()
 
+	t.Run("SetUpRefusesSettingsThatLoseWrites", func(t *testing.T) {
+		for name, unsafe := range map[string]string{
+			"innodb_flush_log_at_trx_commit": "2",
+			"sync_binlog":                    "0",
+			"autocommit":                     "0",
+			"max_connect_errors":             "100",
+		} {
+			before := run(t, addr, "SELECT @@global."+name)[0][0]
+			run(t, addr, "SET GLOBAL "+name+" = "+unsafe)
+			err := testTarget(addr).SetUp(t.Context())
+			run(t, addr, "SET GLOBAL "+name+" = "+before)
+			if err == nil || !strings.Contains(err.Error(), name) {
+				t.Errorf("with %s = %s, SetUp said %v", name, unsafe, err)
+			}
+		}
+		if err := testTarget(addr).SetUp(t.Context()); err != nil {
+			t.Errorf("with the settings put back: %v", err)
+		}
+	})
+
 	t.Run("WriteAndOverwrite", func(t *testing.T) {
-		run(t, addr, "CREATE TABLE IF NOT EXISTS faultline_kv (k VARBINARY(255) PRIMARY KEY, v VARBINARY(255) NOT NULL) ENGINE=InnoDB")
+		if err := testTarget(addr).SetUp(t.Context()); err != nil {
+			t.Fatal(err)
+		}
 		s, err := testTarget(addr).Open(t.Context())
 		if err != nil {
 			t.Fatal(err)
@@ -81,6 +105,18 @@ func TestMySQL(t *testing.T) {
 				t.Errorf("the key holds %q, want %q", got, v)
 			}
 		}
+	})
+
+	t.Run("Describe", func(t *testing.T) { checkDescribe(t, addr) })
+
+	t.Run("SharedChecks", func(t *testing.T) {
+		targettest.Run(t, targettest.Server{Addr: addr, Connect: func(t *testing.T, addr string) core.Target {
+			target, _, err := New(t.Context(), testConfig(addr))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return target
+		}})
 	})
 
 	t.Run("AServerThatSaysNo", func(t *testing.T) {
@@ -102,4 +138,8 @@ func TestMySQL(t *testing.T) {
 			t.Error("Open worked on a server that takes no writes")
 		}
 	})
+
+	t.Run("NothingRetries", func(t *testing.T) { checkNothingRetries(t, addr) })
+	t.Run("AKilledServer", func(t *testing.T) { checkKilledServer(t, server) })
+	t.Run("AnAddressThatMoves", func(t *testing.T) { checkMovedAddress(t, addr) })
 }
