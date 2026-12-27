@@ -114,9 +114,10 @@ func (g *Group) write(ctx context.Context, w int) {
 	s := g.run.Settings
 	every := time.Second * time.Duration(s.Writers) / time.Duration(s.Rate)
 	var (
-		conn  core.Session
-		id    = core.Write{W: w, K: 1}
-		onKey int // writes sent to the current key
+		conn    core.Session
+		lastTry time.Time // when it last tried to connect
+		id      = core.Write{W: w, K: 1}
+		onKey   int // writes sent to the current key
 		// Spread the writers out, so their writes don't all arrive together.
 		nextDue = time.Now().Add(every * time.Duration(w-1) / time.Duration(s.Writers))
 	)
@@ -129,13 +130,8 @@ func (g *Group) write(ctx context.Context, w int) {
 
 	for !g.stopping(ctx) {
 		if conn == nil {
-			var err error
-			if conn, err = g.open(ctx); err != nil {
-				conn = nil
-				if !g.pause(ctx, s.RetryPause) {
-					return
-				}
-				continue
+			if conn = g.connect(ctx, &lastTry); conn == nil {
+				return
 			}
 		}
 		if !g.pause(ctx, time.Until(nextDue)) {
@@ -177,12 +173,6 @@ func (g *Group) write(ctx context.Context, w int) {
 		conn = nil             // send has seen to closing it
 		onKey = s.WritesPerKey // the write may still land, so never touch this key again
 	}
-}
-
-func (g *Group) open(ctx context.Context) (core.Session, error) {
-	ctx, cancel := context.WithTimeout(ctx, g.run.Settings.OpenTimeout)
-	defer cancel()
-	return g.target.Open(ctx)
 }
 
 // send writes once, and waits for the answer or for the end of WriteTimeout,

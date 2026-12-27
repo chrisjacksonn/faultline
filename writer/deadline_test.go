@@ -72,3 +72,23 @@ func TestWriteThatNeverReturns(t *testing.T) {
 		}
 	})
 }
+
+// TestYesAsTheSecondEnds has a driver that says yes just as its time runs out,
+// so the answer and the deadline arrive together. Either way it's too late.
+func TestYesAsTheSecondEnds(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		db := &scripted{write: func(ctx context.Context, _ string) error {
+			<-ctx.Done()
+			return nil
+		}}
+		log := &memLog{}
+		g := start(t, 1, db, log)
+		time.Sleep(20 * time.Second)
+		g.Stop()
+		for _, r := range log.lines() {
+			if r.E == core.EvOK {
+				t.Fatalf("write %d was confirmed after its second was over", r.N)
+			}
+		}
+	})
+}
