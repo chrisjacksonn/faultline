@@ -469,12 +469,23 @@ func killTwentyTimes(t *testing.T, name string, wrap func(killedPostgres, core.T
 			})
 		}
 	})
-	also := ""
-	if missing > 0 {
-		also = fmt.Sprintf(", and %d more were missing in runs that couldn't be judged", missing)
-	}
-	fmt.Printf("calibration: PostgreSQL %s, %d kills: %d confirmed writes, %d lost, in %d of the kills%s\n", name, judged, confirmed, lost, lossy, also)
+	fmt.Println(killSummary(name, judged, confirmed, lost, lossy, missing))
 	return confirmed, lost, lossy, missing
+}
+
+// killSummary is the line that says what 20 kills came to.
+func killSummary(name string, judged, confirmed, lost, lossy, missing int) string {
+	line := fmt.Sprintf("calibration: PostgreSQL %s, %d kills: %d confirmed writes, %d lost, in %d of the kills", name, judged, confirmed, lost, lossy)
+	if missing > 0 {
+		line += fmt.Sprintf(", and %d more were missing in runs that couldn't be judged", missing)
+	}
+	return line
+}
+
+// nothingGone says whether the kills found what synchronous_commit=on promises:
+// writes were confirmed, and none of them is gone, in any run.
+func nothingGone(confirmed, lost, missing int) bool {
+	return confirmed > 0 && lost == 0 && missing == 0
 }
 
 // With synchronous_commit on, PostgreSQL has a write on disk before it confirms
@@ -483,7 +494,7 @@ func TestKillsWithSynchronousCommit(t *testing.T) {
 	confirmed, lost, _, missing := killTwentyTimes(t, "synchronous_commit=on", func(_ killedPostgres, target core.Target) core.Target {
 		return target
 	})
-	if confirmed == 0 || lost != 0 || missing != 0 {
+	if !nothingGone(confirmed, lost, missing) {
 		t.Errorf("%d of %d confirmed writes were lost, and %d were missing in runs that couldn't be judged, want none", lost, confirmed, missing)
 	}
 }
@@ -500,6 +511,22 @@ func TestSummaryCountsRealKills(t *testing.T) {
 	out, _ := exec.Command(self, "-test.run", "^TestKillsWithSynchronousCommit$/^kills$/^no container$").CombinedOutput()
 	if !strings.Contains(string(out), "synchronous_commit=on, 0 kills: ") {
 		t.Errorf("nothing was killed, and it says:\n%s", out)
+	}
+}
+
+// The real kills only spoil a run now and then, and with synchronous_commit on
+// nothing should be missing then either. So this is what notices if the test or its
+// summary stops counting those writes.
+func TestWritesMissingInSpoiledRunsCount(t *testing.T) {
+	if !nothingGone(100, 0, 0) {
+		t.Error("nothing is gone, and that doesn't pass")
+	}
+	if nothingGone(100, 0, 3) {
+		t.Error("3 writes were missing in a spoiled run, and that passes")
+	}
+	const says = "3 more were missing in runs that couldn't be judged"
+	if line := killSummary("synchronous_commit=on", 20, 100, 0, 0, 3); !strings.Contains(line, says) {
+		t.Errorf("the summary leaves out the missing writes: %s", line)
 	}
 }
 
