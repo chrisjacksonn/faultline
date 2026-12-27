@@ -35,7 +35,7 @@ logs/<run id>.jsonl.gz               its raw log
 - **Cost:** add up the hours at `Info.Price.PerHour`, the writes at `PerMillionWrite` and each crash at `PerCrash`. Say that it's an estimate from list prices. What earlier runs in the folder cost counts toward `--max-usd`.
 - **Progress:** one line per crash with how it went, how many are done, writes lost so far, the middle and longest downtime so far, and dollars so far.
 - **`report`:** the results table in Markdown, one row per target, setup and crash type, from `core.Table`. Write "0 lost in 150 crashes" and never that a database doesn't lose data. Next to the lost writes, say how many keys were checked and whether AWS promises to keep confirmed writes on that setup, with a link to the page that says so. Show the middle and the longest downtime, and the total if it's different. Show the invalid and stuck runs, and point at every run somebody has to look at: confirmed writes missing in a run that can't be judged, or writers that never noticed the crash.
-- **`decide`:** the go or stop test from `core.Decide`, with the numbers behind it and every warning right under the answer.
+- **`decide`:** the go or stop test from `core.Decide`, with the numbers behind it and every warning right under the answer. Each side also says how many runs were stuck or invalid. It gives no answer if a run is on both sides, or if it would be STOP while a side has no valid run.
 
 ## How we'll know it works
 
