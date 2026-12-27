@@ -27,6 +27,27 @@ go run ./cmd/faultline run --count 3 --setup undo
 
 `make check` runs the unit tests. `make docker-test` runs the tests that need Docker.
 
+## Why you can believe it
+
+Nobody knows the right answer for a crash on AWS. So the tool is tested on crashes where the answer is known ([docs/calibration.md](docs/calibration.md)):
+
+- **20 bugs planted on purpose,** such as one flipped bit, or a standby that's two writes behind. It named exactly the right writes every time.
+- **Outages of a known length,** up to 60 seconds. For anything over a second, the reported downtime was never more than 0.12 seconds too long.
+- **The tool itself** killed, frozen, out of disk and cut off from its network. None of that ever looked like lost data.
+- **A second checker** in Python, written from the design page alone. The two agree on every write in thousands of damaged logs.
+
+## Repeat it on AWS
+
+[docs/running-on-aws.md](docs/running-on-aws.md) has every command, from an empty AWS account to an empty one again: the cleanup that deletes forgotten stacks, one database at a time, the 500 crashes, and what it costs.
+
+## What it can't tell you
+
+- **0 lost in 150 crashes isn't zero.** It means that fewer than about 2% of crashes lose something, with 95% confidence.
+- **These are the crashes AWS lets you cause:** forced failovers, restarts and a zone without power. A real failure can go differently.
+- **Every database is small and nearly empty,** and gets 1,000 small writes a second. A big, busy one can take longer to come back.
+- **Downtime includes finding the new server.** Each database's README says how the tool does that. Another driver, or a proxy in between, can be faster or slower in the same failover.
+- **Only the newest write on a key can be checked.** Every key gets 5 writes, so the results say how many keys were checked too.
+
 ## How it works
 
 [DESIGN.md](DESIGN.md) explains one crash from start to finish: what counts as confirmed, unknown and lost, how downtime is worked out, and what makes a run invalid. You can write your own checker from that page alone.
@@ -38,6 +59,8 @@ go run ./cmd/faultline run --count 3 --setup undo
 | `writer` | many writers at once, each with its own connection and keys |
 | `eventlog` | the raw log, with addresses and account numbers stripped as it's written |
 | `checker` | reads a log and says what the crash did |
+| `crosscheck` | the second checker, in Python, and the test that compares the two |
+| `calibration` | tests whose right answer is known: planted bugs, exact outages, killed databases |
 | `campaign` | the `faultline` command, which runs crash after crash |
 | `targets` | one folder per database: how to write to it, crash it and set it up |
 | `infra` | the small test server on AWS, and the cleanup that deletes whatever is forgotten |
