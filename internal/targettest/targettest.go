@@ -7,8 +7,10 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"net"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -60,6 +62,7 @@ func Run(t *testing.T, s Server) {
 		{"ADroppedConnectionStaysDead", staysDead},
 		{"ASilentServerCantHoldACallUp", silent},
 		{"AServerThatIsGone", gone},
+		{"AComputerThatIsGone", unreachable},
 		{"OpenLooksTheAddressUpAgain", freshAddress},
 		{"ACancelledWriteIsNeverConfirmed", cancelled},
 		{"ManyWritersAtOnce", manyWriters},
@@ -265,6 +268,54 @@ func gone(t *testing.T, b *bench) {
 		t.Fatal(err)
 	}
 	b.write(b.open(), "test/1/2", "after")
+}
+
+// unreachable has an address where nothing answers a new connection, not even with a no.
+// That's what is left when the computer that a server ran on is gone, and a silent server
+// still accepts connections. Linux waits over 2 minutes for that, and without a deadline
+// the writers would wait with it.
+func unreachable(t *testing.T, b *bench) {
+	target := b.server.Connect(t, nobody(t))
+	defer target.Close()
+	for what, call := range map[string]func(context.Context) error{
+		"Open":     func(ctx context.Context) error { _, err := target.Open(ctx); return err },
+		"SetUp":    target.SetUp,
+		"Healthy":  target.Healthy,
+		"ReadBack": func(ctx context.Context) error { _, err := target.ReadBack(ctx, []string{"test/1/1"}); return err },
+	} {
+		if err := b.quickly(what+" where nobody answers", call); err == nil {
+			t.Errorf("%s worked where nobody answers", what)
+		}
+	}
+}
+
+// nobody returns an address on this computer that behaves like that.
+func nobody(t *testing.T) string {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { listener.Close() })
+	// Nobody accepts what's in this queue. Once it's full, the system ignores everybody else.
+	socket, err := listener.(*net.TCPListener).SyscallConn()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var shorter error
+	if err := socket.Control(func(fd uintptr) { shorter = syscall.Listen(int(fd), 1) }); err != nil || shorter != nil {
+		t.Fatal(err, shorter)
+	}
+	addr := listener.Addr().String()
+	for range 10 {
+		conn, err := net.DialTimeout("tcp", addr, 300*time.Millisecond)
+		if err != nil {
+			return addr
+		}
+		t.Cleanup(func() { conn.Close() })
+	}
+	t.Fatal("this computer still answers for a server that doesn't")
+	return ""
 }
 
 // freshAddress points the address at nothing and then back, as a failover does.

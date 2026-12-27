@@ -101,8 +101,9 @@ func TestFire(t *testing.T) {
 
 func TestProofOfARestart(t *testing.T) {
 	later := noon.Add(20 * time.Second)
-	restarted, newPostmaster, moved, movedAndRestarted := before, before, before, before
+	restarted, newPostmaster, moved, movedAndRestarted, oneEnded := before, before, before, before, before
 	restarted.oldest = later
+	oneEnded.oldest = noon.Add(-time.Minute) // so the next oldest is the oldest now
 	newPostmaster.postmaster, newPostmaster.oldest = later, later
 	moved.instance = "aurora-2"
 	movedAndRestarted.instance, movedAndRestarted.oldest = "aurora-2", later
@@ -117,6 +118,7 @@ func TestProofOfARestart(t *testing.T) {
 		"the writer moved":      {looks{{s: before}, {err: down}, {s: moved}}, "the writer moved from aurora-1 to aurora-2"},
 		"moved and restarted":   {looks{{s: before}, {s: movedAndRestarted}}, "the writer moved from aurora-1 to aurora-2, where PostgreSQL's background processes restarted"},
 		"nothing changes":       {looks{{s: before}}, ""},
+		"one process ended":     {looks{{s: before}, {s: oneEnded}}, ""},
 		"only the network died": {looks{{s: before}, {err: down}, {err: down}, {s: before}}, ""},
 		"never reachable again": {looks{{s: before}, {err: down}}, ""},
 	} {

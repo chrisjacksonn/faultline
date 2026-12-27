@@ -78,3 +78,15 @@ run "the_runner_may_only_reboot_and_look" {
     error_message = "Only DescribeEvents may be allowed on everything."
   }
 }
+
+run "a_second_apply_keeps_the_password" {
+  # uuid() makes up another password on every plan. The run above was an apply, and
+  # this is the plan after it. A password that's about to change isn't known yet in
+  # a plan, so this fails then too.
+  command = plan
+
+  assert {
+    condition     = nonsensitive(aws_db_instance.this.password) != ""
+    error_message = "The password has to stay the one that the first apply made up."
+  }
+}

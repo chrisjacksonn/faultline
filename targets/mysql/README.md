@@ -16,7 +16,7 @@ Setups: `default`.
 - **The driver's own connection,** one per writer, and no `database/sql`: its shared pool tries again by itself, and closing a `sql.Conn` only puts it back in the pool. `Close` closes the socket, so it never waits for the server.
 - **Finding the new server:** every new connection looks up the instance's address again. A failover points it at the standby.
 - **TLS** with `internal/rdsca` on AWS.
-- **`SetUp`** checks `innodb_flush_log_at_trx_commit = 1`, `sync_binlog = 1`, that the binary log is on and `max_connect_errors`, and empties the table.
+- **`SetUp`** checks `innodb_flush_log_at_trx_commit = 1`, `sync_binlog = 1`, that the binary log is on and `max_connect_errors`. Then it drops the table and makes it again, so that one with other columns or another engine, left by another version of the tool, can't stay.
 - **Being locked out isn't downtime.** After 100 connections that break off halfway, MySQL refuses all connections from that computer, with error 1129. The parameter group raises the limit to 1,000,000. If `Proof` runs into the error anyway, it ends the run as invalid and says why.
 - **Proof:** the address now leads to another IP address, and the server's `Uptime` is shorter than the time since the crash command. `Proof` waits up to a minute more for the event "Multi-AZ instance failover completed", to put it in the note. Its zone fields can be minutes behind, so they prove nothing.
 - **Late events:** AWS can show an event long after it happened. One dated more than a minute before the command says nothing about this crash, so it neither goes in the note nor ends the run. The minute is for clocks that differ.
@@ -34,11 +34,14 @@ RDS Multi-AZ has ["automatic database failover that completes as quickly as 60 s
 ## How we know it works
 
 - Against MySQL 8.4 in a container: writes, overwrites, read back, a killed server, a silent server, a server that says no, and an address that moves to another server.
+- No call leaves a connection open.
 - The number of connections and queries that the server counts matches what was sent, so nothing retries in secret.
-- A connection to a server that takes no writes is closed, a server demoted during a read gives nothing back, and keys that differ only in case or accents stay apart.
+- A connection to a server that takes no writes is closed, a server demoted during a read gives nothing back, and so does a read that fails after some of its rows, and keys that differ only in case or accents stay apart. `SetUp` does away with a table that another version made.
 - The driver's own log stays off, because its errors hold the database's address.
-- With a pretend AWS: a failover that works, one that's abandoned, events that never come, and calls that fail now and then.
+- With a pretend AWS: a failover that works, one that's abandoned, a second crash by the same injector, events that never come, and calls that fail now and then.
 - One whole run with `campaign.RunOnce` against the container is valid and loses nothing.
+
+The Terraform tests check among other things that a second apply keeps the password.
 
 Run them with `make docker-test PKG=./targets/mysql/...`, and the Terraform tests with `make tf-check`.
 

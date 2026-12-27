@@ -135,8 +135,11 @@ func TestMySQL(t *testing.T) {
 	})
 
 	t.Run("ARefusedConnectionIsClosed", func(t *testing.T) { checkRefusedIsClosed(t, addr) })
+	t.Run("NothingIsLeftOpen", func(t *testing.T) { checkNothingIsLeftOpen(t, addr) })
 	t.Run("DemotedWhileReading", func(t *testing.T) { checkDemotedWhileReading(t, addr) })
 	t.Run("KeysThatLookAlike", func(t *testing.T) { checkKeysThatLookAlike(t, addr) })
+	t.Run("AnErrorHalfwayThroughARead", func(t *testing.T) { checkErrorHalfway(t, addr) })
+	t.Run("ATableFromAnotherVersion", func(t *testing.T) { checkTableFromAnotherVersion(t, addr) })
 	t.Run("NothingRetries", func(t *testing.T) { checkNothingRetries(t, addr) })
 	t.Run("AKilledServer", func(t *testing.T) { checkKilledServer(t, server) })
 	t.Run("AnAddressThatMoves", func(t *testing.T) { checkMovedAddress(t, addr) })

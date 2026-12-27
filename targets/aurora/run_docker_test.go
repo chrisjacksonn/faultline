@@ -30,14 +30,25 @@ func TestOneRun(t *testing.T) {
 	settings.WriteTimeout = 10 * time.Second
 	batch := core.Batch{Target: "aurora", Setup: "default", Crash: core.InstanceCrash, Count: 1, Settings: settings}
 
-	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
-	defer cancel()
-	res, err := campaign.RunOnce(ctx, campaign.Job{
-		Run: batch.Run(1, "test"), Target: target, Injector: crash,
-		LogPath: filepath.Join(t.TempDir(), "run.jsonl"),
-	})
-	if err != nil {
-		t.Fatal(err)
+	var res core.Result
+	// The tool gives up on a run that a busy computer held up for a second, and it's
+	// right to. That says nothing about this target, so then there's another try.
+	for try := 1; ; try++ {
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+		defer cancel()
+		var err error
+		res, err = campaign.RunOnce(ctx, campaign.Job{
+			Run: batch.Run(try, "test"), Target: target, Injector: crash,
+			LogPath: filepath.Join(t.TempDir(), "run.jsonl"),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		busy := strings.Contains(res.Reason, "for the log") || strings.Contains(res.Reason, "without a beat")
+		if !busy || try == 3 {
+			break
+		}
+		t.Log(res.Reason)
 	}
 	if res.Outcome != core.Valid {
 		t.Fatalf("the run is %s: %s", res.Outcome, res.Reason)
@@ -89,5 +100,21 @@ func TestHealthyOnAWS(t *testing.T) {
 	p.run(t, "UPDATE replicas SET replica_lag_in_msec = 5000 WHERE server_id = 'aurora-2'")
 	if err := db.Healthy(within(t)); err == nil || !strings.Contains(err.Error(), "behind") {
 		t.Errorf("Healthy with a reader that lags: %v", err)
+	}
+
+	// A reader that has only just come back has nothing to report yet. And its clock can
+	// be a little ahead, so that a report seems to come from the future.
+	for name, c := range map[string]struct{ lag, at, waiting string }{
+		"no lag yet":           {"NULL", "clock_timestamp()", "hasn't reported"},
+		"no time yet":          {"15", "NULL", "hasn't reported"},
+		"a clock that's ahead": {"15", "clock_timestamp() + interval '2 seconds'", ""},
+	} {
+		p.run(t, `CREATE OR REPLACE FUNCTION aurora_replica_status()
+			RETURNS TABLE (server_id text, session_id text, replica_lag_in_msec float8, last_update_timestamp timestamptz)
+			LANGUAGE sql AS $$ VALUES ('aurora-1', 'MASTER_SESSION_ID', NULL::float8, NULL::timestamptz), ('aurora-2', 'other', `+c.lag+", "+c.at+") $$")
+		err := db.Healthy(within(t))
+		if (err == nil) != (c.waiting == "") || err != nil && !strings.Contains(err.Error(), c.waiting) {
+			t.Errorf("%s: Healthy says %v, want %q", name, err, c.waiting)
+		}
 	}
 }

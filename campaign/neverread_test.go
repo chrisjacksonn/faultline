@@ -86,3 +86,25 @@ func TestStuckRunIsNeverRead(t *testing.T) {
 		}
 	})
 }
+
+// TestStuckRunIsReadBack has a database that comes out of the crash without some of
+// its writes and never takes another one, but still answers reads. A stuck run says
+// nothing about lost writes, so how many are missing has to be reported.
+func TestStuckRunIsReadBack(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		p := newPair()
+		p.crash = func() {
+			for _, key := range slices.Sorted(maps.Keys(p.rows))[:5] {
+				delete(p.rows, key)
+			}
+			rows := maps.Clone(p.rows)
+			p.down = true
+			p.answer = func(context.Context) (map[string]string, error) { return rows, nil }
+		}
+		res, _, _ := p.run(t.Context(), t)
+		if gone := p.gone(); res.Outcome != core.Stuck || gone == 0 || res.Missing != gone {
+			t.Errorf("%d confirmed writes are gone, but the run is %s (%s) and says that %d are missing", gone, res.Outcome, res.Reason, res.Missing)
+		}
+	})
+}

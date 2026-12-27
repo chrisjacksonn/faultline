@@ -19,6 +19,9 @@ func TestKeepingUp(t *testing.T) {
 	}{
 		"close behind":         {[]replica{writer, reader}, ""},
 		"no reader yet":        {[]replica{writer}, "isn't replicating"},
+		"just close enough":    {with(func(r *replica) { r.lag, r.age = 1000, 10 }), ""},
+		"just too far behind":  {with(func(r *replica) { r.lag = 1001 }), "1.001s behind"},
+		"just too quiet":       {with(func(r *replica) { r.age = 10.6 }), "11s ago"},
 		"behind":               {with(func(r *replica) { r.lag = 1500 }), "1.5s behind"},
 		"silent":               {with(func(r *replica) { r.age = 300 }), "5m0s ago"},
 		"quiet for 50 seconds": {with(func(r *replica) { r.age = 50 }), "50s ago"},

@@ -1,6 +1,8 @@
 package mysql
 
 import (
+	"context"
+	"errors"
 	"log"
 	"net"
 	"os"
@@ -46,6 +48,40 @@ func TestTheDriverPrintsNothing(t *testing.T) {
 	}
 	if _, err := db.Open(t.Context()); err == nil {
 		t.Fatal("Open worked on a server that broke off")
+	}
+	if printed.Len() > 0 {
+		t.Errorf("the driver printed %q", printed.String())
+	}
+}
+
+// brokenOff is a connection that broke off after it was made.
+type brokenOff struct{ net.Conn }
+
+func (brokenOff) Read([]byte) (int, error) {
+	return 0, errors.New("read tcp 192.0.2.1:50000->192.0.2.2:3306: connection reset by peer")
+}
+
+// The server in the test above can break off so early that connecting already fails.
+// Then the driver never had a connection to print about, and that test passes with
+// the driver's log on as well. This one always gets as far as reading.
+func TestTheDriverPrintsNothingAboutABrokenRead(t *testing.T) {
+	var printed strings.Builder
+	if err := mysqldriver.SetLogger(log.New(&printed, "", 0)); err != nil {
+		t.Fatal(err)
+	}
+	defer mysqldriver.SetLogger(log.New(os.Stderr, "[mysql] ", log.LstdFlags)) // as it was
+
+	db, err := newTarget(testConfig("db.example.com:3306"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.dial = func(context.Context, string, string) (net.Conn, error) {
+		here, there := net.Pipe()
+		t.Cleanup(func() { there.Close() })
+		return brokenOff{here}, nil
+	}
+	if _, err := db.Open(t.Context()); err == nil {
+		t.Fatal("Open worked on a connection that broke off")
 	}
 	if printed.Len() > 0 {
 		t.Errorf("the driver printed %q", printed.String())

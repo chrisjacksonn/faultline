@@ -498,6 +498,34 @@ func TestHealthyAsksAWSToo(t *testing.T) {
 	})
 }
 
+// TestHealthyWaitsForTheOldPrimary has AWS call the group available after a failover,
+// although the server that used to be the primary isn't back yet. That can take 10
+// minutes, and it's when a failover can undo itself, so the last read waits for it.
+func TestHealthyWaitsForTheOldPrimary(t *testing.T) {
+	for _, c := range []struct {
+		old     string
+		says    state
+		err     error
+		healthy bool
+	}{
+		{old: "silent", err: errors.New("no answer")},
+		{old: "still a primary", says: state{primary: true, epoch: 1}},
+		{old: "a replica without its data", says: state{epoch: 2}},
+		{old: "a good replica", says: state{linkUp: true, epoch: 2}, healthy: true},
+	} {
+		target, _ := newPretend().target(t, t.TempDir())
+		target.finder.probe = func(_ context.Context, n node) (state, error) {
+			if n.name == "a" {
+				return c.says, c.err
+			}
+			return state{primary: true, epoch: 2}, nil
+		}
+		if err := target.Healthy(t.Context()); (err == nil) != c.healthy {
+			t.Errorf("the old primary is %s, and Healthy says: %v", c.old, err)
+		}
+	}
+}
+
 func TestSetUpNeedsTheRightDurability(t *testing.T) {
 	p := newPretend()
 	p.durability = types.EffectiveDurabilityAsync

@@ -234,3 +234,85 @@ func checkKeysThatLookAlike(t *testing.T, addr string) {
 		t.Errorf("read back %q and %v, want %q", got, err, want)
 	}
 }
+
+// checkTableFromAnotherVersion is about a stack that outlives the tool that set it
+// up. A table made by another version can have other columns or another engine. In
+// this one "key" and "KEY" share a row, and MyISAM doesn't survive a crash, so
+// confirmed writes would look lost.
+func checkTableFromAnotherVersion(t *testing.T, addr string) {
+	db := testTarget(addr)
+	run(t, addr, "DROP TABLE IF EXISTS faultline_kv")
+	run(t, addr, "CREATE TABLE faultline_kv (k VARCHAR(100) PRIMARY KEY, v VARCHAR(100) NOT NULL) ENGINE=MyISAM")
+	defer func() { // the other checks need the right one
+		run(t, addr, "DROP TABLE IF EXISTS faultline_kv")
+		if err := db.SetUp(t.Context()); err != nil {
+			t.Error(err)
+		}
+	}()
+	if err := db.SetUp(t.Context()); err != nil {
+		return // saying no is as good as making a new one
+	}
+	if made := run(t, addr, "SHOW CREATE TABLE faultline_kv")[0][1]; !strings.Contains(made, "varbinary") || !strings.Contains(made, "InnoDB") {
+		t.Errorf("SetUp is happy with a table that it wouldn't make itself: %s", made)
+	}
+}
+
+// checkErrorHalfway is about a read back that fails after some of its rows, on a
+// connection that goes on working. The check after the read finds nothing wrong with
+// that server, so the keys that never came would count as lost.
+func checkErrorHalfway(t *testing.T, addr string) {
+	db := testTarget(addr)
+	// The server works out this value while it sends the rows, and can't do "c".
+	run(t, addr, "DROP TABLE IF EXISTS faultline_kv")
+	run(t, addr, "CREATE TABLE halfway (k VARCHAR(9) PRIMARY KEY, v VARCHAR(9))")
+	run(t, addr, "INSERT INTO halfway VALUES ('a', '1'), ('b', '2'), ('c', 'not JSON'), ('d', '4')")
+	run(t, addr, "CREATE VIEW faultline_kv AS SELECT k, JSON_EXTRACT(v, '$') AS v FROM halfway")
+	defer func() { // the other checks need the table
+		run(t, addr, "DROP VIEW faultline_kv")
+		run(t, addr, "DROP TABLE halfway")
+		if err := db.SetUp(t.Context()); err != nil {
+			t.Error(err)
+		}
+	}()
+	if got, err := db.ReadBack(t.Context(), []string{"a", "b", "d"}); err != nil || len(got) != 3 {
+		t.Fatalf("without the bad row it reads back %v and %v", got, err)
+	}
+	if got, err := db.ReadBack(t.Context(), []string{"a", "b", "c", "d"}); err == nil || got != nil {
+		t.Errorf("a read that failed at the third of four rows gave %v and %v", got, err)
+	}
+}
+
+// checkNothingIsLeftOpen is about the calls that connect by themselves. Healthy asks
+// every 5 seconds between two crashes and Proof looks every second during one, and a
+// db.t4g.micro only has room for about 60 connections. If those stayed open they
+// would keep the writers out, and that would look like downtime.
+func checkNothingIsLeftOpen(t *testing.T, addr string) {
+	db := testTarget(addr)
+	if err := db.SetUp(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	dial := db.dial
+	for name, call := range map[string]func(context.Context) error{
+		"SetUp":    db.SetUp,
+		"Healthy":  db.Healthy,
+		"Describe": func(ctx context.Context) error { _, err := db.Describe(ctx); return err },
+		"ReadBack": func(ctx context.Context) error { _, err := db.ReadBack(ctx, []string{"k"}); return err },
+		"the look that Proof and Healthy take on AWS": func(ctx context.Context) error {
+			_, _, err := db.look(ctx)
+			return err
+		},
+	} {
+		var closed []*atomic.Bool
+		db.dial = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			c, err := dial(ctx, network, addr)
+			closed = append(closed, &atomic.Bool{})
+			return noticed{c, closed[len(closed)-1]}, err
+		}
+		if err := call(t.Context()); err != nil || len(closed) == 0 {
+			t.Errorf("%s made %d connections and said %v", name, len(closed), err)
+		}
+		if slices.ContainsFunc(closed, func(c *atomic.Bool) bool { return !c.Load() }) {
+			t.Errorf("%s left a connection open", name)
+		}
+	}
+}

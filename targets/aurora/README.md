@@ -25,6 +25,7 @@ Setups: `default`.
 - **Healthy:** the cluster and both instances are `available`, there's one writer and one reader, the reader is keeping up (at most a second behind, in a report no more than 10 seconds old), and SQL and the API agree on who the writer is.
 - **Terraform:** Standard storage, because that's what most people run. Two instances in two zones, one day of backups (the least Aurora allows), and engine 17.11 with extended support turned off. Backups run 17:00 to 17:30 UTC and maintenance Mondays 18:00 to 18:30 UTC, so don't test then. Terraform makes up the password on the first apply.
 - **Price:** $0.146 an hour for both instances, and about $0.20 per million writes, because one small write costs about one I/O.
+- **CPU above the baseline costs extra**, and neither that price nor `--max-usd` includes it. A `db.t4g.medium` may use 20% of each of its 2 vCPUs, and AWS charges $0.09 per vCPU-hour for more: at worst $0.144 an hour for each instance, and $0.064 for the runner, a `t4g.small` with the same kind of credits.
 
 ## How we know it works
 

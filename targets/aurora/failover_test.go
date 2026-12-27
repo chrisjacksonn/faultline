@@ -3,6 +3,8 @@ package aurora
 import (
 	"context"
 	"errors"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -148,6 +150,41 @@ func TestPrepareRefusesAClusterThatIsNotReady(t *testing.T) {
 		}}
 		if err := f.Prepare(t.Context()); err == nil {
 			t.Errorf("%s: Prepare accepted it", name)
+		}
+	}
+}
+
+// members is the pretend cluster with other instances in it.
+type members struct {
+	*pretendRDS
+	names []string
+}
+
+func (m members) DescribeDBClusters(ctx context.Context, in *rds.DescribeDBClustersInput, opts ...func(*rds.Options)) (*rds.DescribeDBClustersOutput, error) {
+	out, err := m.pretendRDS.DescribeDBClusters(ctx, in, opts...)
+	var all []types.DBClusterMember
+	for _, name := range m.names {
+		all = append(all, types.DBClusterMember{DBInstanceIdentifier: aws.String(name), IsClusterWriter: aws.Bool(name == m.writer)})
+	}
+	out.DBClusters[0].DBClusterMembers = all
+	return out, err
+}
+
+// Every crash starts from one writer and one reader. The results of any other cluster
+// would be published as if they came from that one.
+func TestOnlyOneWriterAndOneReader(t *testing.T) {
+	for name, c := range map[string]struct {
+		names []string
+		ok    bool
+	}{
+		"what Terraform builds": {[]string{"aurora-1", "aurora-2"}, true},
+		"the reader is gone":    {[]string{"aurora-1"}, false},
+		"a second reader":       {[]string{"aurora-1", "aurora-2", "aurora-3"}, false},
+		"nobody writes":         {[]string{"aurora-2", "aurora-3"}, false},
+	} {
+		db := &target{rds: members{&pretendRDS{writer: "aurora-1"}, c.names}}
+		if _, err := db.cluster(t.Context()); (err == nil) != c.ok {
+			t.Errorf("%s: %v", name, err)
 		}
 	}
 }
@@ -313,6 +350,98 @@ func TestFailoverUndoneBeforeTheAddressMoved(t *testing.T) {
 	}
 }
 
+// eventLog answers DescribeEvents the way AWS does, with everything that fits the
+// question. Without a start time that's the past hour.
+type eventLog struct {
+	*pretendRDS
+	all []types.Event
+}
+
+func (l eventLog) DescribeEvents(_ context.Context, in *rds.DescribeEventsInput, _ ...func(*rds.Options)) (*rds.DescribeEventsOutput, error) {
+	since := time.Now().Add(-time.Hour)
+	if in.StartTime != nil {
+		since = *in.StartTime
+	}
+	out := &rds.DescribeEventsOutput{}
+	for _, e := range l.all {
+		if (in.SourceIdentifier == nil || *in.SourceIdentifier == *e.SourceIdentifier) &&
+			(in.SourceType == "" || in.SourceType == e.SourceType) && !e.Date.Before(since) {
+			out.Events = append(out.Events, e)
+		}
+	}
+	return out, nil
+}
+
+// The note gets published. It may say what AWS did to this cluster after this
+// command, and nothing about the crash before it or the rest of the account.
+func TestTheNoteOnlyHasThisFailoversEvents(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		api := &pretendRDS{writer: "aurora-1"}
+		f := prepared(t, api, always("aurora-1"))
+		event := func(cluster string, ago time.Duration, message string) types.Event {
+			return types.Event{
+				SourceType: types.SourceTypeDbCluster, SourceIdentifier: &cluster,
+				Date: aws.Time(time.Now().Add(-ago)), Message: &message,
+			}
+		}
+		instance := event("faultline", 0, "DB instance restarted")
+		instance.SourceType = types.SourceTypeDbInstance // a server with the cluster's name
+		f.target.rds = eventLog{api, []types.Event{
+			instance,
+			event("faultline", 10*time.Minute, "Completed failover to DB instance: aurora-1."),
+			event("someone-elses", 0, "Completed failover to DB instance: payroll."),
+			event("faultline", 0, "Completed failover to DB instance: aurora-2."),
+		}}
+		if err := f.Fire(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		f.look = func(context.Context) (sighting, error) { return sighting{instance: "aurora-2"}, nil }
+		note, err := f.Proof(t.Context())
+		if want := "the writer moved from aurora-1 to aurora-2 (AWS events: Completed failover to DB instance: aurora-2)"; note != want || err != nil {
+			t.Errorf("Proof = %q, %v", note, err)
+		}
+	})
+}
+
+// silentRDS takes every question and never answers.
+type silentRDS struct{ *pretendRDS }
+
+func (silentRDS) DescribeDBClusters(ctx context.Context, _ *rds.DescribeDBClustersInput, _ ...func(*rds.Options)) (*rds.DescribeDBClustersOutput, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func (silentRDS) DescribeEvents(ctx context.Context, _ *rds.DescribeEventsInput, _ ...func(*rds.Options)) (*rds.DescribeEventsOutput, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+// The RDS API can go silent like a database. A lookup gives up when its caller does,
+// and the events are only extra evidence, so Proof can't wait for them: the run would
+// give up on a crash that did happen.
+func TestASilentAPIHoldsNothingUp(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := prepared(t, &pretendRDS{writer: "aurora-1"}, always("aurora-1"))
+		f.target.rds = silentRDS{}
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		start := time.Now()
+		if _, err := f.target.cluster(ctx); err == nil || time.Since(start) != 10*time.Second {
+			t.Errorf("the lookup took %s and returned %v", time.Since(start), err)
+		}
+
+		f.look = func(context.Context) (sighting, error) { return sighting{instance: "aurora-2"}, nil }
+		start = time.Now()
+		note, err := f.Proof(t.Context())
+		if note != "the writer moved from aurora-1 to aurora-2" || err != nil {
+			t.Errorf("Proof = %q, %v", note, err)
+		}
+		if took := time.Since(start); took != 32*time.Second { // 30 of them to watch the writer
+			t.Errorf("Proof took %s", took)
+		}
+	})
+}
+
 // The real SDK client, talking to a server on this computer, has to send the
 // command exactly once and tell a refusal from a broken answer.
 func TestFailoverThroughTheSDK(t *testing.T) {
@@ -354,6 +483,37 @@ func TestFailoverThroughTheSDK(t *testing.T) {
 	}
 }
 
+// A server that dies resets its connections. By then it had the whole command, so
+// the failover may still happen, and only Proof can tell.
+func TestFailoverWhoseConnectionIsReset(t *testing.T) {
+	var arrived atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.Copy(io.Discard, r.Body)
+		arrived.Add(1)
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		conn.(*net.TCPConn).SetLinger(0) // closing it is a reset now
+		conn.Close()
+	}))
+	defer server.Close()
+	client := rds.New(rds.Options{
+		Region: "test", BaseEndpoint: &server.URL,
+		Credentials: aws.CredentialsProviderFunc(func(context.Context) (aws.Credentials, error) {
+			return aws.Credentials{AccessKeyID: "test", SecretAccessKey: "test"}, nil
+		}),
+	})
+	f := &failover{target: &target{rds: client}, reader: "aurora-2"}
+	if err := f.Fire(t.Context()); err != nil {
+		t.Errorf("Fire called it a refusal: %v", err)
+	}
+	if arrived.Load() != 1 {
+		t.Errorf("the command arrived %d times", arrived.Load())
+	}
+}
+
 // Without a login, or with nothing to connect to, the SDK sends nothing at all,
 // so there's no failover to wait for. If Fire kept that to itself, the run would
 // write for 5 more minutes and then blame AWS for a failover it was never asked
@@ -375,5 +535,24 @@ func TestFailoverThatWasNeverSent(t *testing.T) {
 				t.Errorf("Fire returned %v", err)
 			}
 		})
+	}
+}
+
+// A server that can't show that it's AWS gets nothing either: the SDK hangs up before
+// it sends the command.
+func TestFailoverToAServerNobodyTrusts(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("the command arrived")
+	}))
+	defer server.Close()
+	client := rds.New(rds.Options{
+		Region: "test", BaseEndpoint: &server.URL,
+		Credentials: aws.CredentialsProviderFunc(func(context.Context) (aws.Credentials, error) {
+			return aws.Credentials{AccessKeyID: "test", SecretAccessKey: "test"}, nil
+		}),
+	})
+	f := &failover{target: &target{rds: client}, reader: "aurora-2"}
+	if err := f.Fire(t.Context()); err == nil || !strings.Contains(err.Error(), "never sent") {
+		t.Errorf("Fire returned %v", err)
 	}
 }

@@ -24,6 +24,18 @@ func TestThePromiseComesWithAWSsWarning(t *testing.T) {
 	}
 }
 
+// AWS promises to keep what this database confirmed. Without that, a report on a
+// lost write would say that nobody ever promised to keep it.
+func TestAWSPromisesToKeepConfirmedWrites(t *testing.T) {
+	info := core.Info{Settings: map[string]string{}}
+	if err := newPretend().target().describeInstance(t.Context(), &info); err != nil {
+		t.Fatal(err)
+	}
+	if !info.Promise.Kept {
+		t.Errorf("got %+v", info.Promise)
+	}
+}
+
 // The table only has the price of gp3, and another kind of disk mustn't be
 // given that price.
 func TestNoPriceForAnotherKindOfDisk(t *testing.T) {

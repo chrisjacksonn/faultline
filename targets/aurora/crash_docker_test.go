@@ -36,6 +36,11 @@ func injector(t *testing.T, cfg core.Config, kind core.CrashType) (core.Target, 
 	return target, injectors[kind]
 }
 
+// PostgreSQL syncs its files before it recovers, which can take 10 seconds by itself
+// on a busy disk. Proof returns as soon as it has seen enough, so a long limit only
+// costs time when something is wrong.
+const recovery = 2 * time.Minute
+
 // proofWithin runs Proof with its own deadline.
 func proofWithin(t *testing.T, crash core.Injector, d time.Duration) (string, error) {
 	ctx, cancel := context.WithTimeout(t.Context(), d)
@@ -61,7 +66,7 @@ func TestCrashWithSQL(t *testing.T) {
 			if err := crash.Fire(within(t)); err != nil {
 				t.Fatal(err)
 			}
-			note, err := proofWithin(t, crash, 30*time.Second)
+			note, err := proofWithin(t, crash, recovery)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -116,7 +121,7 @@ func TestProofOfAServerRestart(t *testing.T) {
 	}
 	p.c.Kill()
 	p.c.Restart()
-	note, err := proofWithin(t, crash, 30*time.Second)
+	note, err := proofWithin(t, crash, recovery)
 	if err != nil || !strings.HasPrefix(note, "PostgreSQL restarted") {
 		t.Errorf("Proof = %q, %v", note, err)
 	}

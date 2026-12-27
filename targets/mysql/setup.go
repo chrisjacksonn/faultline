@@ -12,7 +12,7 @@ import (
 const minConnectErrors = 1_000_000
 
 // SetUp checks the settings that decide what a confirmed write means, and
-// leaves an empty table.
+// leaves a new, empty table.
 func (t *target) SetUp(ctx context.Context) error {
 	c, err := t.openConn(ctx)
 	if err != nil {
@@ -32,12 +32,14 @@ func (t *target) SetUp(ctx context.Context) error {
 	if n, err := strconv.ParseUint(got[4], 10, 64); err != nil || n < minConnectErrors {
 		return fmt.Errorf("max_connect_errors is %s and has to be at least %d, or MySQL may lock the writers out", got[4], minConnectErrors)
 	}
+	// Made anew, because a stack can outlive the tool that set it up, and a table
+	// with other columns or another engine could lose writes for reasons of its own.
 	for _, q := range []string{
-		"CREATE TABLE IF NOT EXISTS faultline_kv (k VARBINARY(255) PRIMARY KEY, v VARBINARY(255) NOT NULL) ENGINE=InnoDB",
-		"TRUNCATE TABLE faultline_kv",
+		"DROP TABLE IF EXISTS faultline_kv",
+		"CREATE TABLE faultline_kv (k VARBINARY(255) PRIMARY KEY, v VARBINARY(255) NOT NULL) ENGINE=InnoDB",
 	} {
 		if err := c.exec(ctx, q); err != nil {
-			return fmt.Errorf("emptying the table: %w", err)
+			return fmt.Errorf("making the table: %w", err)
 		}
 	}
 	return nil

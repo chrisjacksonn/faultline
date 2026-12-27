@@ -129,6 +129,33 @@ func TestAbandonedFailover(t *testing.T) {
 	})
 }
 
+// One injector does every crash of a batch, and AWS says the same words about each
+// of them. Only the dates tell those events apart, so an event that was seen before
+// the last crash mustn't hide the one about this crash.
+func TestTheSecondCrashOfABatch(t *testing.T) {
+	for name, abandon := range map[string]bool{"a failover": false, "an abandoned one": true} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				p := newPretend()
+				f := &failover{t: p.target()}
+				for n := 1; n <= 2; n++ {
+					p.ip, p.rebooted, p.abandon = "first", time.Time{}, abandon
+					start := time.Now()
+					note, err := crash(t, f)
+					took := time.Since(start)
+					if abandon && (err == nil || !strings.Contains(err.Error(), "abandoned") || took > 15*time.Second) {
+						t.Errorf("crash %d: after %s it gave %q and %v", n, took, note, err)
+					}
+					if !abandon && (err != nil || !strings.Contains(note, "AWS says: Multi-AZ instance failover completed")) {
+						t.Errorf("crash %d: got %q and %v", n, note, err)
+					}
+					time.Sleep(10 * time.Minute)
+				}
+			})
+		})
+	}
+}
+
 // The reboot goes ahead even though AWS's answer is lost.
 func TestAnswerThatNeverComes(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
