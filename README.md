@@ -35,7 +35,7 @@ go run ./cmd/faultline run --count 3 --setup undo
 
 Nobody knows the right answer for a crash on AWS. So the tool is tested on crashes where the answer is known ([docs/calibration.md](docs/calibration.md)):
 
-- **20 bugs planted on purpose,** such as one flipped bit, or a standby that's two writes behind. It named exactly the right writes every time.
+- **22 bugs planted on purpose,** such as one flipped bit, or a standby that's two writes behind. It named exactly the right writes every time.
 - **Outages of a known length,** up to 60 seconds. For anything over a second, the reported downtime was never more than 0.12 seconds too long.
 - **The tool itself** killed, frozen, out of disk and cut off from its network. None of that ever looked like lost data.
 - **A second checker** in Python, written from the design page alone. The two agree on every write in thousands of damaged logs.

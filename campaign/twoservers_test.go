@@ -80,12 +80,16 @@ func (p *pair) undo(atCrash map[string]string) {
 	p.life++
 }
 
-// gone counts the confirmed writes that the database doesn't have right now.
+// gone counts the confirmed writes of the writers that the database doesn't have
+// right now.
 func (p *pair) gone() int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	n := 0
 	for key, values := range p.confirmed {
+		if key == ownerKey {
+			continue
+		}
 		have, ok := p.rows[key]
 		if i := slices.Index(values, have); !ok || i >= 0 {
 			n += len(values) - 1 - i
@@ -224,6 +228,12 @@ func TestPair(t *testing.T) {
 			}
 			p.failOver(outage)
 			p.after(outage, func() { p.rows = behind })
+		}, true},
+		"server 2 never heard of this run": {func(p *pair) {
+			p.failOver(outage)
+			p.after(outage, func() {
+				p.rows = map[string]string{ownerKey: core.Value("fake-pair-failover-0000", core.Write{N: 1})}
+			})
 		}, true},
 		"undone while the writers are still going": {func(p *pair) {
 			atCrash := maps.Clone(p.rows)

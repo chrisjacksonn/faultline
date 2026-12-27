@@ -6,9 +6,9 @@ For a crash on AWS, nobody knows the right answer. So these tests cover everythi
 
 No test asks the checker what the right answer is. It's worked out from what was broken on purpose, or read from the database itself.
 
-## Twenty bugs planted on purpose
+## Twenty-two bugs planted on purpose
 
-Each one is a whole run against a pretend database, with 3 writers and 1,206 confirmed writes. The answer has to be exact: these writes, and no others. Next to each of them the same run is done with nothing broken, and that has to come out clean.
+Each one is a whole run against a pretend database, with 3 writers and 1,203 confirmed writes. The answer has to be exact: these writes, and no others. Next to each of them the same run is done with nothing broken, and that has to come out clean.
 
 | What was broken | What Faultline said | Right? |
 |---|---|---|
@@ -16,17 +16,19 @@ Each one is a whole run against a pretend database, with 3 writers and 1,206 con
 | One confirmed write is never saved | 1 lost | yes |
 | The standby that takes over is 2 writes behind for each writer | 6 lost | yes |
 | The standby that takes over is empty | all 303 from before the crash lost | yes |
+| The standby that takes over is still where it was before this run | all 303 from before the crash lost | yes |
 | One whole key is gone after the failover | 5 lost | yes |
 | The new server never saves one writer's first key | 5 lost | yes |
 | **Changed values** | | |
 | One bit of a value is flipped | 5 lost | yes |
+| One bit of every value is flipped | all 303 from before the crash lost | yes |
 | A value is cut short | 5 lost | yes |
 | Two keys hold each other's values | 10 lost | yes |
 | A key holds what an older run wrote there | 5 lost | yes |
 | The write number inside a value is changed | 5 lost | yes |
 | **Old values that come back** | | |
 | A key comes back from the failover 2 writes older | 2 lost | yes |
-| The old server takes over again a minute later | all 903 since the crash lost | yes |
+| The old server takes over again a minute later | all 900 since the crash lost | yes |
 | A key vanishes a minute after recovery | 5 lost | yes |
 | An old value comes back a minute after recovery | 3 lost | yes |
 | One read gives a stale answer, and the next one is fine | 0 lost, 5 late | yes |
@@ -35,7 +37,7 @@ Each one is a whole run against a pretend database, with 3 writers and 1,206 con
 | The log stops after a whole line, as if the tool was killed | invalid, there's no end | yes |
 | One line is gone from the middle of the log | invalid, two lines contradict each other | yes |
 | The tool loses its own network for 3 seconds | invalid, 3.2 seconds without a beat | yes |
-| A second run empties the database before it's read back | invalid, and it says that 1,206 writes were missing | yes |
+| A second run empties the database before it's read back | invalid, and it says that 1,203 writes were missing | yes |
 
 A flipped bit makes 5 writes lost because a key gets 5 writes, and a value that can't be trusted says nothing about any of them.
 

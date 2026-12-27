@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -43,8 +44,8 @@ const (
 	prepTimeout = 5 * time.Minute  // for everything before the writers start
 )
 
-// ownerKey holds the ID of the run that emptied the database last. If that changes
-// during a run, two runs were pointed at one database, and what the other one
+// ownerKey holds which run emptied the database last, and when. If a later run
+// shows up there, two of them were pointed at one database, and what the other one
 // deleted would look like lost writes.
 const ownerKey = "owner"
 
@@ -54,7 +55,7 @@ const ownerKey = "owner"
 // result can come with an error: core.ErrLimit if AWS turned the crash command
 // down for the day, or the reason why the finished log couldn't be compressed.
 func RunOnce(ctx context.Context, j Job) (core.Result, error) {
-	info, err := prepare(ctx, j)
+	info, claimed, err := prepare(ctx, j)
 	if err != nil {
 		return core.Result{}, err
 	}
@@ -62,7 +63,7 @@ func RunOnce(ctx context.Context, j Job) (core.Result, error) {
 	if err != nil {
 		return core.Result{}, err
 	}
-	r := &run{Job: j, clock: core.NewClock(), log: log}
+	r := &run{Job: j, claimed: claimed, clock: core.NewClock(), log: log}
 	r.Run.Started, r.Run.Info = r.clock.Started(), info
 
 	end := core.Record{E: core.EvEnd, S: core.EndDone}
@@ -91,35 +92,38 @@ func RunOnce(ctx context.Context, j Job) (core.Result, error) {
 	return res, err
 }
 
-// prepare does everything that comes before the log starts.
-func prepare(ctx context.Context, j Job) (core.Info, error) {
+// prepare does everything that comes before the log starts. It also returns when it
+// claimed the database.
+func prepare(ctx context.Context, j Job) (info core.Info, claimed int, err error) {
 	ctx, cancel := context.WithTimeout(ctx, prepTimeout)
 	defer cancel()
 	if err := j.Target.Healthy(ctx); err != nil {
-		return core.Info{}, fmt.Errorf("the database isn't ready: %w", err)
+		return info, 0, fmt.Errorf("the database isn't ready: %w", err)
 	}
 	if err := j.Target.SetUp(ctx); err != nil {
-		return core.Info{}, fmt.Errorf("setting up: %w", err)
+		return info, 0, fmt.Errorf("setting up: %w", err)
 	}
-	if err := claim(ctx, j); err != nil {
-		return core.Info{}, fmt.Errorf("claiming the database: %w", err)
+	if claimed, err = claim(ctx, j); err != nil {
+		return info, 0, fmt.Errorf("claiming the database: %w", err)
 	}
-	info, err := j.Target.Describe(ctx)
-	if err != nil {
-		return core.Info{}, fmt.Errorf("describing the database: %w", err)
+	if info, err = j.Target.Describe(ctx); err != nil {
+		return info, 0, fmt.Errorf("describing the database: %w", err)
 	}
 	if err := j.Injector.Prepare(ctx); err != nil {
-		return core.Info{}, fmt.Errorf("preparing the crash: %w", err)
+		return info, 0, fmt.Errorf("preparing the crash: %w", err)
 	}
-	return info, nil
+	return info, claimed, nil
 }
 
-func claim(ctx context.Context, j Job) error {
+// claim writes down whose database this is now. It looks like a writer's value, with
+// the time where the write number would be, so its checksum tells if it's damaged.
+func claim(ctx context.Context, j Job) (now int, err error) {
 	conn, err := j.Target.Open(ctx)
 	if err != nil {
-		return err
+		return 0, err
 	}
-	return errors.Join(conn.Write(ctx, ownerKey, j.Run.ID), conn.Close())
+	now = int(time.Now().UnixNano())
+	return now, errors.Join(conn.Write(ctx, ownerKey, core.Value(j.Run.ID, core.Write{N: now})), conn.Close())
 }
 
 // judge compresses a finished log and checks it. If it can't be compressed, because
@@ -141,8 +145,9 @@ func judge(path string) (core.Result, error) {
 
 type run struct {
 	Job
-	clock core.Clock
-	log   core.Log
+	claimed int // when, in nanoseconds since 1970
+	clock   core.Clock
+	log     core.Log
 
 	mu        sync.Mutex
 	confirmed map[core.Write]int // the last confirmed write on each key, which is a core.Write without N
@@ -471,12 +476,18 @@ func (r *run) readBack(ctx context.Context, pass int, ids []core.Write, patience
 	if err != nil {
 		return gone, err
 	}
-	// If the key is missing, that's no reason to stop. A database that lost
-	// everything looks like that.
-	if owner, ok := found[ownerKey]; ok && owner != r.Run.ID {
+	owner, _, _ := strings.Cut(found[ownerKey], "/")
+	claimed, _ := core.WriteOf(owner, 0, 0, found[ownerKey])
+	if claimed > r.claimed {
 		return gone, fmt.Errorf("another run, %s, emptied the database in the meantime", owner)
 	}
-	return gone, nil
+	if claimed < r.claimed {
+		// It's missing, damaged or from an earlier run, and that's no reason to stop. It
+		// happens if the database lost everything, or if a standby took over that was
+		// still where it was before this run.
+		err = r.log.Append(core.Record{T: r.clock.Now(), E: core.EvNote, Note: fmt.Sprintf("this run's claim is gone, the database holds %q", found[ownerKey])})
+	}
+	return gone, err
 }
 
 // read asks for these keys until it gets an answer. Reading isn't measured, so it

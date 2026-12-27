@@ -31,8 +31,8 @@ type bug struct {
 	// lost gives the writes that have to be reported lost, and no others. It's
 	// worked out from what was planted, never from what the checker says.
 	lost func(d *database) []core.Write
-	// late is how many writes are gone on one read and back on the last.
-	late int
+	// late are the writes that are gone on one read and back on the last.
+	late []core.Write
 	// invalid is why the run can't be judged, and then nothing may be called
 	// lost. missing says that every confirmed write wasn't there when read back,
 	// which a run like that still has to mention.
@@ -88,6 +88,18 @@ var bugs = []bug{
 		lost:  func(d *database) []core.Write { return d.before() },
 	},
 	{
+		// Emptying the database is a write too, and this standby never got that one either.
+		name: "the standby that takes over is still where it was before this run",
+		plant: plant{crash: func(d *database) {
+			const older = "fake-planted-failover-0000"
+			d.rows = map[string]string{
+				"owner":               core.Value(older, core.Write{N: 1}),
+				core.Key(older, 1, 1): core.Value(older, core.Write{W: 1, K: 1, N: 5}),
+			}
+		}},
+		lost: func(d *database) []core.Write { return d.before() },
+	},
+	{
 		name:  "one whole key is gone after the failover",
 		plant: plant{crash: func(d *database) { delete(d.rows, d.key(1, 4)) }},
 		lost:  these(writes(1, 4, 16, 20)),
@@ -115,6 +127,17 @@ var bugs = []bug{
 			d.rows[d.key(1, 2)] = string(v)
 		}},
 		lost: these(writes(1, 2, 6, 10)),
+	},
+	{
+		name: "one bit of every value is flipped",
+		plant: plant{crash: func(d *database) {
+			for k := range d.rows {
+				v := []byte(d.rows[k])
+				v[len(v)-1] ^= 1
+				d.rows[k] = string(v)
+			}
+		}},
+		lost: func(d *database) []core.Write { return d.before() },
 	},
 	{
 		name: "a value is cut short",
@@ -197,7 +220,7 @@ var bugs = []bug{
 				d.hold(core.Write{W: 1, K: 3, N: 15})
 			}
 		}},
-		late: 5,
+		late: writes(1, 3, 11, 15),
 	},
 	// A log or a tool that is damaged. The database is honest, so calling any
 	// write lost would be wrong.
@@ -237,7 +260,7 @@ var bugs = []bug{
 		name: "a second run empties the database before it's read back",
 		plant: plant{read: func(d *database, pass int) {
 			clear(d.rows)
-			d.rows["owner"] = "fake-planted-failover-0002"
+			d.rows["owner"] = core.Value("fake-planted-failover-0002", core.Write{N: int(time.Now().UnixNano())})
 		}},
 		invalid: "another run, fake-planted-failover-0002, emptied the database",
 		missing: true,
@@ -323,44 +346,44 @@ func unjudged(t *testing.T, d *database, log []byte, b bug) {
 	t.Logf("invalid, %d missing: %s", res.Missing, res.Reason)
 }
 
-// judge checks a log and compares the verdict on every write with what the
-// database knows: these are lost, the others it confirmed are safe, and it never
-// confirmed the rest.
-func judge(t *testing.T, d *database, log []byte, lost []core.Write) core.Result {
+// judge checks a log and compares the verdict on every write with what was
+// planted: these are lost, these are late, the others the database confirmed are
+// safe, and it never confirmed the rest.
+func judge(t *testing.T, d *database, log []byte, lost, late []core.Write) core.Result {
 	t.Helper()
 	res, verdicts := checker.Check(bytes.NewReader(log))
 	if res.Outcome != core.Valid {
 		t.Fatalf("the run is %s: %s", res.Outcome, res.Reason)
 	}
-	said, gone := map[core.Write]bool{}, map[core.Write]bool{}
+	want := map[core.Write]checker.Class{}
 	for _, id := range d.said {
-		said[id] = true
+		want[id] = checker.Confirmed
+	}
+	for _, id := range late {
+		want[id] = checker.Late
 	}
 	for _, id := range lost {
-		gone[id] = true
+		want[id] = checker.Lost
 	}
-	confirmed, found, late := 0, 0, 0
+	seen := map[checker.Class]int{}
 	for _, v := range verdicts {
-		want := checker.Unknown
-		switch {
-		case gone[v.Write]:
-			want, confirmed, found = checker.Lost, confirmed+1, found+1
-		case said[v.Write]:
-			want, confirmed = checker.Confirmed, confirmed+1
-			if v.Class == checker.Late { // confirmed too, and found knows how many there should be
-				want, late = checker.Late, late+1
-			}
+		class, confirmed := want[v.Write]
+		if !confirmed {
+			class = checker.Unknown
 		}
-		if v.Class != want {
-			t.Errorf("%+v is %s, want %s", v.Write, v.Class, want)
+		if v.Class != class {
+			t.Errorf("%+v is %s, want %s", v.Write, v.Class, class)
 		}
+		seen[class]++
 	}
-	if late != res.Judged.Late {
-		t.Errorf("%d writes are called late, but the result says %d", late, res.Judged.Late)
+	confirmed := seen[checker.Confirmed] + seen[checker.Late] + seen[checker.Lost]
+	if confirmed != len(d.said) || seen[checker.Lost] != len(lost) || seen[checker.Late] != len(late) {
+		t.Errorf("the log has %d of the %d confirmed writes, %d of the %d lost ones and %d of the %d late ones",
+			confirmed, len(d.said), seen[checker.Lost], len(lost), seen[checker.Late], len(late))
 	}
-	if confirmed != len(d.said) || found != len(lost) || res.Judged.Lost != len(lost) {
-		t.Errorf("the log has %d of the %d confirmed writes and %d of the %d lost ones, and says %d are lost",
-			confirmed, len(d.said), found, len(lost), res.Judged.Lost)
+	if res.Judged.Lost != len(lost) || res.Judged.Late != len(late) {
+		t.Errorf("the result says %d lost and %d late, want %d and %d",
+			res.Judged.Lost, res.Judged.Late, len(lost), len(late))
 	}
 	return res
 }
@@ -374,11 +397,35 @@ func found(t *testing.T, d *database, log []byte, b bug) {
 			t.Fatal("nothing was planted")
 		}
 	}
-	res := judge(t, d, log, lost)
-	if res.Judged.Late != b.late {
-		t.Errorf("%d writes are late, want %d", res.Judged.Late, b.late)
-	}
+	res := judge(t, d, log, lost, b.late)
 	t.Logf("%d of %d confirmed writes lost, %d late", res.Judged.Lost, res.Confirmed, res.Judged.Late)
+}
+
+// TestWhichWritesAreLate has two keys that are late in different ways, next to one
+// that's really lost. A checker that only got the number of late writes right
+// fails here.
+func TestWhichWritesAreLate(t *testing.T) {
+	t.Parallel()
+	b := bug{
+		plant: plant{read: func(d *database, pass int) {
+			switch pass {
+			case 1: // one key is 3 writes old on the first read only
+				d.hold(core.Write{W: 2, K: 4, N: 17})
+			case 2: // another is missing from the second, and a third for good
+				d.hold(core.Write{W: 2, K: 4, N: 20})
+				delete(d.rows, d.key(1, 3))
+				delete(d.rows, d.key(3, 2))
+			case 3:
+				d.hold(core.Write{W: 1, K: 3, N: 15})
+			}
+		}},
+		lost: these(writes(3, 2, 6, 10)),
+		late: slices.Concat(writes(1, 3, 11, 15), writes(2, 4, 18, 20)),
+	}
+	synctest.Test(t, func(t *testing.T) {
+		d, log := crashOnce(t, b)
+		found(t, d, log, b)
+	})
 }
 
 func TestPlantedBugs(t *testing.T) {
@@ -389,7 +436,7 @@ func TestPlantedBugs(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				d, log := crashOnce(t, b)
 				if b.damages != nil {
-					judge(t, d, log, nil) // whole, the same log is fine
+					judge(t, d, log, nil, nil) // whole, the same log is fine
 					log = b.damages(log)
 				}
 				if b.invalid != "" {
@@ -401,9 +448,7 @@ func TestPlantedBugs(t *testing.T) {
 				// The same run with nothing planted, so a checker that always
 				// finds something fails too.
 				honest, log := crashOnce(t, bug{})
-				if res := judge(t, honest, log, nil); res.Judged.Late != 0 {
-					t.Errorf("%d writes are late although nothing is wrong", res.Judged.Late)
-				}
+				judge(t, honest, log, nil, nil)
 			})
 		})
 	}
