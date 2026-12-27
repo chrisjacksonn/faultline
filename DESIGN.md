@@ -92,6 +92,6 @@ A run is **invalid** if its numbers can't be trusted, nearly always because some
 7. There are fewer than 2 reads, a key that was written is missing from one of them, or a read begins less than `settings.reread` after the last line of the one before.
 8. A writer has no `ok` before the `crash` line, or none after it, or its last write is unknown.
 
-A run is **stuck** if `end` says `stuck` and reasons 1 to 5 don't apply. The database didn't take writes 15 minutes after the crash command, or it went away again and couldn't be read for 15 minutes. That's a real result, so it counts as the longest downtime there is, but it says nothing about lost writes. Every other run is **valid**.
+A run is **stuck** if `end` says `stuck` and reasons 1 to 5 don't apply. The database didn't take writes 15 minutes after the crash command, or it went away again and couldn't be read back within 15 minutes. That's a real result, so it counts as the longest downtime there is, but it says nothing about lost writes. Every other run is **valid**.
 
 If confirmed writes were gone on the last read of an invalid or stuck run, as far as that read got, their number is reported so that somebody looks into it. With reason 1 or 2 it isn't, because nothing in that log can be trusted.

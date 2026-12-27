@@ -51,9 +51,9 @@ const (
 	logPatch = 5 * time.Second
 )
 
-// ownerKey holds which run emptied the database last, and when. If a later run
-// shows up there, two of them were pointed at one database, and what the other one
-// deleted would look like lost writes.
+// ownerKey holds which run emptied the database last, with a number that's higher than
+// the last one's. If a later run shows up there, two of them were pointed at one database,
+// and what the other one deleted would look like lost writes.
 const ownerKey = "owner"
 
 // RunOnce does one crash from start to finish, as DESIGN.md describes, and
@@ -99,19 +99,20 @@ func RunOnce(ctx context.Context, j Job) (core.Result, error) {
 	return res, err
 }
 
-// prepare does everything that comes before the log starts. It also returns when it
-// claimed the database.
+// prepare does everything that comes before the log starts. It also returns the number
+// that it signed the database with.
 func prepare(ctx context.Context, j Job) (info core.Info, claimed int, err error) {
 	ctx, cancel := context.WithTimeout(ctx, prepTimeout)
 	defer cancel()
 	if err := j.Target.Healthy(ctx); err != nil {
 		return info, 0, fmt.Errorf("the database isn't ready: %w", err)
 	}
+	last := lastClaim(ctx, j.Target)
 	if err := j.Target.SetUp(ctx); err != nil {
-		_, _ = claim(ctx, j, 0) // it may have deleted everything before it failed
+		_, _ = claim(ctx, j, last, 0) // it may have deleted everything before it failed
 		return info, 0, fmt.Errorf("setting up: %w", err)
 	}
-	if claimed, err = claim(ctx, j, prepTimeout); err != nil {
+	if claimed, err = claim(ctx, j, last, prepTimeout); err != nil {
 		return info, 0, fmt.Errorf("claiming the database: %w", err)
 	}
 	if info, err = j.Target.Describe(ctx); err != nil {
@@ -123,30 +124,49 @@ func prepare(ctx context.Context, j Job) (info core.Info, claimed int, err error
 	return info, claimed, nil
 }
 
+// lastClaim is the number that the database was signed with before. In a new database
+// there's nothing to read, and that may be an error, so any error counts as no claim.
+func lastClaim(ctx context.Context, t core.Target) int {
+	ctx, cancel := context.WithTimeout(ctx, readTimeout)
+	defer cancel()
+	found, _ := t.ReadBack(ctx, []string{ownerKey})
+	_, last := claimIn(found)
+	return last
+}
+
+// claimIn says who signed the database, and with which number. That's 0 if the claim is
+// missing or damaged.
+func claimIn(found map[string]string) (owner string, n int) {
+	owner, _, _ = strings.Cut(found[ownerKey], "/")
+	n, _ = core.WriteOf(owner, 0, 0, found[ownerKey])
+	return owner, n
+}
+
 // claim writes down whose database this is, now that SetUp has emptied it. If another
 // run is still going on the same database, that name is all that tells it why its writes
 // are gone. So a stop signal doesn't keep this from happening, and if the database goes
 // away it tries again until its patience runs out.
-func claim(ctx context.Context, j Job, patience time.Duration) (now int, err error) {
+func claim(ctx context.Context, j Job, last int, patience time.Duration) (n int, err error) {
 	ctx = context.WithoutCancel(ctx)
 	for start := time.Now(); ; time.Sleep(time.Second) {
-		if now, err = sign(ctx, j); err == nil || time.Since(start) >= patience {
-			return now, err
+		if n, err = sign(ctx, j, last); err == nil || time.Since(start) >= patience {
+			return n, err
 		}
 	}
 }
 
-// sign tries once to write the claim. It looks like a writer's value, with the time
-// where the write number would be, so its checksum tells if it's damaged.
-func sign(ctx context.Context, j Job) (now int, err error) {
+// sign tries once to write the claim. It looks like a writer's value, with the claim's
+// number where the write number would be, so its checksum tells if it's damaged. The
+// number is the time, unless the last run came from a computer whose clock is ahead.
+func sign(ctx context.Context, j Job, last int) (n int, err error) {
 	ctx, cancel := context.WithTimeout(ctx, j.Run.Settings.OpenTimeout)
 	defer cancel()
 	conn, err := j.Target.Open(ctx)
 	if err != nil {
 		return 0, err
 	}
-	now = int(time.Now().UnixNano())
-	return now, errors.Join(conn.Write(ctx, ownerKey, core.Value(j.Run.ID, core.Write{N: now})), conn.Close())
+	n = max(int(time.Now().UnixNano()), last+1)
+	return n, errors.Join(conn.Write(ctx, ownerKey, core.Value(j.Run.ID, core.Write{N: n})), conn.Close())
 }
 
 // judge compresses a finished log and checks it. If it can't be compressed, because
@@ -555,8 +575,7 @@ func (r *run) readBack(ctx context.Context, pass int, ids []core.Write, patience
 	if err != nil {
 		return gone, err
 	}
-	owner, _, _ := strings.Cut(found[ownerKey], "/")
-	claimed, _ := core.WriteOf(owner, 0, 0, found[ownerKey])
+	owner, claimed := claimIn(found)
 	if claimed > r.claimed {
 		return gone, fmt.Errorf("another run, %s, emptied the database in the meantime", owner)
 	}

@@ -121,8 +121,12 @@ func remove(s string, secrets []string) string {
 // clean looks, a mark that no pattern takes for part of a word follows every
 // escape.
 func pastEscapes(s string, clean func(string) string) string {
-	const mark = "\uE000" // from the part of Unicode that has no characters of its own
-	return strings.ReplaceAll(clean(escape.ReplaceAllString(s, "${0}"+mark)), mark, "")
+	mark := '\uE000' // the first of 6,400 that Unicode leaves free
+	for strings.ContainsRune(s, mark) {
+		mark++ // the text has this one itself and has to keep it
+	}
+	marked := escape.ReplaceAllString(s, "${0}"+string(mark))
+	return strings.ReplaceAll(clean(marked), string(mark), "")
 }
 
 // scrubAddresses takes out ARNs, host names and IP addresses.

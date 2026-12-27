@@ -449,6 +449,28 @@ func TestWhoeverEmptiesItSigns(t *testing.T) {
 	}
 }
 
+// TestEveryRunSignsHigher has a database that was signed by a computer whose clock is 5
+// hours ahead. The next run has to sign it with a higher number all the same. A higher one
+// means that another run emptied the database, and a lower one that the database went back
+// to an earlier time, which is the biggest loss there is.
+func TestEveryRunSignsHigher(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		s := newScripted()
+		before := int(time.Now().Add(5 * time.Hour).UnixNano())
+		s.rows[ownerKey] = core.Value("fake-default-failover-0007", core.Write{N: before})
+		ctx, stop := context.WithTimeout(t.Context(), time.Second)
+		defer stop()
+		j := job(t, s, s)
+		if _, err := RunOnce(ctx, j); err != nil {
+			t.Fatal(err)
+		}
+		if owner, n := claimIn(s.rows); owner != j.Run.ID || n <= before {
+			t.Errorf("%s signed with %d, want %s with more than %d", owner, n, j.Run.ID, before)
+		}
+	})
+}
+
 // A table that was never made can't be signed, and nothing was deleted either. The
 // reason has to come right away, and not after minutes of trying.
 func TestFailedSetUpEndsAtOnce(t *testing.T) {

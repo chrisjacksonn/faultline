@@ -176,6 +176,11 @@ var harmless = []string{
 	`image=%22ami-020471836529abcde%22`,
 	`every event from \u002720270102\u0027 on`,
 	`bytes=%210987654321`, // %21, then ten digits
+
+	// Characters that mean nothing. A value that comes back with one is damaged, and the
+	// log mustn't repair it.
+	"key 7\uE000 is damaged",
+	`the quoted \"key\"` + "\uE000\uE001 is damaged",
 }
 
 func TestScrub(t *testing.T) {

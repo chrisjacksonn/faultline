@@ -634,12 +634,14 @@ func (p plugged) Write(ctx context.Context, key, value string) error {
 // pullingCrash is a crash during which, or after which, the cable is pulled.
 type pullingCrash struct {
 	core.Injector
-	c      *cable
-	at     time.Duration // when it's pulled for the first time, counted from the crash command
-	during time.Duration // pulled for this long then
+	c       *cable
+	at      time.Duration // when it's pulled for the first time, counted from the crash command
+	during  time.Duration // pulled for this long then
+	reading time.Duration // pulled for this long at the first read after the crash
 }
 
 func (p *pullingCrash) Fire(ctx context.Context) error {
+	p.c.atRead = p.reading
 	if p.during > 0 {
 		time.AfterFunc(p.at, func() { p.c.pull(p.during) })
 	}
@@ -685,7 +687,7 @@ func TestCutNetwork(t *testing.T) {
 				t.Parallel()
 				synctest.Test(t, func(t *testing.T) {
 					db := fake.NewDB(fake.Faults{}, 1)
-					c := &cable{Target: db, silent: silent, atRead: tc.reading}
+					c := &cable{Target: db, silent: silent}
 					settings := core.Quick()
 					settings.Writers, settings.Rate = 3, 60
 					// Longer than a write may take, so that a write that hangs has
@@ -697,7 +699,7 @@ func TestCutNetwork(t *testing.T) {
 					}
 					res, err := campaign.RunOnce(t.Context(), campaign.Job{
 						Run: batch.Run(1, "test"), Target: c, Reachable: c.reach,
-						Injector: &pullingCrash{Injector: db.Injector(), c: c, at: time.Second / 2, during: tc.during},
+						Injector: &pullingCrash{Injector: db.Injector(), c: c, at: time.Second / 2, during: tc.during, reading: tc.reading},
 						LogPath:  filepath.Join(t.TempDir(), "run.jsonl"),
 					})
 					if err != nil {
