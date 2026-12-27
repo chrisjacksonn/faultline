@@ -92,6 +92,32 @@ func TestNobodyIsRushed(t *testing.T) {
 	})
 }
 
+// TestNewsCannotRushAWriter is TestNobodyIsRushed with a server that lets the writer in
+// and refuses its writes. So each attempt belongs to another reconnect, and there still
+// have to be 0.1 seconds between two of them.
+func TestNewsCannotRushAWriter(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		db := outages["refuses writes"].server() // away from 1 second on
+		g := start(t, 1, db, &memLog{})
+		time.Sleep(1500 * time.Millisecond)
+		for range 500 {
+			g.lookout.proven(time.Now())
+			time.Sleep(10 * time.Millisecond)
+		}
+		g.Stop()
+
+		attempts := db.opens[1:] // the first login was before the server went away
+		if len(attempts) < 50 {
+			t.Errorf("only %d attempts in 5.5 seconds", len(attempts))
+		}
+		for i := 1; i < len(attempts); i++ {
+			if gap := attempts[i].Sub(attempts[i-1]); gap < 100*time.Millisecond {
+				t.Fatalf("attempt %d came %s after the one before, want at least 0.1s", i+1, gap)
+			}
+		}
+	})
+}
+
 // TestOldConnectionIsNoNews has a server that goes on working for writer 1, which
 // still has its old connection, and turns everybody else away. Its confirmed
 // writes don't mean that anybody can log in, so the others still take turns.

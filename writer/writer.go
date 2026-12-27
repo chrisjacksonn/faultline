@@ -144,7 +144,7 @@ func (g *Group) write(ctx context.Context, w int) {
 	every := (time.Second + time.Duration(perSecond) - 1) / time.Duration(perSecond)
 	var (
 		conn  core.Session
-		asked time.Time // when it was asked for
+		asked time.Time // when it was asked for, or when its last confirmed write was sent
 		isNew bool      // no write has been confirmed on it yet
 		dial  = dialer{w: w}
 		id    = nextWrite{Write: core.Write{W: w}}
@@ -171,7 +171,8 @@ func (g *Group) write(ctx context.Context, w int) {
 		if !g.pause(ctx, wait) {
 			return
 		}
-		turn.sent(time.Now(), wait >= 0)
+		sent := time.Now()
+		turn.sent(sent, wait >= 0)
 
 		id.next(s.WritesPerKey)
 		var logged bool
@@ -187,6 +188,7 @@ func (g *Group) write(ctx context.Context, w int) {
 			isNew = false
 			g.lookout.proven(asked)
 		}
+		asked = sent
 	}
 }
 

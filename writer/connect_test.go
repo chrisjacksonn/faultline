@@ -81,6 +81,46 @@ func TestSlowLoginWinsOnce(t *testing.T) {
 	})
 }
 
+// TestGivenUpConnectionsAreClosed has 20 writers with two or three logins each that wait
+// for a server. It lets all of them in at once and never answers a write. Nearly all of
+// those connections are given up without a write. If they weren't closed, a long outage
+// would use up all the connections that the server allows.
+func TestGivenUpConnectionsAreClosed(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		from := time.Now().Add(time.Second)
+		thaw := from.Add(5900 * time.Millisecond) // just before the first of them gives up
+		db := &scripted{
+			open: func(ctx context.Context) error {
+				if now := time.Now(); now.Before(from) || !now.Before(thaw) {
+					return nil
+				}
+				select {
+				case <-time.After(time.Until(thaw)):
+					return nil
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			},
+			write: func(ctx context.Context, _ string) error {
+				if time.Now().Before(from) {
+					return nil
+				}
+				return silence(ctx)
+			},
+		}
+		g := start(t, 20, db, &memLog{})
+		time.Sleep(20 * time.Second)
+		// Each writer has at most one, and one more can be on its way out.
+		if n := db.openConns(); n > 21 {
+			t.Errorf("%d connections are open for 20 writers", n)
+		}
+		g.Stop()
+		if n := db.openConns(); n != 0 {
+			t.Errorf("%d connections are still open after Stop", n)
+		}
+	})
+}
+
 // TestNotesWhileAway checks what an outage looks like in the log: about a note a
 // second from each writer that says what went wrong, and no more.
 func TestNotesWhileAway(t *testing.T) {

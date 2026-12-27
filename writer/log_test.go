@@ -72,6 +72,30 @@ func TestLogFails(t *testing.T) {
 	}
 }
 
+// TestNoteCannotBeWritten has a log that can't take the note about a failed attempt to
+// connect. The log has a hole after that. So nobody may send anything when the server is
+// back, and the writer that found out has to say why, or the run would go on without it.
+func TestNoteCannotBeWritten(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		db, log := outages["refuses connections"].server(), &failsOnce{bad: core.EvNote}
+		g := start(t, 4, db, log)
+		time.Sleep(15 * time.Second)
+		g.Stop()
+
+		if !log.failed.Load() {
+			t.Fatal("writer 2 never wrote a note")
+		}
+		for _, st := range g.Status() {
+			if failed := st.Writer == 2; (st.Err != nil) != failed {
+				t.Errorf("writer %d has error %v", st.Writer, st.Err)
+			}
+			if at := time.Duration(st.LastOK); at > time.Second {
+				t.Errorf("writer %d went on writing until %s", st.Writer, at)
+			}
+		}
+	})
+}
+
 // TestNoKeyBeforeAWrite checks that a writer that never got to send anything
 // claims no keys. The run reads back every key a writer claims, and the checker
 // rejects a read of a key that nobody wrote.

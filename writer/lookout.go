@@ -71,7 +71,8 @@ func (l *lookout) proven(asked time.Time) {
 }
 
 // lost is about a connection that has failed. If it was one of those that work, the
-// server is gone again, and nobody knows of one that does.
+// server is gone again, and nobody knows of one that does. A confirmed write says as
+// much as a new connection, so for one that had any, asked is when the last one was sent.
 func (l *lookout) lost(asked time.Time) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -123,7 +124,8 @@ func (l *lookout) overtaken(asked time.Time) bool {
 // An old server that wakes up can let in those who have been waiting one after the
 // other, a few every RetryPause. Somebody who's let in right away doesn't have to wait
 // for them, because that may be the new server already. If nobody knows anything, there's
-// a new attempt only every RetryPause, so those can't be too many.
+// a new attempt only every RetryPause, so those can't be too many. And as long as they
+// get in right away, the others don't go first at all.
 func (l *lookout) goFirst(asked time.Time) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -133,8 +135,8 @@ func (l *lookout) goFirst(asked time.Time) bool {
 			return false
 		}
 		l.quick = asked
-	} else if now.Sub(l.first) < l.pause*9/10 { // the pause between two is never exactly the same
-		return false
+	} else if now.Sub(l.first) < l.pause*9/10 || now.Sub(l.quick) < 2*l.pause {
+		return false // the pause between two is never exactly the same, so it's a little less
 	}
 	l.first = now
 	return true

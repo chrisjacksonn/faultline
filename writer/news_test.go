@@ -2,8 +2,11 @@ package writer
 
 import (
 	"context"
+	"errors"
 	"slices"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -179,6 +182,46 @@ func TestOldNews(t *testing.T) {
 		most := down + 120*time.Millisecond // as in TestBackForAMoment
 		if median := medianGap(log, 20); median > most {
 			t.Errorf("the database was away for %s, and the median writer says %s, %s more than it may", down, median, median-most)
+		}
+	})
+}
+
+// TestNewsFromBeforeTheOutage has one writer that lost its connection and got a new one
+// a second before the server went away. The other 19 were still writing on connections
+// that are older. In a real run that's possible between the crash command and the crash.
+// The server lets everybody in and never answers a write. What that one writer found out
+// was about the server before the outage. If the others take it for news, they all write
+// at once and are stuck for another second, with hardly anybody left to notice that the
+// server is back.
+func TestNewsFromBeforeTheOutage(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const down, login = 1500 * time.Millisecond, 5 * time.Millisecond
+		from := time.Now().Add(2 * time.Second)
+		var reset atomic.Bool
+		db := &scripted{
+			open: func(context.Context) error { time.Sleep(login); return nil },
+			write: func(ctx context.Context, key string) error {
+				ago := time.Since(from)
+				if ago >= 0 && ago < down {
+					return silence(ctx)
+				}
+				if ago > -time.Second && strings.Contains(key, "/20/") && !reset.Swap(true) {
+					return errors.New("connection reset")
+				}
+				return nil
+			},
+		}
+		log := &memLog{}
+		g := start(t, 20, db, log)
+		time.Sleep(5*time.Second + down)
+		g.Stop()
+
+		if !reset.Load() {
+			t.Fatal("writer 20 never lost its connection")
+		}
+		most := down + 120*time.Millisecond + 2*login // as in TestEverybodyLetInAtOnce
+		if median := medianGap(log, 20); median < down || median > most {
+			t.Errorf("the database was away for %s, and the median writer says %s, want at most %s", down, median, most)
 		}
 	})
 }
