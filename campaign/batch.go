@@ -110,6 +110,7 @@ func waitHealthy(ctx context.Context, t core.Target, limit time.Duration) error 
 func check(_ context.Context, args []string, stdout io.Writer) error {
 	f := flag.NewFlagSet("faultline check", flag.ContinueOnError)
 	writes := f.Bool("writes", false, "print every write as: writer key number class")
+	asJSON := f.Bool("json", false, "print the whole result as one line of JSON")
 	if err := f.Parse(args); err != nil {
 		return err
 	}
@@ -120,12 +121,17 @@ func check(_ context.Context, args []string, stdout io.Writer) error {
 		}
 		res, verdicts := checker.Check(file)
 		file.Close()
-		if !*writes {
+		switch {
+		case *writes:
+			for _, v := range verdicts {
+				fmt.Fprintln(stdout, v.W, v.K, v.N, v.Class)
+			}
+		case *asJSON:
+			if err := json.NewEncoder(stdout).Encode(res); err != nil {
+				return err
+			}
+		default:
 			fmt.Fprintln(stdout, line(res))
-			continue
-		}
-		for _, v := range verdicts {
-			fmt.Fprintln(stdout, v.W, v.K, v.N, v.Class)
 		}
 	}
 	return nil
