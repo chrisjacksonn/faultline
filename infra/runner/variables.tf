@@ -26,6 +26,12 @@ variable "databases" {
     ids      = optional(map(string), {})
   }))
   sensitive = true
+
+  # The names end up in parameter names and in the names of services on the runner.
+  validation {
+    condition     = alltrue([for name in nonsensitive(keys(var.databases)) : can(regex("^[a-z0-9]+(-[a-z0-9]+)*$", name))])
+    error_message = "Name each database with lower case letters, digits and single hyphens."
+  }
 }
 
 variable "crash_policy" {

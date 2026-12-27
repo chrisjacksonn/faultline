@@ -1,0 +1,37 @@
+# These tests pretend to be AWS, so they need no account and cost nothing.
+mock_provider "aws" {
+  mock_data "aws_availability_zones" {
+    defaults = { names = ["us-east-2a", "us-east-2b", "us-east-2c"] }
+  }
+}
+
+variables {
+  stack        = "test"
+  db_port      = 5432
+  databases    = {}
+  crash_policy = "{\"Version\":\"2012-10-17\",\"Statement\":[]}"
+}
+
+run "databases_are_out_of_reach" {
+  command = plan
+
+  assert {
+    condition     = length(aws_subnet.db) == 3 && alltrue([for s in aws_subnet.db : s.map_public_ip_on_launch != true])
+    error_message = "The databases need three subnets that hand out no public addresses."
+  }
+
+  assert {
+    condition     = aws_vpc_security_group_ingress_rule.db_in.cidr_ipv4 == null && aws_vpc_security_group_ingress_rule.db_in.from_port == 5432
+    error_message = "Only the runner may reach the database, and only on its port."
+  }
+}
+
+run "long_names_are_refused" {
+  command = plan
+
+  variables {
+    stack = "a-name-that-is-much-too-long"
+  }
+
+  expect_failures = [var.stack]
+}

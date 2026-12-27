@@ -12,7 +12,7 @@ module "runner" {
 }
 ```
 
-`variables.tf` and `outputs.tf` are the agreement with the five database folders, so they can't change without asking.
+`variables.tf` and `outputs.tf` are the agreement with the five database folders, so what's there can't change without asking. Still to add: `runner_instance_id`, `runner_zone` and `log_bucket`.
 
 ## What it must do
 

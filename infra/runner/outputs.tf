@@ -17,3 +17,18 @@ output "zones" {
   description = "The three zones the database subnets are in."
   value       = local.zones
 }
+
+output "runner_instance_id" {
+  description = "The server that runs faultline. Send it commands through Session Manager."
+  value       = aws_instance.runner.id
+}
+
+output "runner_zone" {
+  description = "The zone the runner is in, because results have to say where the client was."
+  value       = aws_instance.runner.availability_zone
+}
+
+output "log_bucket" {
+  description = "Where the runner copies its finished logs and results."
+  value       = aws_s3_bucket.logs.id
+}
