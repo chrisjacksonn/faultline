@@ -1,7 +1,13 @@
 package mysql
 
 import (
+	"log"
+	"net"
+	"os"
+	"strings"
 	"testing"
+
+	mysqldriver "github.com/go-sql-driver/mysql"
 
 	"github.com/chrisjacksonn/faultline/internal/core"
 )
@@ -10,6 +16,40 @@ const password = "test-only"
 
 func testConfig(addr string) core.Config {
 	return core.Config{Target: "mysql", Setup: "default", Stack: "test", Endpoint: addr, User: "root", Password: password, Database: "faultline"}
+}
+
+// The driver has a log of its own, and an error from the network has the
+// database's address in it. The scrubbing of our logs never sees that one.
+func TestTheDriverPrintsNothing(t *testing.T) {
+	var printed strings.Builder
+	if err := mysqldriver.SetLogger(log.New(&printed, "", 0)); err != nil {
+		t.Fatal(err)
+	}
+	defer mysqldriver.SetLogger(log.New(os.Stderr, "[mysql] ", log.LstdFlags)) // as it was
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		c.(*net.TCPConn).SetLinger(0) // breaks the connection off, as a server that dies does
+		c.Close()
+	}()
+	db, err := newTarget(testConfig(ln.Addr().String()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Open(t.Context()); err == nil {
+		t.Fatal("Open worked on a server that broke off")
+	}
+	if printed.Len() > 0 {
+		t.Errorf("the driver printed %q", printed.String())
+	}
 }
 
 func TestNewOnAWS(t *testing.T) {

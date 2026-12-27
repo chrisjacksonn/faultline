@@ -3,6 +3,7 @@ package mysql
 import (
 	"context"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/rds"
+	"github.com/aws/aws-sdk-go-v2/service/rds/types"
 )
 
 func TestFailover(t *testing.T) {
@@ -138,6 +140,117 @@ func TestAnswerThatNeverComes(t *testing.T) {
 		}
 		if took := time.Since(start); took > 3*time.Minute {
 			t.Errorf("proof took %s", took)
+		}
+	})
+}
+
+// The crash begins when the command is sent, not when AWS answers. Here the new
+// server is up long before the wait for an answer is over, and it still counts.
+func TestNewServerBeforeTheAnswer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := newPretend()
+		p.hang, p.moveAfter, p.completeAfter = true, 10*time.Second, 0
+		if _, err := crash(t, &failover{t: p.target()}); err != nil {
+			t.Error(err)
+		}
+	})
+}
+
+// The old address often goes silent in a failover instead of refusing. Proof
+// only sees the new server on a later look, so one look can't take all the time
+// there is.
+func TestALookAtASilentServerGivesUp(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		db, err := newTarget(testConfig("db.example.com:3306"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		db.dial = func(ctx context.Context, _, _ string) (net.Conn, error) {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 15*time.Minute)
+		defer cancel()
+		start := time.Now()
+		if _, _, err := db.look(ctx); err == nil || time.Since(start) > 10*time.Second {
+			t.Errorf("looking at a silent server took %s and said %v", time.Since(start), err)
+		}
+	})
+}
+
+// silentEvents is AWS when it stops answering questions about events.
+type silentEvents struct {
+	*pretend
+	silent bool
+}
+
+func (s *silentEvents) DescribeEvents(ctx context.Context, in *rds.DescribeEventsInput, opts ...func(*rds.Options)) (*rds.DescribeEventsOutput, error) {
+	if s.silent {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	return s.pretend.DescribeEvents(ctx, in, opts...)
+}
+
+// Events are only extra evidence, so waiting for them can't cost a run its proof.
+func TestEventsThatStopAnswering(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		aws := &silentEvents{pretend: newPretend()}
+		db := aws.target()
+		db.aws = aws
+		f := &failover{t: db}
+		if err := f.Prepare(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		aws.silent = true
+		if err := f.Fire(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 15*time.Minute)
+		defer cancel()
+		start := time.Now()
+		if _, err := f.Proof(ctx); err != nil || time.Since(start) > 3*time.Minute {
+			t.Errorf("proof took %s and said %v", time.Since(start), err)
+		}
+	})
+}
+
+// crowded is an AWS account with a second database in it, which keeps having a
+// failover refused. AWS only leaves it out when it's asked for ours by name.
+type crowded struct{ *pretend }
+
+func (c crowded) DescribeDBInstances(ctx context.Context, in *rds.DescribeDBInstancesInput, opts ...func(*rds.Options)) (*rds.DescribeDBInstancesOutput, error) {
+	out, err := c.pretend.DescribeDBInstances(ctx, in, opts...)
+	if err == nil && aws.ToString(in.DBInstanceIdentifier) != "faultline-mysql" {
+		other := types.DBInstance{DBInstanceStatus: aws.String("rebooting")}
+		out.DBInstances = append([]types.DBInstance{other}, out.DBInstances...)
+	}
+	return out, err
+}
+
+func (c crowded) DescribeEvents(ctx context.Context, in *rds.DescribeEventsInput, opts ...func(*rds.Options)) (*rds.DescribeEventsOutput, error) {
+	out, err := c.pretend.DescribeEvents(ctx, in, opts...)
+	if err == nil && (aws.ToString(in.SourceIdentifier) != "faultline-mysql" || in.SourceType != types.SourceTypeDbInstance) {
+		out.Events = append([]types.Event{{
+			Date:    aws.Time(time.Now()),
+			Message: aws.String("Abandoning user requested failover since a failover recently occurred on the database instance."),
+		}}, out.Events...)
+	}
+	return out, err
+}
+
+// Several databases can be tested at the same time, and what happens to one
+// says nothing about another.
+func TestAnotherDatabaseInTheAccount(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := newPretend()
+		db := p.target()
+		db.aws = crowded{p}
+		if err := db.Healthy(t.Context()); err != nil {
+			t.Errorf("Healthy waits for another database: %v", err)
+		}
+		if _, err := crash(t, &failover{t: db}); err != nil {
+			t.Errorf("another database ended the run: %v", err)
 		}
 	})
 }

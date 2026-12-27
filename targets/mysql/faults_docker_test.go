@@ -3,9 +3,14 @@
 package mysql
 
 import (
+	"bytes"
 	"context"
+	"maps"
+	"net"
+	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -139,5 +144,93 @@ func checkMovedAddress(t *testing.T, addr string) {
 	}
 	if err := db.SetUp(t.Context()); err == nil || !strings.Contains(err.Error(), "log_bin") {
 		t.Errorf("on a server with no binary log, SetUp said %v", err)
+	}
+}
+
+// noticed is a connection that remembers being closed.
+type noticed struct {
+	net.Conn
+	closed *atomic.Bool
+}
+
+func (n noticed) Close() error {
+	n.closed.Store(true)
+	return n.Conn.Close()
+}
+
+// checkRefusedIsClosed is about a server that's up and doesn't take writes yet.
+// Each writer tries it ten times a second, and a db.t4g.micro only has room for
+// about 60 connections. If the refused ones stayed open, the writers would keep
+// themselves out, and that would look like downtime.
+func checkRefusedIsClosed(t *testing.T, addr string) {
+	run(t, addr, "SET GLOBAL read_only = ON")
+	defer run(t, addr, "SET GLOBAL read_only = OFF")
+	db := testTarget(addr)
+	dial, closed := db.dial, &atomic.Bool{}
+	db.dial = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		c, err := dial(ctx, network, addr)
+		return noticed{c, closed}, err
+	}
+	if _, err := db.Open(t.Context()); err == nil || !closed.Load() {
+		t.Errorf("Open on a read only server said %v, and it closed the connection: %t", err, closed.Load())
+	}
+}
+
+// demoting is a connection to a server that stops taking writes during a read:
+// after it has sent the rows, just as it's asked for the second time whether it
+// takes writes.
+type demoting struct {
+	net.Conn
+	asked  int
+	demote func()
+}
+
+func (d *demoting) Write(b []byte) (int, error) {
+	if bytes.Contains(b, []byte("read_only")) {
+		if d.asked++; d.asked == 2 {
+			d.demote()
+		}
+	}
+	return d.Conn.Write(b)
+}
+
+func checkDemotedWhileReading(t *testing.T, addr string) {
+	db := testTarget(addr)
+	if err := db.SetUp(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	defer run(t, addr, "SET GLOBAL read_only = OFF")
+	dial := db.dial
+	db.dial = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		c, err := dial(ctx, network, addr)
+		return &demoting{Conn: c, demote: func() { run(t, addr, "SET GLOBAL read_only = ON") }}, err
+	}
+	if got, err := db.ReadBack(t.Context(), []string{"k"}); err == nil || got != nil {
+		t.Errorf("a server that was demoted while it was read gave %v and %v", got, err)
+	}
+}
+
+// checkKeysThatLookAlike writes keys that most text columns would call equal. If
+// two of them shared a row, one write would replace the other, and that would
+// look like a loss.
+func checkKeysThatLookAlike(t *testing.T, addr string) {
+	db := testTarget(addr)
+	if err := db.SetUp(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	s, err := db.Open(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	want := map[string]string{"key": "a", "KEY": "A", "kéy": "á", "key ": "a ", "key\x00": "a\x00", "key\xff": "\xff"}
+	for k, v := range want {
+		if err := s.Write(t.Context(), k, v); err != nil {
+			t.Fatalf("writing %q: %v", k, err)
+		}
+	}
+	got, err := db.ReadBack(t.Context(), slices.Collect(maps.Keys(want)))
+	if err != nil || !maps.Equal(got, want) {
+		t.Errorf("read back %q and %v, want %q", got, err, want)
 	}
 }

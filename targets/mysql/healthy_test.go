@@ -65,3 +65,45 @@ func TestHealthyAfterAFailover(t *testing.T) {
 		}
 	})
 }
+
+// The other tests choose how long to wait after a failover. This is the wait
+// that a real run gets.
+func TestARealTargetWaitsFiveMinutes(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		db, err := newTarget(testConfig("db.example.com:3306"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := newPretend()
+		db.aws, db.look = p, p.look
+		p.started = time.Now().Add(-5*time.Minute + time.Second)
+		if err := db.Healthy(t.Context()); err == nil {
+			t.Error("ready for the next crash, less than 5 minutes after the last one")
+		}
+		time.Sleep(time.Second)
+		if err := db.Healthy(t.Context()); err != nil {
+			t.Errorf("after 5 minutes: %v", err)
+		}
+	})
+}
+
+// Not knowing isn't the same as being ready. A crash may only be sent if every
+// question that Healthy and Prepare ask was answered.
+func TestAnyLookupThatFails(t *testing.T) {
+	for name, ask := range map[string]func(*target) error{
+		"Healthy": func(db *target) error { return db.Healthy(t.Context()) },
+		"Prepare": func(db *target) error { return (&failover{t: db}).Prepare(t.Context()) },
+	} {
+		for nth := 1; ; nth++ {
+			p := newPretend()
+			p.failEvery = nth
+			err := ask(p.target())
+			if p.calls < nth {
+				break // it doesn't ask that many questions
+			}
+			if err == nil {
+				t.Errorf("%s is happy, but lookup %d failed", name, nth)
+			}
+		}
+	}
+}

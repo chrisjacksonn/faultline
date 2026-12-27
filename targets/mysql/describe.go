@@ -64,10 +64,14 @@ func (t *target) Describe(ctx context.Context) (core.Info, error) {
 	return info, nil
 }
 
-// promise is in AWS's own words, read on 2026-12-27.
+// promise is in AWS's own words, read on 2026-12-27. The crash here is a reboot
+// with failover, and AWS has a warning about exactly that, so whoever reads the
+// promise in the results gets the warning with it.
 var promise = core.Promise{
-	Kept:   true,
-	Words:  "automatic database failover that completes as quickly as 60 seconds with zero data loss",
+	Kept: true,
+	Words: "automatic database failover that completes as quickly as 60 seconds with zero data loss" +
+		" (but about a reboot with failover, at https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_RebootInstance.html:" +
+		" \"To avoid the possibility of data loss, we recommend stopping transactions on your DB instance before rebooting with a failover.\")",
 	Source: "https://aws.amazon.com/rds/features/multi-az/",
 }
 

@@ -26,10 +26,16 @@ Setups: `default`.
 - **Price:** $0.038 an hour with its disk, and $0.062 with the test server. `Describe` refuses a size or a kind of disk that its table has no price for.
 - **CPU above the baseline costs extra**, and neither that price nor `--max-usd` includes it. A `db.t4g.micro` may use 10% of each of its 2 vCPUs, and AWS charges $0.075 per vCPU-hour for more: at worst $0.135 an hour for the database, and $0.064 for the test server, a `t4g.small` with the same kind of credits.
 
+## What AWS promises
+
+RDS Multi-AZ has ["automatic database failover that completes as quickly as 60 seconds with zero data loss"](https://aws.amazon.com/rds/features/multi-az/). About the crash used here, a reboot with failover, AWS also [says](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_RebootInstance.html): "To avoid the possibility of data loss, we recommend stopping transactions on your DB instance before rebooting with a failover." Faultline doesn't stop writing, because losing writes is what it looks for. So a lost write has to be read next to both sentences, and both are in the promise that goes into every result.
+
 ## How we'll know it works
 
 - Against MySQL 8.4 in a container: writes, overwrites, read back, a killed server, a silent server, a server that says no, and an address that moves to another server.
 - The number of connections and queries that the server counts matches what was sent, so nothing retries in secret.
+- A connection to a server that takes no writes is closed, a server demoted during a read gives nothing back, and keys that differ only in case or accents stay apart.
+- The driver's own log stays off, because its errors hold the database's address.
 - With a pretend AWS: a failover that works, one that's abandoned, events that never come, and calls that fail now and then.
 - One whole run with `campaign.RunOnce` against the container is valid and loses nothing.
 
