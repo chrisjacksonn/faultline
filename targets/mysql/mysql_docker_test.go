@@ -13,8 +13,6 @@ import (
 	"github.com/chrisjacksonn/faultline/internal/targettest"
 )
 
-const password = "test-only"
-
 // startMySQL starts MySQL 8.4 set up the way RDS is: it looks up the names of
 // its clients, and it allows a million broken connections before it blocks one.
 func startMySQL(t *testing.T, flags ...string) *dockertest.Container {
@@ -32,10 +30,6 @@ func startMySQL(t *testing.T, flags ...string) *dockertest.Container {
 			return c.Close()
 		},
 	})
-}
-
-func testConfig(addr string) core.Config {
-	return core.Config{Target: "mysql", Setup: "default", Stack: "test", Endpoint: addr, User: "root", Password: password, Database: "faultline"}
 }
 
 func testTarget(addr string) *target {
@@ -142,4 +136,5 @@ func TestMySQL(t *testing.T) {
 	t.Run("NothingRetries", func(t *testing.T) { checkNothingRetries(t, addr) })
 	t.Run("AKilledServer", func(t *testing.T) { checkKilledServer(t, server) })
 	t.Run("AnAddressThatMoves", func(t *testing.T) { checkMovedAddress(t, addr) })
+	t.Run("AWholeRun", func(t *testing.T) { checkWholeRun(t, server) })
 }

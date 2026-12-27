@@ -8,17 +8,30 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"time"
 
+	"github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/service/rds"
 	mysqldriver "github.com/go-sql-driver/mysql"
 
 	"github.com/chrisjacksonn/faultline/internal/core"
 	"github.com/chrisjacksonn/faultline/internal/rdsca"
 )
 
+// errBlocked is MySQL's error 1129. It's our fault and not downtime.
+var errBlocked = errors.New("MySQL has blocked this computer after too many broken connections (error 1129)")
+
 type target struct {
 	cfg  core.Config
 	conf *mysqldriver.Config
 	dial func(ctx context.Context, network, addr string) (net.Conn, error)
+
+	// These two are only set on AWS.
+	aws        rdsAPI
+	instanceID string
+	// look says which address the server is at and how long it has been up.
+	// It's a field so that tests can pretend to be the server.
+	look func(context.Context) (ip string, uptime time.Duration, err error)
 }
 
 // New is this target's core.NewFunc.
@@ -27,7 +40,21 @@ func New(ctx context.Context, cfg core.Config) (core.Target, map[core.CrashType]
 	if err != nil {
 		return nil, nil, err
 	}
-	return t, nil, nil
+	if cfg.Region == "" {
+		return t, nil, nil
+	}
+	if t.instanceID = cfg.IDs["instance"]; t.instanceID == "" {
+		return nil, nil, errors.New(`the config doesn't name the instance in ids["instance"]`)
+	}
+	if !cfg.TLS {
+		return nil, nil, errors.New("connections on AWS have to use TLS")
+	}
+	aws, err := config.LoadDefaultConfig(ctx, config.WithRegion(cfg.Region))
+	if err != nil {
+		return nil, nil, fmt.Errorf("loading the AWS login: %w", err)
+	}
+	t.aws = rds.NewFromConfig(aws)
+	return t, map[core.CrashType]core.Injector{core.Failover: &failover{t: t}}, nil
 }
 
 func newTarget(cfg core.Config) (*target, error) {
@@ -50,7 +77,9 @@ func newTarget(cfg core.Config) (*target, error) {
 		conf.TLS = tlsConf
 	}
 	var d net.Dialer
-	return &target{cfg: cfg, conf: conf, dial: d.DialContext}, nil
+	t := &target{cfg: cfg, conf: conf, dial: d.DialContext}
+	t.look = t.lookAtServer
+	return t, nil
 }
 
 // conn is one connection, straight from the driver. database/sql is left out on
@@ -80,6 +109,10 @@ func (t *target) connect(ctx context.Context) (*conn, error) {
 		return nil, err
 	}
 	dc, err := connector.Connect(ctx)
+	var refusal *mysqldriver.MySQLError
+	if errors.As(err, &refusal) && refusal.Number == 1129 {
+		return nil, fmt.Errorf("%w: %w", errBlocked, err)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("connecting to MySQL: %w", err)
 	}
