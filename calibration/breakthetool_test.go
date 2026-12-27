@@ -6,17 +6,24 @@ package calibration
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/chrisjacksonn/faultline/campaign"
 	"github.com/chrisjacksonn/faultline/checker"
 	"github.com/chrisjacksonn/faultline/internal/core"
+	"github.com/chrisjacksonn/faultline/internal/fake"
 )
 
 // The moments to break the tool at, each known by the first line of its kind in
@@ -140,6 +147,10 @@ func TestBreakTheTool(t *testing.T) {
 		t.Parallel()
 		frozenBriefly(t, binary)
 	})
+	t.Run("full disk", func(t *testing.T) {
+		t.Parallel()
+		fullDisk(t, binary)
+	})
 }
 
 // The same command again has to keep the killed run as invalid, under its own
@@ -183,6 +194,15 @@ func readResultFile(t *testing.T, path string) (res core.Result) {
 	return res
 }
 
+// stoppedShort wants the reason of a log without an end. It can stop between two
+// lines or inside one, and the checker has words for each.
+func stoppedShort(t *testing.T, res core.Result) {
+	t.Helper()
+	if !strings.Contains(res.Reason, "the tool was killed") && !strings.Contains(res.Reason, "cut off") {
+		t.Errorf("the reason is %q", res.Reason)
+	}
+}
+
 // killed kills the command with no warning. It can't write another line, so the
 // log stops in the middle.
 func killed(t *testing.T, binary, line string) {
@@ -194,10 +214,7 @@ func killed(t *testing.T, binary, line string) {
 	c.finish(t)
 	res := checkLog(t, c.log())
 	noAnswer(t, res)
-	// The kill can land between two lines or inside one.
-	if !strings.Contains(res.Reason, "the tool was killed") && !strings.Contains(res.Reason, "cut off") {
-		t.Errorf("the reason is %q", res.Reason)
-	}
+	stoppedShort(t, res)
 	if strings.Contains(line, "crash") {
 		carryOn(t, binary, c.out) // once is enough, it takes a whole run
 	}
@@ -257,4 +274,234 @@ func frozenBriefly(t *testing.T, binary string) {
 		t.Fatalf("the run is %q (%s) with %+v", res.Outcome, res.Reason, res.Judged)
 	}
 	t.Logf("%d writes confirmed, none lost, down %s", res.Confirmed, time.Duration(res.Judged.Downtime))
+}
+
+// smallDisk mounts a new disk of a few megabytes and takes it away again after
+// the test.
+func smallDisk(t *testing.T) string {
+	t.Helper()
+	if runtime.GOOS != "darwin" {
+		t.Skip("filling a small disk image needs hdiutil, which only a Mac has")
+	}
+	image, disk := filepath.Join(t.TempDir(), "disk.dmg"), t.TempDir()
+	hdiutil := func(args ...string) {
+		t.Helper()
+		if out, err := exec.Command("hdiutil", args...).CombinedOutput(); err != nil {
+			t.Fatalf("hdiutil %s: %v\n%s", args[0], err, out)
+		}
+	}
+	hdiutil("create", "-size", "4m", "-fs", "HFS+", "-volname", "faultline", image)
+	hdiutil("attach", image, "-mountpoint", disk, "-nobrowse")
+	t.Cleanup(func() { hdiutil("detach", disk, "-force") })
+	return disk
+}
+
+// fill writes a file until the disk is full, then gives back the room that's
+// asked for. It returns the file, so that removing it frees the disk again.
+func fill(t *testing.T, disk string, leave int64) string {
+	t.Helper()
+	f, err := os.Create(filepath.Join(disk, "filler"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	size := int64(0)
+	for block := make([]byte, 4096); err == nil; {
+		var n int
+		n, err = f.Write(block)
+		size += int64(n)
+	}
+	if !errors.Is(err, syscall.ENOSPC) {
+		t.Fatal(err)
+	}
+	if err := f.Truncate(size - leave); err != nil {
+		t.Fatal(err)
+	}
+	return f.Name()
+}
+
+// fullDisk leaves room for about the first second of a run's log.
+func fullDisk(t *testing.T, binary string) {
+	disk := smallDisk(t)
+	filler := fill(t, disk, 100<<10)
+	c := start(t, binary, filepath.Join(disk, "runs"))
+	c.finish(t)
+	if c.ProcessState.Success() || !strings.Contains(c.output.String(), "no space left on device") {
+		t.Errorf("the disk was full, and the command ended with %v:\n%s", c.ProcessState, c.output.String())
+	}
+	res := checkLog(t, c.log())
+	noAnswer(t, res)
+	stoppedShort(t, res)
+
+	// With room again, the same command keeps that run as invalid. That's all
+	// there is to see, so it doesn't have to finish the next one.
+	if err := os.Remove(filler); err != nil {
+		t.Fatal(err)
+	}
+	again := start(t, binary, c.out)
+	again.waitFor(t, again.result(), `"outcome"`)
+	res = readResultFile(t, again.result())
+	noAnswer(t, res)
+	stoppedShort(t, res)
+}
+
+// The command only checks its own network on AWS, so the rest of these cut it
+// for campaign.RunOnce, which is the part of the command that does a crash.
+
+// cable is the tool's one way to the outside. Pulling it out cuts the check of
+// its network and everything it asks of the database, which carries on as before.
+type cable struct {
+	core.Target
+	silent bool // nothing answers, instead of everything being refused
+
+	mu    sync.Mutex
+	until time.Time // when it's plugged in again
+}
+
+func (c *cable) pull(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.until = time.Now().Add(d)
+}
+
+func (c *cable) out() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return time.Now().Before(c.until)
+}
+
+// reach is what it takes to get anything to the other end.
+func (c *cable) reach(ctx context.Context) error {
+	switch {
+	case !c.out():
+		return nil
+	case c.silent:
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	return errors.New("the network is unreachable")
+}
+
+func (c *cable) Open(ctx context.Context) (core.Session, error) {
+	if err := c.reach(ctx); err != nil {
+		return nil, err
+	}
+	s, err := c.Target.Open(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return plugged{s, c}, nil
+}
+
+func (c *cable) Healthy(ctx context.Context) error {
+	if err := c.reach(ctx); err != nil {
+		return err
+	}
+	return c.Target.Healthy(ctx)
+}
+
+func (c *cable) ReadBack(ctx context.Context, keys []string) (map[string]string, error) {
+	if err := c.reach(ctx); err != nil {
+		return nil, err
+	}
+	return c.Target.ReadBack(ctx, keys)
+}
+
+// plugged is a connection that goes through the cable.
+type plugged struct {
+	core.Session
+	c *cable
+}
+
+func (p plugged) Write(ctx context.Context, key, value string) error {
+	if err := p.c.reach(ctx); err != nil {
+		return err
+	}
+	if err := p.Session.Write(ctx, key, value); err != nil {
+		return err
+	}
+	return p.c.reach(ctx) // the answer has to get back too
+}
+
+// pullingCrash is a crash during which, or after which, the cable is pulled.
+type pullingCrash struct {
+	core.Injector
+	c      *cable
+	during time.Duration // pulled for this long, half a second into the outage
+	after  time.Duration // pulled for this long, just as the reading back starts
+}
+
+func (p *pullingCrash) Fire(ctx context.Context) error {
+	if p.during > 0 {
+		time.AfterFunc(500*time.Millisecond, func() { p.c.pull(p.during) })
+	}
+	return p.Injector.Fire(ctx)
+}
+
+// Proof can't find out anything either while the cable is out.
+func (p *pullingCrash) Proof(ctx context.Context) (string, error) {
+	note, err := p.Injector.Proof(ctx)
+	for err == nil && p.c.out() {
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+	if err == nil && p.after > 0 {
+		p.c.pull(p.after)
+	}
+	return note, err
+}
+
+func TestCutNetwork(t *testing.T) {
+	t.Parallel()
+	const forGood = 1000 * time.Hour
+	cases := []struct {
+		name                   string
+		warming, during, after time.Duration
+		reason                 string // "" means that the run still counts
+	}{
+		{name: "for good while warming up", warming: forGood, reason: "a write failed before the crash"},
+		{name: "for half a second during the outage", during: time.Second / 2},
+		{name: "for 2 seconds during the outage", during: 2 * time.Second, reason: "without a beat"},
+		// Without the silence this would be stuck, which counts against the
+		// database as the longest downtime there is.
+		{name: "for good during the outage", during: forGood, reason: "without a beat"},
+		{name: "for half a second while reading back", after: time.Second / 2},
+		{name: "for 2 seconds while reading back", after: 2 * time.Second, reason: "without a beat"},
+	}
+	for _, tc := range cases {
+		for name, silent := range map[string]bool{"refused": false, "silent": true} {
+			t.Run(tc.name+", "+name, func(t *testing.T) {
+				t.Parallel()
+				synctest.Test(t, func(t *testing.T) {
+					db := fake.NewDB(fake.Faults{}, 1)
+					c := &cable{Target: db, silent: silent}
+					settings := core.Quick()
+					settings.Writers, settings.Rate = 3, 60
+					// Longer than a write may take, so that a write that hangs has
+					// timed out before the crash is due.
+					settings.WarmUp = 3 * time.Second
+					batch := core.Batch{Target: "fake", Setup: "default", Crash: core.Failover, Count: 1, Settings: settings}
+					if tc.warming > 0 {
+						time.AfterFunc(200*time.Millisecond, func() { c.pull(tc.warming) })
+					}
+					res, err := campaign.RunOnce(t.Context(), campaign.Job{
+						Run: batch.Run(1, "test"), Target: c, Reachable: c.reach,
+						Injector: &pullingCrash{Injector: db.Injector(), c: c, during: tc.during, after: tc.after},
+						LogPath:  filepath.Join(t.TempDir(), "run.jsonl"),
+					})
+					if err != nil {
+						t.Fatal(err)
+					}
+					if tc.reason != "" {
+						noAnswer(t, res, tc.reason)
+					} else if res.Outcome != core.Valid || res.Judged.Lost != 0 {
+						t.Errorf("the run is %q (%s) with %+v", res.Outcome, res.Reason, res.Judged)
+					}
+				})
+			})
+		}
+	}
 }
