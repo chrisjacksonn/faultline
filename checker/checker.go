@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"time"
 
@@ -60,6 +61,8 @@ func Check(r io.Reader) (core.Result, []Verdict) {
 }
 
 type keyID struct{ w, k int }
+
+func (a keyID) compare(b keyID) int { return cmp.Or(cmp.Compare(a.w, b.w), cmp.Compare(a.k, b.k)) }
 
 // key is everything the log says about one key.
 type key struct {
@@ -205,8 +208,8 @@ func (c *check) finish() (core.Result, []Verdict) {
 			c.res.Unknown++ // a key never has more than one
 		}
 	}
-	for i, w := range c.writers {
-		if w.result == "" {
+	for _, i := range slices.Sorted(maps.Keys(c.writers)) {
+		if w := c.writers[i]; w.result == "" {
 			c.damaged("write %d of writer %d has no result", w.last.N, i)
 		}
 	}
@@ -236,12 +239,13 @@ func (c *check) finish() (core.Result, []Verdict) {
 	if c.last < 2 {
 		c.invalid("everything has to be read back twice, but there were %d reads", c.last)
 	}
-	for id, k := range c.keys {
-		if len(k.found) != c.last {
-			c.invalid("key %d of writer %d is in %d of the %d reads", id.k, id.w, len(k.found), c.last)
+	for _, id := range slices.SortedFunc(maps.Keys(c.keys), keyID.compare) {
+		if n := len(c.keys[id].found); n != c.last {
+			c.invalid("key %d of writer %d is in %d of the %d reads", id.k, id.w, n, c.last)
 		}
 	}
-	for p, s := range spans {
+	for _, p := range slices.Sorted(maps.Keys(spans)) {
+		s := spans[p]
 		before, ok := spans[p-1]
 		if wait := time.Duration(s.from - before.to); ok && wait < c.res.Run.Settings.Reread {
 			c.invalid("read %d began %s after the one before it ended, not %s", p, wait, c.res.Run.Settings.Reread)

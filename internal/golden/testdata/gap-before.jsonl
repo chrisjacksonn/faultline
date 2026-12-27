@@ -1,4 +1,4 @@
-{"t":0,"e":"start","run":{"format":1,"id":"fake-default-failover-0001","target":"fake","setup":"default","crash":"failover","started":"2027-01-02T15:04:05Z","tool":"golden","settings":{"writers":3,"rate":1000,"writes_per_key":5,"write_timeout":1000000000,"open_timeout":1000000000,"retry_pause":100000000,"warm_up":10000000000,"settle":30000000000,"give_up":900000000000,"reread":60000000000},"info":{"engine":"handmade","size":"none","price":{"per_hour":0}}}}
+{"t":0,"e":"start","run":{"format":1,"id":"fake-default-failover-0001","target":"fake","setup":"default","crash":"failover","started":"2027-01-02T15:04:05Z","tool":"golden","settings":{"writers":3,"rate":1000,"writes_per_key":5,"write_timeout":1000000000,"open_timeout":1000000000,"retry_pause":100000000,"warm_up":10000000000,"settle":30000000000,"give_up":900000000000,"reread":60000000000},"info":{"engine":"handmade","size":"none","promise":{"kept":false},"price":{"per_hour":0}}}}
 {"t":0,"e":"beat"}
 {"t":500000000,"e":"send","w":1,"k":1,"n":1}
 {"t":500000000,"e":"send","w":2,"k":1,"n":1}

@@ -39,7 +39,21 @@ type Info struct {
 	Size     string            `json:"size"`   // for example "2 x db.t4g.medium"
 	Region   string            `json:"region,omitempty"`
 	Settings map[string]string `json:"settings,omitempty"` // every setting that changes durability or failover
+	Promise  Promise           `json:"promise"`
 	Price    Price             `json:"price"`
+
+	// Finds is how a writer finds the server that takes writes after a failover,
+	// for example "looks up the cluster endpoint again". It's the way AWS documents
+	// for this database, and it's part of the downtime.
+	Finds string `json:"finds,omitempty"`
+}
+
+// Promise is what AWS says about a confirmed write on this setup when a server
+// dies. Losing one means something else if nobody ever promised to keep it.
+type Promise struct {
+	Kept   bool   `json:"kept"`             // AWS says that it's safe
+	Words  string `json:"words,omitempty"`  // in AWS's own words
+	Source string `json:"source,omitempty"` // the page that says so
 }
 
 // Price is what a setup costs in US dollars, at list price.

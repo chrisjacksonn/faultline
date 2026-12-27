@@ -40,7 +40,7 @@ func TestReadLog(t *testing.T) {
 		t.Errorf("a read line with no v should have no value, got %+v", got)
 	}
 
-	for _, bad := range []string{twoLines[:len(twoLines)-1], twoLines + "{", twoLines + "\n", twoLines + "null x\n", twoLines + "[]\n", twoLines + "null\n", twoLines + "{}\n"} {
+	for _, bad := range []string{twoLines[:len(twoLines)-1], twoLines + "{", twoLines + "\n", twoLines + "null x\n", twoLines + "[]\n", twoLines + "null\n", twoLines + "{}\n", twoLines + `{"e":"beat"}` + "\n"} {
 		got, err := ReadLog(strings.NewReader(bad))
 		if !errors.Is(err, ErrCut) {
 			t.Errorf("%q gave %v, want ErrCut", bad, err)

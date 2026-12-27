@@ -101,6 +101,7 @@ type Row struct {
 	Target    string    `json:"target"`
 	Setup     string    `json:"setup"`
 	Crash     CrashType `json:"crash"`
+	Promise   Promise   `json:"promise"` // what AWS says about confirmed writes on this setup
 	Valid     int       `json:"valid"`
 	Stuck     int       `json:"stuck"`
 	Invalid   int       `json:"invalid"`
@@ -131,7 +132,7 @@ func Table(results []Result) []Row {
 		k := key{r.Run.Target, r.Run.Setup, r.Run.Crash}
 		row := rows[k]
 		if row == nil {
-			row = &Row{Target: k.target, Setup: k.setup, Crash: k.crash}
+			row = &Row{Target: k.target, Setup: k.setup, Crash: k.crash, Promise: r.Run.Info.Promise}
 			rows[k] = row
 		}
 		row.CostUSD += r.CostUSD
@@ -185,6 +186,9 @@ type Decision struct {
 	Lost    [2]int   `json:"lost"`    // lost writes, over every crash type
 	Medians [2]int64 `json:"medians"` // failover downtime only
 	Runs    [2]int   `json:"runs"`    // how many failovers each median came from
+
+	// Warnings are reasons to look closer before anybody trusts the answer.
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 // Decide is the go or stop test for two databases. It says go only if either one
@@ -192,24 +196,37 @@ type Decision struct {
 // GoRatio times the other's. Other crash types never count toward downtime.
 func Decide(a, b []Result) Decision {
 	var d Decision
-	for i, results := range [2][]Result{a, b} {
-		var downtimes []int64
+	sides := [2][]Result{a, b}
+	for i, results := range sides {
 		for _, r := range results {
 			if r.Outcome == Valid && r.Judged != nil {
 				d.Lost[i] += r.Judged.Lost
-				if r.Run.Crash == Failover {
-					downtimes = append(downtimes, r.Judged.Downtime)
-				}
-			}
-			if r.Outcome == Stuck && r.Run.Crash == Failover {
-				downtimes = append(downtimes, Never)
 			}
 		}
-		d.Runs[i] = len(downtimes)
-		d.Medians[i] = Median(downtimes)
+		downtimes := failovers(results)
+		d.Runs[i], d.Medians[i] = len(downtimes), Median(downtimes)
 	}
-	lo, hi := min(d.Medians[0], d.Medians[1]), max(d.Medians[0], d.Medians[1])
-	comparable := d.Runs[0] > 0 && d.Runs[1] > 0
-	d.Go = d.Lost[0]+d.Lost[1] > 0 || (comparable && lo < hi && hi/GoRatio >= lo)
+	d.Go = d.Lost[0]+d.Lost[1] > 0 || farApart(failovers(a), failovers(b))
+	d.Warnings = warnings(sides, d)
 	return d
+}
+
+// failovers returns the downtime of every failover that measured one.
+func failovers(results []Result) (downtimes []int64) {
+	for _, r := range results {
+		switch {
+		case r.Run.Crash != Failover:
+		case r.Outcome == Stuck:
+			downtimes = append(downtimes, Never)
+		case r.Outcome == Valid && r.Judged != nil:
+			downtimes = append(downtimes, r.Judged.Downtime)
+		}
+	}
+	return downtimes
+}
+
+// farApart says whether one median is at least GoRatio times the other.
+func farApart(a, b []int64) bool {
+	lo, hi := min(Median(a), Median(b)), max(Median(a), Median(b))
+	return len(a) > 0 && len(b) > 0 && lo < hi && hi/GoRatio >= lo
 }

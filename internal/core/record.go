@@ -101,14 +101,18 @@ func ReadLog(r io.Reader) ([]Record, error) {
 		if err != nil {
 			return recs, fmt.Errorf("%w: line %d has no end", ErrCut, len(recs)+1)
 		}
-		var rec Record
+		var rec struct {
+			Record
+			T *int64 `json:"t"` // to tell a line without a time from one at 0
+		}
 		if err := json.Unmarshal(line, &rec); err != nil {
 			return recs, fmt.Errorf("%w: line %d: %v", ErrCut, len(recs)+1, err)
 		}
-		if rec.E == "" {
-			return recs, fmt.Errorf("%w: line %d has no e", ErrCut, len(recs)+1)
+		if rec.E == "" || rec.T == nil {
+			return recs, fmt.Errorf("%w: line %d has no e or no t", ErrCut, len(recs)+1)
 		}
-		recs = append(recs, rec)
+		rec.Record.T = *rec.T
+		recs = append(recs, rec.Record)
 	}
 }
 
