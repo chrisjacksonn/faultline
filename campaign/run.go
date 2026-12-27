@@ -266,14 +266,13 @@ func (r *run) measure(ctx context.Context) error {
 
 // standby waits until the standby is healthy too, because the moment the old
 // server comes back is when a failover can undo itself. It logs whatever is wrong
-// until then. That takes at least Reread, and at most GiveUp. If it isn't healthy by then, the second read comes
-// anyway, because the writes have to be there with or without a standby.
+// until then. That takes at least Reread, and at most GiveUp. If it isn't healthy
+// by then, the second read comes anyway, because the writes have to be there with
+// or without a standby.
 func (r *run) standby(ctx context.Context) error {
 	s, start := r.Run.Settings, time.Now()
 	for said := ""; ; {
-		try, cancel := context.WithTimeout(ctx, readTimeout)
-		err := r.Target.Healthy(try)
-		cancel()
+		err := healthy(ctx, r.Target)
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -299,6 +298,13 @@ func (r *run) standby(ctx context.Context) error {
 			return err
 		}
 	}
+}
+
+// healthy asks once, and doesn't wait forever for an answer.
+func healthy(ctx context.Context, t core.Target) error {
+	ctx, cancel := context.WithTimeout(ctx, readTimeout)
+	defer cancel()
+	return t.Healthy(ctx)
 }
 
 // clean returns since when every writer has been writing without an unknown
@@ -368,8 +374,9 @@ func (r *run) warmUp(ctx context.Context, g *writer.Group) error {
 
 // crash sends the crash command, then waits until there's proof that it worked,
 // every writer has noticed it, and they've all gone Settle without an unknown
-// write. After GiveUp it's enough that they're all writing. A database that hiccups now and then is back,
-// and calling it stuck would count as the longest downtime there is.
+// write. After GiveUp it's enough that they're all writing. A database that
+// hiccups now and then is back, and calling it stuck would count as the longest
+// downtime there is.
 func (r *run) crash(ctx context.Context, g *writer.Group, sent int64) error {
 	s := r.Run.Settings
 	proving, cancel := context.WithTimeout(ctx, s.GiveUp)

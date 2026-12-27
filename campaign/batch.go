@@ -93,14 +93,14 @@ func save(path string, res core.Result) error {
 func waitHealthy(ctx context.Context, t core.Target, limit time.Duration) error {
 	deadline := time.Now().Add(limit)
 	for {
-		err := t.Healthy(ctx)
-		if err == nil {
-			return nil
+		err := healthy(ctx, t)
+		if err == nil || ctx.Err() != nil {
+			return ctx.Err()
 		}
 		if time.Now().After(deadline) {
 			return fmt.Errorf("not healthy after %s: %w", limit, err)
 		}
-		if err := sleep(ctx, time.Second); err != nil {
+		if err := sleep(ctx, healthEvery); err != nil {
 			return err
 		}
 	}

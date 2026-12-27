@@ -30,7 +30,7 @@ func Defaults() Settings {
 		Rate:         1000,
 		WritesPerKey: 5,
 		WriteTimeout: time.Second,
-		OpenTimeout:  2 * time.Second,
+		OpenTimeout:  time.Second,
 		RetryPause:   100 * time.Millisecond,
 		WarmUp:       10 * time.Second,
 		Settle:       30 * time.Second,
