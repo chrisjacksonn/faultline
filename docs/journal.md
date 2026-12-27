@@ -181,3 +181,39 @@ A lost write only breaks a promise if somebody made one. AWS says that ElastiCac
 can lose recent writes in a failover, and that MemoryDB and DocumentDB can't. So
 the results quote AWS's own words for each setup, with a link, next to the number
 of lost writes.
+
+## 2026-12-27: Proving that the answers are right
+
+### A test that passed here and failed on GitHub
+
+The container tests ran on GitHub for the first time, and one failed: a Redis
+primary that is cut off, goes on saying "OK", and loses everything it takes after
+its replica was promoted. The test expected every write after the promotion to be
+lost. On GitHub 784 of them weren't.
+
+The tool was right. After about 15 seconds the old primary heard about the new one
+and stepped down, so the writers moved, and what they wrote from then on was kept.
+Whether that happens before the run is over depends on how fast everything is,
+which is why it had passed here. The test now notes which server confirmed each
+write, and only the old one's have to be gone.
+
+### The project's own name disappeared from the logs
+
+Logs leave out the database's address, its password and its login name. The login
+name was `faultline`, so every "faultline" in an error or a note would have turned
+into `<removed>`. The databases now have a login name that means nothing else.
+
+### What a planted bug has to hit
+
+A newer write on a key hides what happened to the older ones, because its value is
+all that's left to read. So a planted loss has to hit the last write on its key, or
+there's nothing to find. It's also why the results say how many keys were checked,
+next to how many writes were confirmed.
+
+### An outage in the last second
+
+A run ends when no writer has had a problem for 30 seconds. If the database goes
+away again within the last second of that, the writes on their way look fine until
+they time out. The run then ends with writes that nobody answered, and it's marked
+invalid. That's the safe way to be wrong: a run is thrown out in the open, and no
+number is made up.
