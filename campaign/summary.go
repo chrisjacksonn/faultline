@@ -54,11 +54,14 @@ func (c *campaign) summary(ctx context.Context, all []*batch, stopped error) err
 	}
 	why, next := stopped.Error(), "Fix that, then run the same command to carry on."
 	var h halt
-	switch {
-	case ctx.Err() != nil:
-		why, next = "you asked it to", "Run the same command to carry on."
-	case errors.As(stopped, &h):
+	if errors.As(stopped, &h) {
 		next = h.next
+	}
+	switch {
+	case errors.Is(stopped, context.Canceled):
+		why, next = "you asked it to", "Run the same command to carry on."
+	case ctx.Err() != nil:
+		why = "you asked it to, and there was also a problem: " + why
 	}
 	return fmt.Errorf("stopped because %s: %s. %s%s", why, what, next, alarm)
 }

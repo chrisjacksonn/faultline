@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/chrisjacksonn/faultline/internal/core"
+	"github.com/chrisjacksonn/faultline/internal/results"
 )
 
 const (
@@ -27,8 +28,9 @@ type campaign struct {
 	parts  Parts
 	out    string // the folder for results and logs
 	stdout io.Writer
-	maxUSD float64 // stop when the estimate passes this; 0 means never
-	spent  float64 // on every run in the folder of these batches, old and new
+	maxUSD float64 // stop when the estimate for the whole folder passes this; 0 means never
+	spent  float64 // on every run of these batches, old and new
+	folder float64 // on everything in the folder, so also on batches that aren't part of this command
 }
 
 // run connects to the database of every batch and then runs them one after
@@ -78,13 +80,22 @@ func (c *campaign) run(ctx context.Context, batches []core.Batch, from, state st
 			fmt.Fprintf(c.stdout, "%s  %s\n", r.Run.ID, howItWent(r))
 		}
 	}
+	everything, _, err := results.Read(filepath.Join(c.out, "results"))
+	if err != nil {
+		return err
+	}
+	for _, r := range everything {
+		c.folder += r.CostUSD
+	}
 
 	var stopped error
 	for i, b := range all {
 		if err := c.crashes(ctx, b); err != nil {
 			stopped = hideSecrets(err, secrets)
-			// Another crash type may still have room today.
-			if !errors.Is(err, core.ErrLimit) || ctx.Err() != nil {
+			// Another crash type may still have room today. If anything else went wrong
+			// as well, the reason isn't a halt.
+			var h halt
+			if !errors.As(err, &h) || !errors.Is(h, core.ErrLimit) || ctx.Err() != nil {
 				break
 			}
 			if i < len(all)-1 {
@@ -219,8 +230,13 @@ func (c *campaign) crashes(ctx context.Context, b *batch) error {
 // mayCrash waits until the database is ready, and says no if the money or the
 // stack's time has run out.
 func (c *campaign) mayCrash(ctx context.Context, b *batch) error {
-	if c.maxUSD > 0 && c.spent > c.maxUSD {
-		return halt{errors.New("the estimate passed --max-usd"), "To carry on, run it again with a higher --max-usd."}
+	if c.maxUSD > 0 && c.folder > c.maxUSD {
+		why := errors.New("the estimate passed --max-usd")
+		// Added up in another order, the same costs can come out a tiny bit different.
+		if others := c.folder - c.spent; others >= 0.01 {
+			why = fmt.Errorf("%w, because other batches in the folder cost $%.2f", why, others)
+		}
+		return halt{why, "To carry on, run it again with a higher --max-usd."}
 	}
 	// Without this line, a database that never gets ready looks like a tool that hangs.
 	if err := healthy(ctx, b.target); err != nil && ctx.Err() == nil {
@@ -248,17 +264,14 @@ func neverStarted(ctx context.Context, id, log string, reason error) error {
 	if errors.Is(reason, core.ErrLimit) {
 		return halt{reason, nextDay}
 	}
-	if ctx.Err() != nil {
-		return reason
-	}
-	return nil
+	return ctx.Err()
 }
 
 // keep saves the result of a crash, before anything else can go wrong. Then it
 // adds up the money, says how it went and moves the stack's deadline.
 func (c *campaign) keep(ctx context.Context, b *batch, res core.Result, accepted bool) error {
 	res.CostUSD = cost(res, time.Since(b.paid), accepted)
-	b.paid, c.spent = time.Now(), c.spent+res.CostUSD
+	b.paid, c.spent, c.folder = time.Now(), c.spent+res.CostUSD, c.folder+res.CostUSD
 	if err := save(filepath.Join(b.results, res.Run.ID+".json"), res); err != nil {
 		return fmt.Errorf("saving the result of %s: %w", res.Run.ID, err)
 	}

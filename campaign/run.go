@@ -43,9 +43,12 @@ const (
 	healthEvery = 5 * time.Second  // between two looks at the standby
 	prepTimeout = 5 * time.Minute  // for everything before the writers start
 
-	// How long a writer may wait for the log between two confirmed writes. That wait
-	// counts as downtime, and DESIGN.md promises less than a second of it.
-	logWait = time.Second
+	// How long a writer may wait for the log in any logPatch between two confirmed
+	// writes. That wait counts as downtime, and DESIGN.md promises less than a second of
+	// it each time. A long outage has hundreds of short waits. They don't add to it,
+	// because the database is away anyway, and a run may not be thrown out for being long.
+	logWait  = time.Second
+	logPatch = 5 * time.Second
 )
 
 // ownerKey holds which run emptied the database last, and when. If a later run
@@ -105,9 +108,10 @@ func prepare(ctx context.Context, j Job) (info core.Info, claimed int, err error
 		return info, 0, fmt.Errorf("the database isn't ready: %w", err)
 	}
 	if err := j.Target.SetUp(ctx); err != nil {
+		_, _ = claim(ctx, j, 0) // it may have deleted everything before it failed
 		return info, 0, fmt.Errorf("setting up: %w", err)
 	}
-	if claimed, err = claim(ctx, j); err != nil {
+	if claimed, err = claim(ctx, j, prepTimeout); err != nil {
 		return info, 0, fmt.Errorf("claiming the database: %w", err)
 	}
 	if info, err = j.Target.Describe(ctx); err != nil {
@@ -119,9 +123,24 @@ func prepare(ctx context.Context, j Job) (info core.Info, claimed int, err error
 	return info, claimed, nil
 }
 
-// claim writes down whose database this is now. It looks like a writer's value, with
-// the time where the write number would be, so its checksum tells if it's damaged.
-func claim(ctx context.Context, j Job) (now int, err error) {
+// claim writes down whose database this is, now that SetUp has emptied it. If another
+// run is still going on the same database, that name is all that tells it why its writes
+// are gone. So a stop signal doesn't keep this from happening, and if the database goes
+// away it tries again until its patience runs out.
+func claim(ctx context.Context, j Job, patience time.Duration) (now int, err error) {
+	ctx = context.WithoutCancel(ctx)
+	for start := time.Now(); ; time.Sleep(time.Second) {
+		if now, err = sign(ctx, j); err == nil || time.Since(start) >= patience {
+			return now, err
+		}
+	}
+}
+
+// sign tries once to write the claim. It looks like a writer's value, with the time
+// where the write number would be, so its checksum tells if it's damaged.
+func sign(ctx context.Context, j Job) (now int, err error) {
+	ctx, cancel := context.WithTimeout(ctx, j.Run.Settings.OpenTimeout)
+	defer cancel()
 	conn, err := j.Target.Open(ctx)
 	if err != nil {
 		return 0, err
@@ -155,9 +174,12 @@ type run struct {
 
 	mu        sync.Mutex
 	confirmed map[core.Write]int // the last confirmed write on each key, which is a core.Write without N
-	waited    map[int]int64      // how long each writer has waited for the log since its last confirmed write
+	waits     map[int][]wait     // each writer's latest waits for the log since its last confirmed write
 	slow      error              // set once one of them has waited too long
 }
+
+// wait is how long it took to log one line, and when that was over.
+type wait struct{ over, took int64 }
 
 // Append is the log that the writers get. It remembers what was confirmed, so that
 // the run notices by itself when something is missing. It also notices a disk that's too
@@ -169,16 +191,23 @@ func (r *run) Append(rec core.Record) error {
 	if err := r.log.Append(rec); err != nil {
 		return err
 	}
-	took := r.clock.Now() - start
+	now := r.clock.Now()
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	waits := r.waits[rec.W]
 	if rec.E == core.EvOK {
 		r.confirmed[core.Write{W: rec.W, K: rec.K}] = rec.N
-		r.waited[rec.W] = 0 // the wait for this line is the first of the next gap
+		waits = waits[:0] // the wait for this line is the first of the next gap
 	}
-	r.waited[rec.W] += took
-	if total := time.Duration(r.waited[rec.W]); total > logWait && r.slow == nil {
+	waits = slices.DeleteFunc(waits, func(w wait) bool { return now-w.over > int64(logPatch) })
+	waits = append(waits, wait{now, now - start})
+	r.waits[rec.W] = waits
+	var total time.Duration
+	for _, w := range waits {
+		total += time.Duration(w.took)
+	}
+	if total > logWait && r.slow == nil {
 		r.slow = fmt.Errorf("writer %d waited %.1f seconds for the log between two confirmed writes, and that would count as downtime", rec.W, total.Seconds())
 	}
 	return nil
@@ -240,7 +269,7 @@ func (r *run) reachable(ctx context.Context) bool {
 // everything back twice.
 func (r *run) measure(ctx context.Context) error {
 	s := r.Run.Settings
-	r.confirmed, r.waited = map[core.Write]int{}, map[int]int64{}
+	r.confirmed, r.waits = map[core.Write]int{}, map[int][]wait{}
 	g := writer.Start(ctx, r.Run, r.Target, r.clock, r)
 	defer g.Stop()
 

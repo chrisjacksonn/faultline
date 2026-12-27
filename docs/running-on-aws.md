@@ -232,8 +232,9 @@ on_server "echo '$plan' > /root/plan.json; faultline-start main --plan /root/pla
 On ElastiCache every cluster gets a plan of its own, with the cluster's name after
 `faultline-start` and its setup, such as `redis`, in every line.
 
-`--max-usd` stops when the estimated cost of these crashes passes that many dollars. It
-works from list prices and only counts what this stack cost while it was crashing.
+`--max-usd` stops when the estimated cost of all the crashes in the folder passes that many
+dollars, also the ones from earlier commands. It works from list prices and only counts what
+this stack cost while it was crashing.
 
 ## 4. Copy the results, often
 
