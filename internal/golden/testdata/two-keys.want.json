@@ -3,11 +3,13 @@
   "outcome": "valid",
   "confirmed": 12,
   "unknown": 3,
+  "keys": 6,
   "lost": 3,
   "lost_keys": 2,
   "late": 0,
   "downtime": 5500000000,
   "worst": 7500000000,
+  "total": 5500000000,
   "lost_writes": [
     {
       "w": 1,
@@ -24,5 +26,6 @@
       "k": 2,
       "n": 5
     }
-  ]
+  ],
+  "missing": 0
 }

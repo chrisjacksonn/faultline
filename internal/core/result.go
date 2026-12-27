@@ -45,7 +45,13 @@ type Result struct {
 	Sent      int     `json:"sent"`             // Confirmed + Unknown
 	Confirmed int     `json:"confirmed"`        // the database said yes, including any it then lost
 	Unknown   int     `json:"unknown"`
+	Keys      int     `json:"keys"`             // with a confirmed write; each is one check, because a newer write hides the older ones
 	Judged    *Judged `json:"judged,omitempty"` // only for a valid run
+
+	// Missing is how many confirmed writes were gone when a run that isn't valid
+	// was read back. It isn't a result, but somebody has to look at that log.
+	Missing int `json:"missing,omitempty"`
+
 	CostUSD   float64 `json:"cost_usd"`
 	Log       string  `json:"log,omitempty"`        // file name of the compressed raw log
 	LogSHA256 string  `json:"log_sha256,omitempty"` // so a published log can be matched to its result
@@ -59,6 +65,7 @@ type Judged struct {
 	Late       int     `json:"late"`                  // confirmed writes gone on an earlier read but back on the last
 	Downtime   int64   `json:"downtime"`              // the median writer's downtime, in nanoseconds
 	Worst      int64   `json:"worst"`                 // the longest downtime of any writer
+	Total      int64   `json:"total"`                 // the median writer's outages added up, if the database went away more than once
 	Writers    []int64 `json:"writers"`               // every writer's downtime, writer 1 first
 	LostWrites []Write `json:"lost_writes,omitempty"` // the first MaxLostWrites of them, in order
 }
@@ -96,12 +103,15 @@ type Row struct {
 	Valid     int       `json:"valid"`
 	Stuck     int       `json:"stuck"`
 	Invalid   int       `json:"invalid"`
+	Unclear   int       `json:"unclear"`       // stuck or invalid runs with confirmed writes missing, for somebody to look at
 	Confirmed int       `json:"confirmed"`     // confirmed writes in the valid runs
+	Keys      int       `json:"keys"`          // keys they were on, each of which is one check
 	Lost      int       `json:"lost"`          // lost writes in the valid runs
 	LossyRuns int       `json:"lossy_runs"`    // valid runs that lost at least one write
 	Late      int       `json:"late"`          // late writes in the valid runs
 	Median    int64     `json:"median"`        // median of the runs' downtimes; Never if it falls on a stuck run
 	Worst     int64     `json:"worst"`         // longest downtime of any writer; Never if any run was stuck
+	Total     int64     `json:"total"`         // median of the runs' totals; Never if it falls on a stuck run
 	CostUSD   float64   `json:"cost_usd"`      // every run, including invalid ones
 	Downtimes []int64   `json:"downtimes_all"` // the numbers Median came from, shortest first
 }
@@ -114,7 +124,7 @@ func Table(results []Result) []Row {
 		target, setup string
 		crash         CrashType
 	}
-	rows := map[key]*Row{}
+	rows, totals := map[key]*Row{}, map[key][]int64{}
 	for _, r := range results {
 		k := key{r.Run.Target, r.Run.Setup, r.Run.Crash}
 		row := rows[k]
@@ -123,29 +133,35 @@ func Table(results []Result) []Row {
 			rows[k] = row
 		}
 		row.CostUSD += r.CostUSD
+		if r.Outcome != Valid && r.Missing > 0 {
+			row.Unclear++
+		}
 		switch {
 		case r.Outcome == Stuck:
 			row.Stuck++
 			row.Downtimes = append(row.Downtimes, Never)
+			totals[k] = append(totals[k], Never)
 			row.Worst = Never
 		case r.Outcome == Valid && r.Judged != nil:
 			row.Valid++
 			row.Confirmed += r.Confirmed
+			row.Keys += r.Keys
 			row.Lost += r.Judged.Lost
 			row.Late += r.Judged.Late
 			if r.Judged.Lost > 0 {
 				row.LossyRuns++
 			}
 			row.Downtimes = append(row.Downtimes, r.Judged.Downtime)
+			totals[k] = append(totals[k], r.Judged.Total)
 			row.Worst = max(row.Worst, r.Judged.Worst)
 		default:
 			row.Invalid++
 		}
 	}
 	out := make([]Row, 0, len(rows))
-	for _, row := range rows {
+	for k, row := range rows {
 		slices.Sort(row.Downtimes)
-		row.Median = Median(row.Downtimes)
+		row.Median, row.Total = Median(row.Downtimes), Median(totals[k])
 		out = append(out, *row)
 	}
 	slices.SortFunc(out, func(a, b Row) int {

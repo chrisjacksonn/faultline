@@ -3,10 +3,13 @@
   "outcome": "stuck",
   "confirmed": 0,
   "unknown": 0,
+  "keys": 0,
   "lost": 0,
   "lost_keys": 0,
   "late": 0,
   "downtime": 0,
   "worst": 0,
-  "lost_writes": null
+  "total": 0,
+  "lost_writes": null,
+  "missing": 0
 }

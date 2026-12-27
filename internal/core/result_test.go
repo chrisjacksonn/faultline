@@ -35,13 +35,13 @@ func TestMedian(t *testing.T) {
 
 func result(target string, crash CrashType, lost int, down int64) Result {
 	return Result{
-		Run: RunInfo{Target: target, Setup: "default", Crash: crash}, Outcome: Valid, Confirmed: 100, CostUSD: 0.5,
-		Judged: &Judged{Lost: lost, Downtime: down, Worst: down + sec},
+		Run: RunInfo{Target: target, Setup: "default", Crash: crash}, Outcome: Valid, Confirmed: 100, Keys: 20, CostUSD: 0.5,
+		Judged: &Judged{Lost: lost, Downtime: down, Worst: down + sec, Total: down + 2*sec},
 	}
 }
 
 func other(target string, crash CrashType, o Outcome) Result {
-	return Result{Run: RunInfo{Target: target, Setup: "default", Crash: crash}, Outcome: o, Confirmed: 100, CostUSD: 0.5}
+	return Result{Run: RunInfo{Target: target, Setup: "default", Crash: crash}, Outcome: o, Confirmed: 100, Keys: 20, CostUSD: 0.5}
 }
 
 func TestTable(t *testing.T) {
@@ -54,10 +54,10 @@ func TestTable(t *testing.T) {
 		other("a", InstanceCrash, Stuck),
 	})
 	want := []Row{
-		{Target: "a", Setup: "default", Crash: Failover, Valid: 3, Invalid: 1, Confirmed: 300, Lost: 3, LossyRuns: 1,
-			Median: 4 * sec, Worst: 10 * sec, CostUSD: 2, Downtimes: []int64{2 * sec, 4 * sec, 9 * sec}},
-		{Target: "a", Setup: "default", Crash: InstanceCrash, Stuck: 1, Median: Never, Worst: Never, CostUSD: 0.5, Downtimes: []int64{Never}},
-		{Target: "b", Setup: "default", Crash: Failover, Valid: 1, Confirmed: 100, Median: 5 * sec, Worst: 6 * sec, CostUSD: 0.5, Downtimes: []int64{5 * sec}},
+		{Target: "a", Setup: "default", Crash: Failover, Valid: 3, Invalid: 1, Confirmed: 300, Keys: 60, Lost: 3, LossyRuns: 1,
+			Median: 4 * sec, Worst: 10 * sec, Total: 6 * sec, CostUSD: 2, Downtimes: []int64{2 * sec, 4 * sec, 9 * sec}},
+		{Target: "a", Setup: "default", Crash: InstanceCrash, Stuck: 1, Median: Never, Worst: Never, Total: Never, CostUSD: 0.5, Downtimes: []int64{Never}},
+		{Target: "b", Setup: "default", Crash: Failover, Valid: 1, Confirmed: 100, Keys: 20, Median: 5 * sec, Worst: 6 * sec, Total: 7 * sec, CostUSD: 0.5, Downtimes: []int64{5 * sec}},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("Table:\n got %+v\nwant %+v", got, want)

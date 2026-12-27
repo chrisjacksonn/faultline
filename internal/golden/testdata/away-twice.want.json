@@ -1,0 +1,15 @@
+{
+  "shows": "a database that goes away twice has the longer outage as its downtime and both in its total",
+  "outcome": "valid",
+  "confirmed": 15,
+  "unknown": 6,
+  "keys": 9,
+  "lost": 0,
+  "lost_keys": 0,
+  "late": 0,
+  "downtime": 6500000000,
+  "worst": 7500000000,
+  "total": 11600000000,
+  "lost_writes": null,
+  "missing": 0
+}

@@ -21,17 +21,21 @@ type Case struct {
 	Want  Want
 }
 
-// Want is the right answer. For an invalid or stuck run, only Outcome counts.
+// Want is the right answer. For an invalid or stuck run, only Outcome and Missing
+// count.
 type Want struct {
 	Outcome    core.Outcome `json:"outcome"`
 	Confirmed  int          `json:"confirmed"`
 	Unknown    int          `json:"unknown"`
+	Keys       int          `json:"keys"`
 	Lost       int          `json:"lost"`
 	LostKeys   int          `json:"lost_keys"`
 	Late       int          `json:"late"`
 	Downtime   int64        `json:"downtime"`
 	Worst      int64        `json:"worst"`
+	Total      int64        `json:"total"`
 	LostWrites []core.Write `json:"lost_writes"`
+	Missing    int          `json:"missing"`
 }
 
 // scene is a log being put together. Times are in milliseconds.
@@ -115,8 +119,9 @@ func normal() *scene {
 
 const ms = int64(time.Millisecond)
 
-// fine is the right answer for normal: 4 confirmed and 1 unknown per writer.
-var fine = Want{Outcome: core.Valid, Confirmed: 12, Unknown: 3, Downtime: 5500 * ms, Worst: 7500 * ms}
+// fine is the right answer for normal: 4 confirmed and 1 unknown per writer, on
+// two keys.
+var fine = Want{Outcome: core.Valid, Confirmed: 12, Unknown: 3, Keys: 6, Downtime: 5500 * ms, Worst: 7500 * ms, Total: 5500 * ms}
 
 func lost(keys int, writes ...core.Write) Want {
 	w := fine
@@ -161,7 +166,12 @@ func Cases() []Case {
 			s.found(1, 1, 1, 3)
 			s.found(2, 1, 1, 3)
 		}},
-		{"unknown-only", "a key with no confirmed write can't lose anything", with(fine, func(w *Want) { w.Unknown++; w.Confirmed++ }), func(s *scene) {
+		{"unknown-only", "a key with no confirmed write can't lose anything", with(fine, func(w *Want) {
+			w.Unknown++
+			w.Confirmed++
+			w.Keys++
+			w.Total = 7500 * ms // writer 1 has a second gap of 4.6 seconds
+		}), func(s *scene) {
 			s.send(18_000, 1, 3, 6)
 			s.unknown(19_000, 1, 3, 6)
 			s.found(1, 1, 3, 0)
@@ -217,7 +227,7 @@ func Cases() []Case {
 			s.found(2, 3, 2, 0)
 		}},
 		{"even-writers", "with four writers the median is the average of the middle two", with(fine, func(w *Want) {
-			w.Confirmed, w.Unknown, w.Downtime = 16, 4, 6250*ms
+			w.Confirmed, w.Unknown, w.Keys, w.Downtime, w.Total = 16, 4, 8, 6250*ms, 6250*ms
 		}), func(s *scene) {
 			// Writer 4 is down for 7 seconds, so the middle two are 5.5 and 7.
 			s.writers = 4
@@ -260,9 +270,24 @@ func Cases() []Case {
 			s.ok(34_510, 1, 2, 6)
 			s.readAt, s.endAt = []int{0, 40_000, 100_000}, 101_000
 		}},
+		{"away-twice", "a database that goes away twice has the longer outage as its downtime and both in its total", with(fine, func(w *Want) {
+			w.Confirmed, w.Unknown, w.Keys = 15, 6, 9
+			w.Downtime, w.Worst, w.Total = 6500*ms, 7500*ms, 11_600*ms
+		}), func(s *scene) {
+			// The second outage takes 6.1, 6.5 and 4.1 seconds, so the totals are 10.6,
+			// 12 and 11.6.
+			for w, last := range map[int]int{1: 14_510, 2: 15_510, 3: 17_510} {
+				s.send(last+490, w, 2, 6)
+				s.unknown(last+1490, w, 2, 6)
+				back := last + map[int]int{1: 6100, 2: 6500, 3: 4100}[w]
+				s.send(back-10, w, 3, 7)
+				s.ok(back, w, 3, 7)
+			}
+			s.readAt, s.endAt = []int{0, 40_000, 100_000}, 101_000
+		}},
 		{"in-flight", "a write that was sent before the crash command and confirmed after it ends one gap and begins the next", with(fine, func(w *Want) {
 			w.Confirmed++
-			w.Downtime = 5005 * ms
+			w.Downtime, w.Total = 5005*ms, 5005*ms
 		}), func(s *scene) {
 			s.drop(func(r core.Record) bool { return r.W == 2 && r.N >= 3 })
 			s.send(9_990, 2, 1, 3)
@@ -292,6 +317,29 @@ func Cases() []Case {
 			s.drop(func(r core.Record) bool { return r.K == 2 })
 			clear(s.reads)
 			s.end.S = core.EndStuck
+		}},
+		{"stuck-missing", "a stuck run was read back once, and two confirmed writes were gone", with(stuck, func(w *Want) { w.Missing = 2 }), func(s *scene) {
+			s.drop(is(core.EvCrashed))
+			for id := range s.reads {
+				s.hide[id] = id[0] == 2
+			}
+			s.found(1, 3, 2, 0)
+			s.end.S = core.EndStuck
+		}},
+		{"gave-up-missing", "the tool gave up halfway through its first read, which had already found an old value", with(invalid, func(w *Want) { w.Missing = 1 }), func(s *scene) {
+			for id := range s.reads {
+				s.hide[id] = id[0] == 2 || id[1] == 3
+			}
+			s.found(1, 2, 2, 4)
+			s.end.S, s.end.Err = core.EndFailed, "proving the crash: it was undone"
+		}},
+		{"frozen-missing", "the tool froze, and two confirmed writes were gone on the last read", with(invalid, func(w *Want) { w.Missing = 2 }), func(s *scene) {
+			s.noBeat = func(ms int) bool { return ms == 12_000 }
+			s.found(2, 3, 2, 0)
+		}},
+		{"hole-missing", "writes are missing, but the log has a hole, so not even that counts", invalid, func(s *scene) {
+			s.drop(func(r core.Record) bool { return r.W == 1 && r.K == 2 && r.N == 4 })
+			s.found(2, 3, 2, 0)
 		}},
 		{"stuck-early-unknown", "a run that was already in trouble before the crash is invalid, even if it got stuck", invalid, func(s *scene) {
 			s.drop(func(r core.Record) bool { return r.W == 1 && r.N >= 2 })
@@ -501,7 +549,7 @@ func example() Case {
 	s.end = &core.Record{E: core.EvEnd, S: core.EndDone}
 	return Case{
 		Name: "example", Shows: "the example in DESIGN.md", Log: s.bytes(),
-		Want: Want{Outcome: core.Valid, Confirmed: 3, Unknown: 1, Lost: 1, LostKeys: 1, Downtime: 4500 * ms, Worst: 4500 * ms,
+		Want: Want{Outcome: core.Valid, Confirmed: 3, Unknown: 1, Keys: 2, Lost: 1, LostKeys: 1, Downtime: 4500 * ms, Worst: 4500 * ms, Total: 4500 * ms,
 			LostWrites: []core.Write{{W: 1, K: 2, N: 4}}},
 	}
 }

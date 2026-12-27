@@ -21,12 +21,18 @@ func TestGolden(t *testing.T) {
 				if res.Judged != nil || res.Reason == "" {
 					t.Errorf("a %s run needs a reason and no verdict, got %+v", res.Outcome, res)
 				}
+				if res.Missing != c.Want.Missing {
+					t.Errorf("%s: got %d writes missing, want %d", c.Shows, res.Missing, c.Want.Missing)
+				}
 				t.Log(res.Reason)
 				return
 			}
+			if res.Missing != 0 {
+				t.Errorf("only a run that isn't valid has missing writes, but this one has %d", res.Missing)
+			}
 			j := res.Judged
-			got := golden.Want{Outcome: res.Outcome, Confirmed: res.Confirmed, Unknown: res.Unknown, Lost: j.Lost,
-				LostKeys: j.LostKeys, Late: j.Late, Downtime: j.Downtime, Worst: j.Worst, LostWrites: j.LostWrites}
+			got := golden.Want{Outcome: res.Outcome, Confirmed: res.Confirmed, Unknown: res.Unknown, Keys: res.Keys, Lost: j.Lost,
+				LostKeys: j.LostKeys, Late: j.Late, Downtime: j.Downtime, Worst: j.Worst, Total: j.Total, LostWrites: j.LostWrites}
 			if !reflect.DeepEqual(got, c.Want) {
 				t.Errorf("%s:\n got %+v\nwant %+v", c.Shows, got, c.Want)
 			}

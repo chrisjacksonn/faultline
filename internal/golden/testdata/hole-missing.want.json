@@ -1,0 +1,15 @@
+{
+  "shows": "writes are missing, but the log has a hole, so not even that counts",
+  "outcome": "invalid",
+  "confirmed": 0,
+  "unknown": 0,
+  "keys": 0,
+  "lost": 0,
+  "lost_keys": 0,
+  "late": 0,
+  "downtime": 0,
+  "worst": 0,
+  "total": 0,
+  "lost_writes": null,
+  "missing": 0
+}

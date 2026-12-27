@@ -62,9 +62,13 @@ Writes 1, 2 and 4 were confirmed. Write 3 is unknown, and it was saved after all
 - **Lost:** the write was confirmed and is gone on the last read. For each key, take `n` from the value of that read, or 0 if the key is missing or the value isn't `id/w/k/n/c` with that key and the right checksum. Every confirmed write on that key with a higher `n` is lost.
 - **Late:** the write was confirmed, gone on an earlier read by the same rule, and back on the last one. It's reported but it isn't lost.
 
+A newer write hides what became of the older ones on its key. So every key with a confirmed write is one check, and the number of those keys is reported too.
+
 ## Downtime
 
 For each writer, line up the times of its `ok` lines and find the longest gap between two in a row that ends after the `crash` line. That's the writer's downtime. The crash's downtime is the median of its writers. With an even number of writers, that's the average of the middle two, rounded down. The longest one is reported next to it. A gap of about 20 milliseconds means nothing, because that's how far apart the writes are.
+
+A database can go away more than once. So for each writer, add up all gaps that end after the `crash` line and have an unknown write in them. The median of those totals is reported too.
 
 ## Invalid runs and stuck runs
 
@@ -80,3 +84,5 @@ A run is **invalid** if something other than the database went wrong. It's never
 8. A writer has no `ok` before the `crash` line, or none after it, or its last write is unknown.
 
 A run is **stuck** if `end` says `stuck` and reasons 1 to 5 don't apply. The database didn't settle within 15 minutes of the crash command. That's a real result, so it counts as the longest downtime there is, but it can't say anything about lost writes. Every other run is **valid**.
+
+A run that isn't valid may still have been read back. If reasons 1 and 2 don't apply, the confirmed writes that are gone on its last read, on the keys it did read, are counted as `missing`. That isn't a result. It's a sign that a person has to look at the log.
