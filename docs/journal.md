@@ -217,3 +217,62 @@ away again within the last second of that, the writes on their way look fine unt
 they time out. The run then ends with writes that nobody answered, and it's marked
 invalid. That's the safe way to be wrong: a run is thrown out in the open, and no
 number is made up.
+
+### Two checkers, and what they disagreed about
+
+The checker decides every result, so there's a second one, in Python, written from
+DESIGN.md without looking at the first. Then both got thousands of broken logs.
+
+They disagreed about seven things. One was a mistake in the Go checker. It has to skip
+lines it doesn't know, but the JSON package it used for them doesn't care about capital
+letters, so a field called `E` on such a line counted as its `e`. A note could have
+ended the run.
+
+The other six were sentences that both had read correctly, in two different ways. Is
+`"v":null` a damaged line or a missing key? If a key holds write number 0, which nobody
+ever sends, is the data lost, or is the tool broken? The page now answers all six, and
+where it matters the answer can't blame the database for a mistake in the tool.
+
+To find out whether the page was clear now, the Python checker was brought up to date
+from the page alone. After that the two agreed on 7,500 broken logs.
+
+### The reason isn't always the cause
+
+If the tool froze for 1.5 seconds before the crash, a write that was waiting timed out,
+and the run was invalid because "a write failed before the crash". That was true, and it
+pointed at the database, although the tool had frozen. The missing beats had shown it all
+along. Now they're reported first.
+
+### How the tool knows that its own network is fine
+
+A runner without a network looks just like a crashed database: every write fails. So
+five times a second it opens a connection to something that isn't the database, the AWS
+service that manages the server, and closes it again without sending anything. When that
+stops working, the beat is missing and the run is invalid.
+
+### Filling a disk on purpose
+
+The quick way to test a full disk is a limit on how big a file may get. But that only
+stops the log, and everything after it still works, which a full disk wouldn't allow. So
+the test makes a real disk of 4 MB, leaves room for about one second of log, and starts
+the tool on it. Only a Mac can make such a disk without special rights, so on GitHub the
+test skips itself.
+
+### No spelling mistakes in the config
+
+The file that says how to reach a database holds the password, and whether to use TLS.
+Go's JSON reader skips what it doesn't know, so a misspelled `tls` would have meant no
+TLS, and the password would have crossed the network in the open. A field that the tool
+doesn't know is an error now.
+
+### Nothing isn't a result
+
+`faultline decide` compares two databases and says GO or STOP. For an empty folder the
+rule gives STOP, because nothing was lost and no downtime was twice the other. A typo in
+a path would have ended the project. Now it refuses to answer without results.
+
+### The terminal leaks too
+
+Logs leave out addresses, passwords and account numbers. The errors that the command
+prints didn't at first, and those are what people paste into a bug report. They go
+through the same filter now.
