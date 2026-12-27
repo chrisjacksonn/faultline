@@ -8,6 +8,7 @@ import (
 	"net"
 	"strconv"
 	"strings"
+	"sync/atomic"
 
 	"github.com/redis/go-redis/v9"
 	"github.com/redis/go-redis/v9/maintnotifications"
@@ -29,6 +30,7 @@ type server struct {
 func (s server) dial(addr string) (*redis.Client, *redis.Conn) {
 	o := &redis.Options{
 		Addr:                  addr,
+		Dialer:                s.once(),
 		Username:              s.user,
 		Password:              s.password,
 		PoolSize:              1,
@@ -40,12 +42,28 @@ func (s server) dial(addr string) (*redis.Client, *redis.Conn) {
 			Mode: maintnotifications.ModeDisabled,
 		},
 	}
-	if s.tls {
-		host, _, _ := net.SplitHostPort(addr)
-		o.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12, ServerName: host}
-	}
 	c := redis.NewClient(o)
 	return c, c.Conn()
+}
+
+// once returns a dialer that works a single time. DialerRetries isn't enough:
+// after a failed dial the driver starts dialling again in the background until
+// the client is closed, which would double the load on a server that is trying
+// to come back. With a dialer of our own the driver ignores its TLSConfig, so
+// TLS happens here.
+func (s server) once() func(context.Context, string, string) (net.Conn, error) {
+	var used atomic.Bool
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if used.Swap(true) {
+			return nil, errors.New("a connection is only dialled once")
+		}
+		if !s.tls {
+			return new(net.Dialer).DialContext(ctx, network, addr)
+		}
+		// The certificate is checked against the host in addr.
+		d := tls.Dialer{Config: &tls.Config{MinVersion: tls.VersionTLS12}}
+		return d.DialContext(ctx, network, addr)
+	}
 }
 
 // session is one writer's connection.

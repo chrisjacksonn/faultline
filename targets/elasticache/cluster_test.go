@@ -270,3 +270,50 @@ func TestNothingIsSentTwice(t *testing.T) {
 		t.Errorf("the new primary ran %d more writes, so the refused one was sent on to it", got-before)
 	}
 }
+
+// The same containers, seen through the pretend AWS, so that the calls that need
+// both AWS and the nodes are tested with real answers from a server.
+func TestSetUpAndDescribe(t *testing.T) {
+	c := startCluster(t, valkey8)
+	p := newPretend()
+	p.addr = map[string]string{"a": c.primary.Addr(), "b": c.replica.Addr()}
+	cfg := core.Config{Region: "nowhere-1", IDs: map[string]string{"group": "g"}}
+	target, _, err := newOnAWS(t.Context(), cfg, setups["valkey"], &clients{p, p, p})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), patient)
+	defer cancel()
+	if err := target.Healthy(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	info, err := target.Describe(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	version := c.primary.Exec("redis-cli", "info", "server")
+	number, ok := strings.CutPrefix(info.Engine, "Valkey ")
+	if !ok || !strings.Contains(version, "valkey_version:"+number) {
+		t.Errorf("engine is %q", info.Engine)
+	}
+	want := map[string]string{"maxmemory_policy": "noeviction", "durability": "disabled", "multi_az": "enabled", "automatic_failover": "enabled", "tls": "false"}
+	if !maps.Equal(info.Settings, want) {
+		t.Errorf("settings are %v", info.Settings)
+	}
+	if info.Size != "2 x cache.t4g.micro" || info.Region != "nowhere-1" {
+		t.Errorf("size %q in %q", info.Size, info.Region)
+	}
+
+	if err := target.SetUp(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// The replica counts too, because it is the next primary.
+	for _, node := range []*dockertest.Container{c.primary, c.replica} {
+		node.Exec("redis-cli", "config", "set", "maxmemory-policy", "allkeys-lru")
+		if err := target.SetUp(ctx); err == nil || !strings.Contains(err.Error(), "allkeys-lru") {
+			t.Errorf("SetUp with a cache that evicts: %v", err)
+		}
+		node.Exec("redis-cli", "config", "set", "maxmemory-policy", "noeviction")
+	}
+}
