@@ -297,3 +297,19 @@ func TestSomethingWithoutAStackIsDeleted(t *testing.T) {
 		}
 	})
 }
+
+// AWS says yes every time a server that hangs in "shutting-down" is terminated
+// again. It's still there hours after its deadline, so the run has to fail.
+func TestAServerThatNeverGoesMakesNoise(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := &fake{}
+		f.make("ec2:instance", "i-0123456789abcdef0", "aurora", from(-time.Hour)).takes = 1000
+		var last error
+		for start := time.Now(); time.Since(start) < 4*time.Hour; time.Sleep(15 * time.Minute) {
+			_, last = deleteExpired(t.Context(), f.clients(), t.Output())
+		}
+		if last == nil {
+			t.Error("hours past its deadline, still there, and no error")
+		}
+	})
+}

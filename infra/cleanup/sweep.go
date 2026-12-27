@@ -47,10 +47,18 @@ func sweep(ctx context.Context, c *clients, remove bool, out io.Writer) error {
 			}
 			return err
 		}
+		// A list that failed says nothing about what's left, so try again.
 		if time.Now().After(giveUp) {
+			if left < 0 {
+				return fmt.Errorf("couldn't see what's left after %s, run it again: %w", patience, err)
+			}
 			return errors.Join(fmt.Errorf("%d things are still there after %s, run it again", left, patience), err)
 		}
-		fmt.Fprintf(out, "%d things to check again in %s\n", left, between)
+		if left < 0 {
+			fmt.Fprintf(out, "couldn't see what's left, trying again in %s: %v\n", between, err)
+		} else {
+			fmt.Fprintf(out, "%d things to check again in %s\n", left, between)
+		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()

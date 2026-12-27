@@ -19,8 +19,16 @@ func init() {
 			// Terminated servers stay listed for about an hour, and terminating
 			// one again is no error.
 			for _, i := range out.TerminatingInstances {
-				if i.PreviousState != nil && i.PreviousState.Name == ec2types.InstanceStateNameTerminated {
+				if i.PreviousState == nil {
+					continue
+				}
+				switch i.PreviousState.Name {
+				case ec2types.InstanceStateNameTerminated:
 					return errGone
+				case ec2types.InstanceStateNameShuttingDown:
+					// An error, so that a server that hangs like this is
+					// noticed once it's overdue.
+					return errors.New("still shutting down")
 				}
 			}
 			return nil

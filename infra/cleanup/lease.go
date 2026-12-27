@@ -32,6 +32,10 @@ type lease struct {
 // is until. What AWS won't tag because it's busy, such as a group that is still
 // recovering from a crash, gets its tag after the next one.
 func (l *lease) Extend(ctx context.Context, until time.Time) error {
+	return scrubbed(l.extend(ctx, until))
+}
+
+func (l *lease) extend(ctx context.Context, until time.Time) error {
 	now := time.Now()
 	until = until.UTC().Truncate(time.Second) // the tag has whole seconds
 	if until.After(now.Add(maxAhead)) {
@@ -127,7 +131,7 @@ func (l *lease) Extend(ctx context.Context, until time.Time) error {
 		errs = append(errs, later...)
 		errs = append(errs, fmt.Errorf("nothing in stack %q has the new deadline", l.stack))
 	}
-	return scrubbed(errors.Join(errs...))
+	return errors.Join(errs...)
 }
 
 // busy says that AWS won't change the thing in the state it's in, and will later.

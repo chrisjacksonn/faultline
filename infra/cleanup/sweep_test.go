@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -123,4 +124,46 @@ func TestSweepArguments(t *testing.T) {
 			t.Errorf("%q: got %v and %v", c.args, remove, err)
 		}
 	}
+}
+
+// Deleting a stack takes the laptop many minutes, and a list that fails once in
+// between says nothing about what's left. The rest still has to go.
+func TestSweepGoesOnAfterAListThatFailed(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := &fake{}
+		databases(f, from(-time.Hour))
+		lists := 0
+		f.onList = func() { // before every new list
+			f.round()
+			if lists++; lists == 3 { // the first is for the table, the second starts deleting
+				f.fail = map[string][]error{"GetResources": {nil, throttled}}
+			}
+		}
+		var out strings.Builder
+		if err := sweep(t.Context(), f.clients(), true, &out); err != nil {
+			t.Errorf("gave up with %d things left: %v", len(f.things), err)
+		}
+		if !strings.Contains(out.String(), "couldn't see what's left") {
+			t.Errorf("doesn't say that a list failed:\n%s", out.String())
+		}
+	})
+}
+
+func TestSweepGivesUpOnAListThatKeepsFailing(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := &fake{}
+		f.make("rds:db", "slow", "mysql", from(-time.Hour)).takes = 1000000
+		f.onList = func() { // the list for the table works, none after it does
+			f.onList = nil
+			f.fail = map[string][]error{"GetResources": append([]error{nil}, slices.Repeat([]error{throttled}, 100)...)}
+		}
+		start := time.Now()
+		err := sweep(t.Context(), f.clients(), true, io.Discard)
+		if err == nil || !strings.Contains(err.Error(), "couldn't see what's left") {
+			t.Errorf("got %v", err)
+		}
+		if waited := time.Since(start); waited < patience || waited > patience+time.Minute {
+			t.Errorf("gave up after %s", waited)
+		}
+	})
 }

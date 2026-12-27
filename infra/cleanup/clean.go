@@ -17,14 +17,15 @@ const overdue = 2 * time.Hour
 
 // deleteExpired goes once through everything whose time is up and asks AWS to
 // delete it. It carries on after an error. left counts what wasn't already
-// gone, so it takes a pass that returns 0 to know that all of it went.
+// gone, so it takes a pass that returns 0 to know that all of it went. It's -1
+// if the list failed, because then nobody knows what's there.
 //
 // It's safe to run twice at once: deleting something that's gone, or going, is
 // only an error that the other one ignores.
 func deleteExpired(ctx context.Context, c *clients, log io.Writer) (left int, err error) {
 	all, err := c.list(ctx)
 	if err != nil {
-		return 0, scrubbed(err) // nothing is deleted from half a list
+		return -1, scrubbed(err) // nothing is deleted from half a list
 	}
 	now := time.Now()
 

@@ -19,7 +19,7 @@ func (l *lease) Left(ctx context.Context) (time.Duration, error) {
 		switch {
 		case s.name != l.stack:
 		case s.mistake != "":
-			return 0, errors.New(s.mistake)
+			return 0, scrubbed(errors.New(s.mistake))
 		case s.deadline.IsZero():
 			return 0, fmt.Errorf("nothing in stack %q has a deadline", l.stack)
 		default:

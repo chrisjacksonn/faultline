@@ -128,7 +128,8 @@ func newClients(ctx context.Context, region string) (*clients, error) {
 	// try more often than the SDK's three times.
 	cfg, err := config.LoadDefaultConfig(ctx, config.WithRegion(region), config.WithRetryMaxAttempts(8))
 	if err != nil {
-		return nil, fmt.Errorf("loading the AWS login: %w", err)
+		// A login that uses a role names it, with the account number.
+		return nil, scrubbed(fmt.Errorf("loading the AWS login: %w", err))
 	}
 	if cfg.Region == "" {
 		return nil, fmt.Errorf("no AWS region is set, try AWS_REGION")
