@@ -195,3 +195,11 @@ func TestReportTakesThePromiseFromAnyRun(t *testing.T) {
 		t.Errorf("a valid run knows what AWS promises, but:\n%s", got)
 	}
 }
+
+// A | in a name would otherwise start a new column of the Markdown table.
+func TestReportKeepsAPipeInsideItsCell(t *testing.T) {
+	got := command(t, "report", saved(t, made("aurora", "a|b", 1, core.Valid, sec, 0)))
+	if !strings.Contains(got, `| aurora | a\|b | 1 |`) {
+		t.Errorf("the setup broke the table:\n%s", got)
+	}
+}

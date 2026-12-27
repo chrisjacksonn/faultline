@@ -23,3 +23,12 @@ func TestAStrayWordIsRefused(t *testing.T) {
 		t.Errorf("exit %d with %q, and it connected: %t", code, errs, connected)
 	}
 }
+
+// Scripts tell a mistake in the command line apart by its exit code.
+func TestAnUnknownCommandExitsWith2(t *testing.T) {
+	t.Parallel()
+	code, out, errs := cli(t.Context(), Parts{}, "rnu")
+	if code != 2 || out != "" || !strings.Contains(errs, "usage:") {
+		t.Errorf("exit %d with %q and %q", code, out, errs)
+	}
+}
