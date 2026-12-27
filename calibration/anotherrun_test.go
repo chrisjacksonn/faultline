@@ -16,6 +16,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/chrisjacksonn/faultline/checker"
 	"github.com/chrisjacksonn/faultline/internal/core"
 	"github.com/chrisjacksonn/faultline/internal/fake"
 )
@@ -276,4 +277,60 @@ func TestLostConnectionWhileWarmingUpGetsAnotherRun(t *testing.T) {
 			t.Errorf("there were %d tries, so the lost connection tested nothing", tries)
 		}
 	})
+}
+
+// TestWhatABusyComputerCanCause pins the reasons that get another run. Most of them
+// only show up in the real kills when a run happens to be spoiled, so nothing else
+// would notice if one of them was forgotten.
+func TestWhatABusyComputerCanCause(t *testing.T) {
+	// The checker's own words, for a write that failed between the warm up and the crash.
+	early, _ := checker.Check(strings.NewReader(`{"t":0,"e":"start","run":{"id":"a","settings":{"writers":1,"reread":1}}}
+{"t":1,"e":"send","w":1,"k":1,"n":1}
+{"t":2,"e":"unknown","w":1,"k":1,"n":1,"err":"timed out"}
+{"t":3,"e":"crash"}
+{"t":4,"e":"end","s":"done"}
+`))
+	for reason, busy := range map[string]bool{
+		early.Reason: true,
+		"the tool gave up: a write failed before the crash":                                      true,
+		"the tool gave up: writer 1 waited 1.1 seconds for the log between two confirmed writes": true,
+		"the log is cut off or damaged: the last line has no newline":                            false,
+		"the database didn't come back in time":                                                  false,
+	} {
+		if busyComputer(reason) != busy {
+			t.Errorf("busyComputer(%q) is %t", reason, !busy)
+		}
+	}
+}
+
+// TestKillsStopAfterThreeTries spoils three runs in a row, and the fourth would be
+// fine. A tool that's spoiled that often has a problem, so the kill tests fail.
+//
+// They fail the test they're called from. So this one runs itself once more, and looks at
+// how that ends.
+func TestKillsStopAfterThreeTries(t *testing.T) {
+	const inside = "FAULTLINE_THREE_TRIES"
+	if os.Getenv(inside) != "" {
+		synctest.Test(t, func(t *testing.T) {
+			batch := core.Batch{Target: "fake", Setup: "default", Crash: core.Failover, Count: 1, Settings: killSettings()}
+			tries := 0
+			crashOnce(t, batch.Run(1, "test"), func() (core.Target, core.Injector) {
+				db := fake.NewDB(fake.Faults{}, 1)
+				if tries++; tries <= 3 {
+					return db, spoiledCrash{db.Injector()}
+				}
+				return db, db.Injector()
+			})
+		})
+		return
+	}
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	again := exec.CommandContext(t.Context(), self, "-test.v", "-test.run", "^"+t.Name()+"$")
+	again.Env = append(os.Environ(), inside+"=1")
+	if out, err := again.CombinedOutput(); err == nil {
+		t.Errorf("three runs in a row were spoiled, and the kill tests made a fourth:\n%s", out)
+	}
 }
