@@ -6,8 +6,11 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
+	"io/fs"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
@@ -23,10 +26,13 @@ type File struct {
 	err     error // the first error, returned forever after
 }
 
-// Create starts a new log. It fails if the file already exists, because a log is
-// never overwritten. Any secrets, such as the database address, are taken out of
+// Create starts a new log. It fails if the file already exists, compressed or
+// not, because a log is never overwritten. Any secrets, such as the database address, are taken out of
 // every line on top of what Scrub finds by itself.
 func Create(path string, secrets ...string) (*File, error) {
+	if err := mustNotExist(path + ".gz"); err != nil {
+		return nil, err
+	}
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 	if err != nil {
 		return nil, err
@@ -112,12 +118,21 @@ func Compress(path string) (gz, sum string, err error) {
 		return "", "", err
 	}
 	defer in.Close()
+
+	// The copy is made under another name, so that half a copy is never mistaken
+	// for a whole one. One left over from an earlier try is simply redone.
 	gz = path + ".gz"
-	out, err := os.OpenFile(gz, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
+	tmp := gz + ".tmp"
+	if err := mustNotExist(gz); err != nil {
+		return "", "", err
+	}
+	out, err := os.Create(tmp)
 	if err != nil {
 		return "", "", err
 	}
+	defer os.Remove(tmp)
 	defer out.Close()
+
 	h := sha256.New()
 	zw := gzip.NewWriter(io.MultiWriter(out, h))
 	if _, err := io.Copy(zw, in); err != nil {
@@ -132,5 +147,33 @@ func Compress(path string) (gz, sum string, err error) {
 	if err := out.Close(); err != nil {
 		return "", "", err
 	}
+	// Unlike a rename, a link fails if there's already a file with that name.
+	if err := os.Link(tmp, gz); err != nil {
+		return "", "", err
+	}
+	// The new name has to be on disk too before the original goes.
+	if err := syncDir(filepath.Dir(gz)); err != nil {
+		return "", "", err
+	}
 	return gz, hex.EncodeToString(h.Sum(nil)), os.Remove(path)
+}
+
+func mustNotExist(path string) error {
+	_, err := os.Lstat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err == nil {
+		err = &fs.PathError{Op: "create", Path: path, Err: fs.ErrExist}
+	}
+	return err
+}
+
+func syncDir(path string) error {
+	d, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	return d.Sync()
 }
