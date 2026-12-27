@@ -59,7 +59,7 @@ Writes 1, 2 and 4 were confirmed. Write 3 is unknown, and it was saved after all
 
 - **Confirmed:** the write has an `ok` line.
 - **Unknown:** the write has an `unknown` line. It's never lost, because the database never promised anything.
-- **Lost:** the write was confirmed and is gone on the second read. For each key, take `n` from the value of the second read, or 0 if the key is missing or the value isn't one that was sent to that key. Every confirmed write on that key with a higher `n` is lost.
+- **Lost:** the write was confirmed and is gone on the second read. For each key, take `n` from the value of the second read, or 0 if the key is missing or the value isn't `id/w/k/n/c` with that key and the right checksum. Every confirmed write on that key with a higher `n` is lost.
 - **Late:** the write was confirmed, gone on the first read by the same rule, and back on the second. It's reported but it isn't lost.
 
 ## Downtime
@@ -71,7 +71,7 @@ For each writer, line up the times of its `ok` lines and find the longest gap be
 A run is **invalid** if something other than the database went wrong. It's never deleted or hidden, but it has no lost writes and no downtime. These are all the reasons:
 
 1. The log is damaged. The first line isn't `start`, the last line isn't `end`, the last line has no newline, or a line isn't a JSON object with the fields from the table. Only `err`, `note` and `v` may be missing.
-2. The lines contradict each other. Every writer has a number from 1 to `settings.writers`. Its `n` goes 1, 2, 3, its `k` starts at 1 and never skips a number or goes back, and its `t` never goes down. Every `send` gets exactly one `ok` or `unknown`. Nothing is sent to a key again after an unknown write. All writing is over when the first `read` comes. A key is read at most once in each read, and only if it was written. There's one `start`, one `crash` at most, and one `crashed` at most, which doesn't come before `crash`.
+2. The lines contradict each other. Every writer has a number from 1 to `settings.writers`. Its `n` goes 1, 2, 3, its `k` starts at 1 and never skips a number or goes back, and its `t` never goes down. Every `send` gets exactly one `ok` or `unknown`. Nothing is sent to a key again after an unknown write. All writing is over when the first `read` comes. A key is read at most once in each read, and only if it was written. No read finds a write that was never sent to that key. There's one `start`, one `crash` at most, and one `crashed` at most, which doesn't come before `crash`.
 3. More than 3 seconds pass without a `beat`, counting from 0 until `end`, so the tool froze or lost its own network.
 4. `end` says `failed`, because the tool gave up.
 5. There's no `crash` line, or an `unknown` line comes before it.

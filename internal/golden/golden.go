@@ -177,8 +177,11 @@ func Cases() []Case {
 			s.text(1, 2, 1, core.Value(s.id, core.Write{W: 3, K: 1, N: 2}))
 			s.text(2, 2, 1, core.Value(s.id, core.Write{W: 3, K: 1, N: 2}))
 		}},
-		{"never-sent", "a well formed value that was never sent to this key counts as nothing", lost(1, core.Write{W: 2, K: 1, N: 1}, core.Write{W: 2, K: 1, N: 2}), func(s *scene) {
+		{"never-sent", "a read finds a write that the log never sent, so the log has a hole", invalid, func(s *scene) {
 			s.text(2, 2, 1, core.Value(s.id, core.Write{W: 2, K: 1, N: 9}))
+		}},
+		{"sent-elsewhere", "a read finds a write on a key that the log didn't send it to", invalid, func(s *scene) {
+			s.text(1, 2, 1, core.Value(s.id, core.Write{W: 2, K: 1, N: 4}))
 		}},
 		{"empty-value", "a key that is there but empty counts as nothing", lost(1, core.Write{W: 2, K: 1, N: 1}, core.Write{W: 2, K: 1, N: 2}), func(s *scene) {
 			s.text(2, 2, 1, "")

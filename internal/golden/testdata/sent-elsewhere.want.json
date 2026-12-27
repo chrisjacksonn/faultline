@@ -1,0 +1,12 @@
+{
+  "shows": "a read finds a write on a key that the log didn't send it to",
+  "outcome": "invalid",
+  "confirmed": 0,
+  "unknown": 0,
+  "lost": 0,
+  "lost_keys": 0,
+  "late": 0,
+  "downtime": 0,
+  "worst": 0,
+  "lost_writes": null
+}

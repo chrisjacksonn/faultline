@@ -67,7 +67,7 @@ type key struct {
 	ok     []int   // the ones that were confirmed
 	closed bool    // it had an unknown write, so nothing may be written to it again
 	read   [3]bool // whether read 1 and read 2 have a line for it
-	found  [3]int  // the write each read found, 0 for nothing that was sent
+	found  [3]int  // the write each read found, 0 if it's missing or damaged
 }
 
 // writer is everything the log says about one writer.
@@ -262,9 +262,11 @@ func (c *check) readBack() (read1, read2 int64) {
 		if r.V == nil {
 			continue
 		}
-		if n, ok := core.WriteOf(c.res.Run.ID, r.W, r.K, *r.V); ok && slices.Contains(k.writes, n) {
-			k.found[r.P] = n
+		n, ok := core.WriteOf(c.res.Run.ID, r.W, r.K, *r.V)
+		if ok && !slices.Contains(k.writes, n) {
+			c.invalid("key %d of writer %d holds write %d, but the log never sent that there", r.K, r.W, n)
 		}
+		k.found[r.P] = n
 	}
 	return read1, read2
 }
