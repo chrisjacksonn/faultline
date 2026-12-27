@@ -63,7 +63,7 @@ If the server goes away twice in one run, downtime is the longer outage and the 
 
 ## Breaking the tool itself
 
-Here the database is honest, and the tool gets broken in the middle of a crash. That may never look like lost data, and never add much more than a second of downtime.
+Here the database is honest, and the tool gets broken in the middle of a crash. That may never look like lost data.
 
 | What happened to the tool | What it said |
 |---|---|
@@ -72,12 +72,25 @@ Here the database is honest, and the tool gets broken in the middle of a crash. 
 | Frozen for 1.5 seconds | invalid, more than a second without a beat |
 | Frozen for 0.4 seconds | valid, 0 lost |
 | Its disk is full | invalid, the log is cut off, and the command says that there's no space left |
+| Its result can't be saved | the command says so and stops. The log is there, and the next start judges it |
 | Its own network is gone for half a second | valid, 0 lost |
 | Its own network is gone for 2 seconds, or for good | invalid, and never a database that didn't come back |
 
-The first three happen at three moments each: while warming up, during the outage and while reading back. The first five rows use the real command as a process of its own. The network is cut inside one run, because the command only checks its network on AWS.
+The first three happen at three moments each: while warming up, during the outage and while reading back. The first six rows use the real command as a process of its own. The network is cut inside one run, because the command only checks its network on AWS.
 
-A stall of less than a second goes unnoticed, and downtime can be wrong by as much. When the tool's own network stopped for half a second just as the server came back, an outage of 3.35 seconds was reported as 3.86. It can be twice as much if packets get lost, because the network only sends them again after a while: 0.27 seconds too long after a stall of 0.02, and 0.87 after one of 0.41. It ends at about a second, because a write gives up then.
+If the tool or its network stalls for less than a second, nobody notices, and the outage can look longer by as long as the stall was. When the tool's own network stopped for half a second just as the server came back, an outage of 3.35 seconds was reported as 3.86. It can be twice as much if packets get lost, because they're only sent again after a while: 0.27 seconds too long after a stall of 0.02, and 0.87 after one of 0.41. One stall can't cost much more than a second, because a write gives up then. Two of them in the same outage add up.
+
+## Killed databases
+
+Here the databases are real ones in containers, and `docker kill` ends them in the middle of a write. The right answer is read from the database itself, or known from what was sent.
+
+| What was killed | Confirmed | Lost |
+|---|---|---|
+| PostgreSQL 17 with `synchronous_commit=on`, 20 times | 2,043 to 2,581 | 0 |
+| PostgreSQL 17 with `synchronous_commit=off`, 20 times | 2,999 to 3,510 | 258 to 282, in 19 or 20 of the 20 kills |
+| A Redis 7 primary that got 500 more writes after its replica was promoted | 572 to 672 | exactly those 500 |
+
+Every time, the lost writes were the very ones missing from the table, or the very ones sent after the promotion. The numbers come from several rounds on one busy laptop. A faster computer writes more, so it also loses more: 888 of 7,058 on one of GitHub's.
 
 ## A second checker
 

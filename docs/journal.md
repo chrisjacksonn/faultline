@@ -459,3 +459,66 @@ own code for it. For MySQL, AWS says to stop all writing before exactly the kind
 that's tested here. The table said so next to the lost writes. The page didn't, so a loss
 would have looked like a broken promise. Both now get their words and numbers from the same
 code.
+
+### Twenty writers through the same door
+
+Taking turns spread out the attempts to log in, but not the answers. A server can keep all 20
+waiting and then let everybody in at the same moment. If it never answers a write after that,
+all of them are stuck for the same second, nobody is left to notice the new server, and the
+middle downtime comes out half a second too long. So until one writer is back, new connections
+are tried out one at a time. In tests with uneven login times, the extra half second became
+about 0.1.
+
+### Following our own guide, word for word
+
+The page about AWS has every command, from an empty account to an empty one again. Before
+anybody pays for it, one more test: follow it word for word on a pretend AWS, and type nothing
+that isn't on the page. It went wrong in 15 places. The worst was a batch that the server had
+turned down. It looked just like one that had started, so a whole night could have gone by with
+nothing running. The tool gave bad advice too. At a daily limit it said to run the same command
+again the next day, and by then the cleanup has deleted the server that it ran on.
+
+### Both checkers made the same mistake
+
+The second checker is there because two programs rarely make the same mistake. They did once.
+The design page says that reads count from 1. A log with a read 1 and a read 3 but no read 2
+breaks that, so nothing in it can be trusted. Both checkers only took it for a read that's
+missing. Comparing them showed nothing, because they agreed. It took a third one, written from
+the page once more, that followed the sentence to the letter.
+
+No real log has such a hole. But it shows what comparing two programs can't do. The logs with
+hand-worked answers have to cover the rest, and there are ten more of them now.
+
+### Good news about the wrong server
+
+A writer that's back tells the others, and they try at once. That news was trusted too far.
+An old server can wake up just as the new one takes over, and let in everybody who had asked
+it before. All of them had heard that a write works again. That was true for the new server,
+and they wrote to the old one, which never answered. They lost a whole second, all at the same
+moment, so the middle downtime came out up to 1.1 seconds too long.
+
+Now a writer goes by when it asked for its connection. If a write was confirmed on one that
+was asked for at the same time or earlier, it's good. If that only happened on newer ones, it
+gets closed. A second mistake went away with it: when a server came back for just one write,
+the old news kept the writers from acting on the next.
+
+### The replay hid what it was for
+
+The results page replays a crash, with a row for each writer, a line for the crash, and the
+lost writes in orange. The lost ones are usually the last ones before the crash. In a run of
+realistic length, that's where the line for the crash is, and it was drawn on top of them.
+Three lost writes showed up as nothing at all. Every test passed, because the numbers on the
+page were right. It took somebody looking at the picture. Now they're drawn over the line, and
+a test opens the page in a real browser and counts the pixels.
+
+### The test that broke its own alarm clock
+
+One test stops itself for a moment, to see whether a batch gets over a stall. A program that
+has stopped can't wake itself, so it starts a helper first that does it a second later. Then
+it stopped, woke up, and ended the helper. That works on a Mac. On Linux a program can run on
+for a moment after it has told itself to stop. Now and then that was long enough to end the
+helper first, and then it stopped for good.
+
+On GitHub's computers that part takes about a minute. This time it was still going after 22,
+when it was cut off. In a Linux container it hung in the third round. Now the test waits for
+the helper to finish, and 800 rounds in a row went through.

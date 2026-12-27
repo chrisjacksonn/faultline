@@ -91,15 +91,27 @@ func (s confirmingSession) Write(ctx context.Context, key, value string) error {
 }
 
 // crashOnce does one whole run and returns its result, together with the value of
-// every write that the checker calls lost. An invalid run says nothing about the
-// database, so like the faultline command it makes another one, with a new log.
+// every write that the checker calls lost. A run that a busy computer spoiled says
+// nothing about the database, so like the faultline command it makes another one,
+// with a new log.
 // fresh is asked every time, because a crash can leave its database unusable.
+//
+// A run that can't be judged can still have found confirmed writes gone, and its
+// log goes away with the test. So their number is said, and the Missing of the
+// result that's returned adds it up over all the runs before.
 func crashOnce(t *testing.T, run core.RunInfo, fresh func() (core.Target, core.Injector)) (core.Result, []string) {
 	t.Helper()
 	var res core.Result
 	var log string
+	missing, first := 0, run.ID
 	for try := 1; ; try++ {
+		// Another run needs keys of its own, because a write that got stuck in
+		// the one before can still arrive.
+		if try > 1 {
+			run.ID = fmt.Sprintf("%s-try%d", first, try)
+		}
 		target, injector := fresh()
+		waitUntilHealthy(t, target, run.Settings.GiveUp)
 		log = filepath.Join(t.TempDir(), "run.jsonl")
 		var err error
 		res, err = campaign.RunOnce(t.Context(), campaign.Job{Run: run, Target: target, Injector: injector, LogPath: log})
@@ -110,16 +122,21 @@ func crashOnce(t *testing.T, run core.RunInfo, fresh func() (core.Target, core.I
 		if err != nil {
 			why = err.Error()
 		}
+		if res.Missing > 0 {
+			why += fmt.Sprintf(" (%d confirmed writes were missing)", res.Missing)
+			missing += res.Missing
+		}
 		// An empty result means that the run never started. Docker's port forwarding
 		// on a Mac drops a connection now and then. Anything else, such as a database
-		// that got stuck, is an answer, and trying again would hide it.
-		again := res.Run.ID == "" || err == nil && res.Outcome == core.Invalid
+		// that got stuck or a log that contradicts itself, is an answer, and trying
+		// again would hide it.
+		again := res.Run.ID == "" || err == nil && res.Outcome == core.Invalid && busyComputer(res.Reason)
 		if !again || try == 3 {
 			t.Fatalf("try %d: %s", try, why)
 		}
 		t.Logf("try %d, so another run: %s", try, why)
-		time.Sleep(time.Second)
 	}
+	res.Missing = missing // a judged run has none of its own
 	// The result only lists the first 100 lost writes, so judge the log again.
 	file, err := os.Open(log + ".gz")
 	if err != nil {
@@ -135,6 +152,71 @@ func crashOnce(t *testing.T, run core.RunInfo, fresh func() (core.Target, core.I
 	}
 	slices.Sort(lost)
 	return res, lost
+}
+
+// busyComputer says whether a busy computer can be why a run is invalid: the tool
+// stalled, or a connection or the crash command failed. Every other reason would be
+// a bug.
+func busyComputer(reason string) bool {
+	return slices.ContainsFunc([]string{
+		"without a beat",
+		"for the log",
+		"a write failed before the crash",
+		"a write was unknown before the crash command",
+		"sending the crash command",
+	}, func(sign string) bool { return strings.Contains(reason, sign) })
+}
+
+// waitUntilHealthy waits as the faultline command does before each run. A server that
+// was just killed can take a minute to start again. If it never does, the run says why.
+func waitUntilHealthy(t *testing.T, target core.Target, patience time.Duration) {
+	ctx, cancel := context.WithTimeout(t.Context(), patience)
+	defer cancel()
+	for target.Healthy(ctx) != nil && ctx.Err() == nil {
+		time.Sleep(time.Second)
+	}
+}
+
+// slowRestart is a server that needs a while to start again after it was killed, the way
+// PostgreSQL in a container does. The first crash also spoils its run, as a busy
+// computer can.
+type slowRestart struct {
+	core.Target
+	core.Injector
+	needs  time.Duration
+	kills  int
+	killed time.Time
+}
+
+func (s *slowRestart) Healthy(ctx context.Context) error {
+	if s.kills > 0 && time.Since(s.killed) < s.needs {
+		return errors.New("the database system is starting up")
+	}
+	return s.Target.Healthy(ctx)
+}
+
+func (s *slowRestart) Fire(ctx context.Context) error {
+	s.kills, s.killed = s.kills+1, time.Now()
+	if s.kills == 1 {
+		return errors.New("the computer was too busy")
+	}
+	return s.Injector.Fire(ctx)
+}
+
+// TestKillsWaitForTheRestart has a run that's spoiled by the computer, so the kill tests
+// make another one. By then the server has been killed. On a busy Mac PostgreSQL took
+// 4 to 57 seconds until it confirmed writes again. The faultline command waits for
+// that before the next run, and so should these tests. The clock is a pretend one.
+func TestKillsWaitForTheRestart(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		db := fake.NewDB(fake.Faults{}, 1)
+		server := &slowRestart{Target: db, Injector: db.Injector(), needs: 10 * time.Second}
+		batch := core.Batch{Target: "fake", Setup: "default", Crash: core.Failover, Count: 1, Settings: killSettings()}
+		_, lost := crashOnce(t, batch.Run(1, "test"), func() (core.Target, core.Injector) { return server, server })
+		if len(lost) != 0 || server.kills != 2 {
+			t.Errorf("an honest database lost %d writes in crash number %d, want none in number 2", len(lost), server.kills)
+		}
+	})
 }
 
 // killedPostgres is PostgreSQL 17 in a container that gets docker kill.
@@ -281,7 +363,8 @@ func keyAndNumber(t *testing.T, value string) (string, int) {
 // killTwentyTimes does 20 runs on a few containers side by side, and checks in
 // each of them that the checker finds exactly the writes that are gone. The line
 // it prints counts the runs that were judged, which is fewer than 20 if it failed.
-func killTwentyTimes(t *testing.T, name string, wrap func(killedPostgres, core.Target) core.Target) (confirmed, lost, lossy int) {
+// missing is what was gone in runs that couldn't be judged.
+func killTwentyTimes(t *testing.T, name string, wrap func(killedPostgres, core.Target) core.Target) (confirmed, lost, lossy, missing int) {
 	const kills, containers = 20, 2
 	var mu sync.Mutex
 	judged := 0
@@ -317,6 +400,7 @@ func killTwentyTimes(t *testing.T, name string, wrap func(killedPostgres, core.T
 					t.Logf("seed %2d: killed after %s more, %d confirmed, %d lost, down for %s", seed, delay.Round(time.Millisecond), res.Confirmed, res.Judged.Lost, time.Duration(res.Judged.Downtime).Round(100*time.Millisecond))
 					mu.Lock()
 					judged++
+					missing += res.Missing
 					confirmed += res.Confirmed
 					lost += res.Judged.Lost
 					if res.Judged.Lost > 0 {
@@ -327,18 +411,22 @@ func killTwentyTimes(t *testing.T, name string, wrap func(killedPostgres, core.T
 			})
 		}
 	})
-	fmt.Printf("calibration: PostgreSQL %s, %d kills: %d confirmed writes, %d lost, in %d of the kills\n", name, judged, confirmed, lost, lossy)
-	return confirmed, lost, lossy
+	also := ""
+	if missing > 0 {
+		also = fmt.Sprintf(", and %d more were missing in runs that couldn't be judged", missing)
+	}
+	fmt.Printf("calibration: PostgreSQL %s, %d kills: %d confirmed writes, %d lost, in %d of the kills%s\n", name, judged, confirmed, lost, lossy, also)
+	return confirmed, lost, lossy, missing
 }
 
 // With synchronous_commit on, PostgreSQL has a write on disk before it confirms
-// it, so no kill may lose one.
+// it, so no kill may lose one, not even in a run that couldn't be judged.
 func TestKillsWithSynchronousCommit(t *testing.T) {
-	confirmed, lost, _ := killTwentyTimes(t, "synchronous_commit=on", func(_ killedPostgres, target core.Target) core.Target {
+	confirmed, lost, _, missing := killTwentyTimes(t, "synchronous_commit=on", func(_ killedPostgres, target core.Target) core.Target {
 		return target
 	})
-	if confirmed == 0 || lost != 0 {
-		t.Errorf("%d of %d confirmed writes were lost, want none", lost, confirmed)
+	if confirmed == 0 || lost != 0 || missing != 0 {
+		t.Errorf("%d of %d confirmed writes were lost, and %d were missing in runs that couldn't be judged, want none", lost, confirmed, missing)
 	}
 }
 
@@ -381,7 +469,7 @@ func (a asyncCommits) SetUp(ctx context.Context) error {
 // the checker has to see it. One kill can land just after PostgreSQL wrote
 // everything out, so not every one of the 20 has to lose something.
 func TestKillsWithoutSynchronousCommit(t *testing.T) {
-	_, lost, lossy := killTwentyTimes(t, "synchronous_commit=off", func(p killedPostgres, target core.Target) core.Target {
+	_, lost, lossy, _ := killTwentyTimes(t, "synchronous_commit=off", func(p killedPostgres, target core.Target) core.Target {
 		return asyncCommits{target, p}
 	})
 	if lost == 0 || lossy < 10 {
@@ -419,8 +507,12 @@ func startRedisPair(t *testing.T) redisPair {
 		out, _ := r.replica.TryExec("redis-cli", "cluster", "replicate", id)
 		return strings.TrimSpace(out) == "OK"
 	})
+	// Both nodes, because Healthy asks both and the replica can be a moment behind.
+	up := func(node *dockertest.Container) bool {
+		return strings.Contains(node.Exec("redis-cli", "cluster", "info"), "cluster_state:ok")
+	}
 	r.until("the cluster is up", func() bool {
-		return strings.Contains(r.primary.Exec("redis-cli", "cluster", "info"), "cluster_state:ok") &&
+		return up(r.primary) && up(r.replica) &&
 			strings.Contains(r.replica.Exec("redis-cli", "info", "replication"), "master_link_status:up")
 	})
 	return r
@@ -714,7 +806,7 @@ func (s *stallsOnce) Fire(ctx context.Context) error {
 	s.once.Do(func() {
 		me := syscall.Getpid()
 		// It wakes this process a few times, in case the first one comes too early.
-		wake := exec.Command("sh", "-c", `for i in 1 2 3 4; do sleep 1.5; kill -CONT "$0"; done`, strconv.Itoa(me))
+		wake := exec.Command("sh", "-c", `for i in 1 2 3; do sleep 1.5; kill -CONT "$0"; done`, strconv.Itoa(me))
 		if err := wake.Start(); err != nil {
 			s.t.Error(err)
 			return
@@ -722,8 +814,11 @@ func (s *stallsOnce) Fire(ctx context.Context) error {
 		if err := syscall.Kill(me, syscall.SIGSTOP); err != nil {
 			s.t.Error(err)
 		}
-		_ = wake.Process.Kill()
-		_ = wake.Wait()
+		// On Linux this line can run before the process has stopped. So let it finish
+		// by itself: without it, nobody would ever wake this process again.
+		if err := wake.Wait(); err != nil {
+			s.t.Error(err)
+		}
 	})
 	return s.Injector.Fire(ctx)
 }

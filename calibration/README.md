@@ -6,10 +6,13 @@ Tests whose right answer is known before the tool gives its own. [docs/calibrati
 |---|---|---|
 | `bugs_test.go` | a pretend database, the log, or the tool's own network, in 22 ways | from what was planted |
 | `outages_test.go` | a pretend server that goes away for an exact time | from the script it follows |
-| `breakthetool_test.go` | the tool: killed, stopped, frozen, its disk full, its network cut | the database is honest, so nothing may ever be lost |
+| `backtwice_test.go`, `handover_test.go`, `leftopen_test.go` | a server that comes back for one write, or an old one that wakes up next to the new one | from the script it follows |
+| `busyserver_test.go`, `slowwrite_test.go` | a server that needs long for logins or writes | from the script it follows |
+| `breakthetool_test.go`, `unsaved_test.go` | the tool: killed, stopped, frozen, its disk full, its network cut, a result it can't save | the database is honest, so nothing may ever be lost |
+| `lostpackets_test.go` | the tool's own network, which loses packets for a moment | from how long Linux waits before it sends them again |
 | `kills_test.go` | real databases in containers, with `docker kill` | from the database itself, or from what was sent |
 
-The other test files each hold one rule that these four don't reach, such as when everything is read a third time. The comment on each test says which.
+The files that aren't in the table each guard a rule that its rows don't reach, such as when everything is read a third time. The comment on each test says which.
 
 ## What it must do
 
@@ -22,7 +25,7 @@ The other test files each hold one rule that these four don't reach, such as whe
 
 `make check` runs everything except the containers. Those need `make docker-test PKG=./calibration/...`. Filling a disk only works on a Mac, so that test skips itself elsewhere. To see how many writes each test with real databases confirmed and lost, put `GOFLAGS=-v` in front.
 
-A busy computer can stall for more than a second, which makes a run invalid. The tests with containers then log why and make another run, as the `faultline` command does. After three tries they fail.
+A busy computer can stall for more than a second, or lose a connection, which makes a run invalid. The tests with containers then log why and make another run, with a run ID and keys of its own, once the database is healthy again, as the `faultline` command does. After three tries they fail. A run that's invalid for any other reason, such as a log that contradicts itself, fails them at once. Such a run can still have found confirmed writes gone. The tests then say how many, but they don't keep its log, and with `synchronous_commit=on` that fails the test.
 
 ## What only a real account can show
 

@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -65,6 +66,15 @@ func start(t *testing.T, binary, out string) *command {
 // running then, or there's nothing left to break.
 func (c *command) waitFor(t *testing.T, file func() string, text string) {
 	t.Helper()
+	if !c.shows(t, file, text) {
+		t.Fatalf("the command ended before %s showed up in %s:\n%s", text, filepath.Base(file()), c.output.String())
+	}
+}
+
+// shows waits until the file holds the text, and says false if the command ended
+// without that.
+func (c *command) shows(t *testing.T, file func() string, text string) bool {
+	t.Helper()
 	deadline := time.After(time.Minute)
 	there := func() bool {
 		b, _ := os.ReadFile(file())
@@ -74,14 +84,29 @@ func (c *command) waitFor(t *testing.T, file func() string, text string) {
 		select {
 		case <-c.ended:
 			// It can write the text and end between the last look and now.
-			if there() {
-				return
-			}
-			t.Fatalf("the command ended before %s showed up in %s:\n%s", text, filepath.Base(file()), c.output.String())
+			return there()
 		case <-deadline:
 			t.Fatalf("no %s in %s after a minute", text, filepath.Base(file()))
 		case <-time.After(5 * time.Millisecond):
 		}
+	}
+	return true
+}
+
+// startUntil starts the command and waits until its first run has logged the
+// line. On a very busy computer that run can end before it gets there, and then
+// there's nothing to break, so it starts over.
+func startUntil(t *testing.T, binary, line string) *command {
+	t.Helper()
+	for try := 1; ; try++ {
+		c := start(t, binary, t.TempDir())
+		if c.shows(t, c.log, line) {
+			return c
+		}
+		if try == 3 {
+			t.Fatalf("no first run got as far as %s:\n%s", line, c.output.String())
+		}
+		t.Logf("try %d never got as far as %s, so another:\n%s", try, line, c.output.String())
 	}
 }
 
@@ -168,6 +193,78 @@ func TestBreakTheTool(t *testing.T) {
 	})
 }
 
+// busyOnce is the faultline command on a computer that's too busy during the first run:
+// it leaves the log and the result of a run that the tool gave up on. From then on it's
+// the real command. $5 is the --out folder.
+const busyOnce = `#!/bin/sh
+if mkdir "$0.first" 2>/dev/null; then
+	mkdir -p "$5/logs" "$5/results/fake"
+	mv "$0.json" "$5/results/fake/fake-default-failover-0001-first.json"
+	mv "$0.jsonl" "$5/logs/fake-default-failover-0001-first.jsonl"
+	exec sleep %d
+fi
+exec "%s" "$@"
+`
+
+// TestOneStallIsNoFailure breaks the tool while it reads back, on a computer that held
+// up the first run's log for a second. The tool gives up on such a run. That's right, so
+// the tests have to make another run and not fail. If it happens while warming up, there
+// is nothing to read back. If it's later, the tool has a quick look and is done.
+func TestOneStallIsNoFailure(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	binary := filepath.Join(dir, "faultline")
+	if out, err := exec.Command("go", "build", "-o", binary, "../cmd/faultline").CombinedOutput(); err != nil {
+		t.Fatalf("building faultline: %v\n%s", err, out)
+	}
+	value := core.Value("fake-default-failover-0001-first", core.Write{W: 1, K: 1, N: 1})
+	const (
+		start = `{"t":0,"e":"start","run":{"id":"fake-default-failover-0001-first","settings":{"writers":1,"reread":500000000}}}
+{"t":1000000,"e":"send","w":1,"k":1,"n":1}
+{"t":2000000,"e":"ok","w":1,"k":1,"n":1}
+{"t":900000000,"e":"beat"}
+`
+		look = `{"t":950000000,"e":"crash"}
+{"t":1700000000,"e":"read","p":1,"w":1,"k":1,"v":"%s"}
+`
+		end = `{"t":1800000000,"e":"end","s":"failed","err":"writer 1 waited 1.1 seconds for the log between two confirmed writes, and that would count as downtime"}
+`
+	)
+	for _, first := range []struct {
+		when, log string
+		goesOn    int // seconds, in which the real command would make another run
+	}{
+		{"warming up", start + end, 0},
+		{"outage", start + fmt.Sprintf(look, value) + end, 30},
+	} {
+		for name, breakIt := range map[string]func(t *testing.T, binary, line string){
+			"SIGKILL": killed, "SIGTERM": asked, "frozen": frozenTooLong,
+		} {
+			t.Run(first.when+"/"+name, func(t *testing.T) {
+				t.Parallel()
+				res, _ := checker.Check(strings.NewReader(first.log))
+				if !again(1, res) {
+					t.Fatalf("the first run is %s (%s), which has nothing to do with a busy computer", res.Outcome, res.Reason)
+				}
+				result, err := json.Marshal(res)
+				if err != nil {
+					t.Fatal(err)
+				}
+				busy := filepath.Join(dir, first.when+" "+name)
+				for path, holds := range map[string][]byte{
+					busy + ".jsonl": []byte(first.log), busy + ".json": result,
+					busy: fmt.Appendf(nil, busyOnce, first.goesOn, binary),
+				} {
+					if err := os.WriteFile(path, holds, 0o755); err != nil {
+						t.Fatal(err)
+					}
+				}
+				breakIt(t, busy, `"e":"read"`)
+			})
+		}
+	}
+}
+
 // The same command again has to keep the killed run as invalid, under its own
 // number, and still get the good run it was asked for.
 func carryOn(t *testing.T, binary, out string) {
@@ -221,12 +318,18 @@ func stoppedShort(t *testing.T, res core.Result) {
 // killed kills the command with no warning. It can't write another line, so the
 // log stops in the middle.
 func killed(t *testing.T, binary, line string) {
-	c := start(t, binary, t.TempDir())
-	c.waitFor(t, c.log, line)
-	if err := c.Process.Kill(); err != nil {
-		t.Fatal(err)
+	var c *command
+	for try := 1; ; try++ {
+		c = startUntil(t, binary, line)
+		if err := c.Process.Kill(); err != nil {
+			t.Fatal(err)
+		}
+		c.finish(t)
+		// A run that has a result ended by itself, before it could be killed.
+		if c.result() == "the result" || !again(try, readResultFile(t, c.result())) {
+			break
+		}
 	}
-	c.finish(t)
 	res := checkLog(t, c.log())
 	noAnswer(t, res)
 	stoppedShort(t, res)
@@ -246,8 +349,7 @@ func again(try int, res core.Result) bool {
 // save it.
 func asked(t *testing.T, binary, line string) {
 	for try := 1; ; try++ {
-		c := start(t, binary, t.TempDir())
-		c.waitFor(t, c.log, line)
+		c := startUntil(t, binary, line)
 		if err := c.Process.Signal(syscall.SIGTERM); err != nil {
 			t.Fatal(err)
 		}
@@ -264,9 +366,8 @@ func asked(t *testing.T, binary, line string) {
 
 // freeze stops the whole process, the way a stuck server or a paused virtual
 // machine would, and lets it go on.
-func (c *command) freeze(t *testing.T, line string, d time.Duration) {
+func (c *command) freeze(t *testing.T, d time.Duration) {
 	t.Helper()
-	c.waitFor(t, c.log, line)
 	if err := c.Process.Signal(syscall.SIGSTOP); err != nil {
 		t.Fatal(err)
 	}
@@ -277,23 +378,31 @@ func (c *command) freeze(t *testing.T, line string, d time.Duration) {
 }
 
 func frozenTooLong(t *testing.T, binary, line string) {
-	c := start(t, binary, t.TempDir())
-	c.freeze(t, line, 1500*time.Millisecond)
-	// The command goes on to another run, because this one doesn't count, so
-	// there's no need to wait for it to end.
-	c.waitFor(t, c.result, `"outcome"`)
-	res := readResultFile(t, c.result())
-	// A write that was waiting during the freeze can time out, and before the crash
-	// that alone ends the run. The freeze is still the reason that gets reported.
-	noAnswer(t, res, "without a beat")
+	for try := 1; ; try++ {
+		c := startUntil(t, binary, line)
+		c.freeze(t, 1500*time.Millisecond)
+		// The command goes on to another run, because this one doesn't count, so
+		// there's no need to wait for it to end.
+		c.waitFor(t, c.result, `"outcome"`)
+		res := readResultFile(t, c.result())
+		// "Without a beat" is what the freeze should lead to. Any other sign of a busy
+		// computer means that the run had ended before it was frozen.
+		if !strings.Contains(res.Reason, "without a beat") && again(try, res) {
+			continue
+		}
+		// A write that was waiting during the freeze can time out, and before the crash
+		// that alone ends the run. The freeze is still the reason that gets reported.
+		noAnswer(t, res, "without a beat")
+		return
+	}
 }
 
 // A freeze this short leaves no gap of a second between two beats, so the run
 // still counts.
 func frozenBriefly(t *testing.T, binary string) {
 	for try := 1; ; try++ {
-		c := start(t, binary, t.TempDir())
-		c.freeze(t, `"e":"crash"`, 400*time.Millisecond)
+		c := startUntil(t, binary, `"e":"crash"`)
+		c.freeze(t, 400*time.Millisecond)
 		c.waitFor(t, c.result, `"outcome"`)
 		res := readResultFile(t, c.result())
 		if again(try, res) {
