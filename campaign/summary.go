@@ -30,7 +30,10 @@ func (c *campaign) summary(ctx context.Context, all []*batch, stopped error) err
 			stuck, invalid, unclear = stuck+row.Stuck, invalid+row.Invalid, unclear+row.Unclear
 		}
 	}
-	found := lostIn(lost, valid)
+	found := "no valid crashes" // "0 lost" of none would sound like good news
+	if valid > 0 {
+		found = lostIn(lost, valid)
+	}
 	if stuck > 0 {
 		found += fmt.Sprintf(", %d stuck", stuck)
 	}

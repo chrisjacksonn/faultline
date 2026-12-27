@@ -67,7 +67,8 @@ func (tr *trouble) Fire(ctx context.Context) error {
 
 func (tr *trouble) Proof(ctx context.Context) (string, error) { return tr.crash.Proof(ctx) }
 
-// crashes runs a batch of small runs against tr, in a new folder.
+// crashes runs a batch of small runs against tr, in a new folder. It returns what
+// was printed on the way.
 func (tr *trouble) crashes(ctx context.Context, t *testing.T, count int) (*batch, string, error) {
 	t.Helper()
 	settings := core.Quick()

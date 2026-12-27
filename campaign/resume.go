@@ -59,6 +59,11 @@ func (o *batch) load(out string) error {
 		if err != nil {
 			return fmt.Errorf("reading the result %s: %w", e.Name(), err)
 		}
+		// Downtimes can only be compared between runs that waited and gave up the
+		// same way, so a changed plan needs a folder of its own.
+		if res.Outcome != core.Invalid && res.Run.Settings != o.Settings {
+			return fmt.Errorf("%s was run with other settings than these, so use another --out", res.Run.ID)
+		}
 		o.add(n, res)
 	}
 	return o.judgeKilled()

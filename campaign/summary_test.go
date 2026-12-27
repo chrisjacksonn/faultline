@@ -2,6 +2,7 @@ package campaign
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -89,4 +90,19 @@ func TestMaxUSDCountsEarlierRuns(t *testing.T) {
 			t.Errorf("%d crashes, want 2 in all", len(logs))
 		}
 	})
+}
+
+func TestNoneLostOfNoneIsNotSaid(t *testing.T) {
+	t.Parallel()
+	c := &campaign{out: "runs"}
+	b := &batch{Batch: core.Batch{Count: 1}, done: []core.Result{{Outcome: core.Invalid, Missing: 4}}}
+	got := c.summary(t.Context(), []*batch{b}, errors.New("it broke")).Error()
+	for _, want := range []string{"stopped because it broke", "0 of 1 crashes are done (no valid crashes, 1 invalid run)", "missing in 1 run"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("%q doesn't say %q", got, want)
+		}
+	}
+	if strings.Contains(got, "0 lost") {
+		t.Errorf("%q says nothing was lost", got)
+	}
 }

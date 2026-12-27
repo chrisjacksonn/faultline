@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"testing/synctest"
 
@@ -56,6 +57,22 @@ func TestCarriesOnWhereItStopped(t *testing.T) {
 		got := resultsIn(t, out, "fake-default-failover")
 		if len(got) != 2 || got["fake-default-failover-0001"].Outcome != core.Valid || got["fake-default-failover-0002"].Outcome != core.Valid {
 			t.Errorf("got %d results, want runs 1 and 2, both valid", len(got))
+		}
+	})
+}
+
+func TestOtherSettingsNeedAnotherFolder(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		out := t.TempDir()
+		first := planFile(t, `{"batches": [{"settings": {"writers": 2, "rate": 40}}]}`)
+		changed := planFile(t, `{"batches": [{"count": 2, "settings": {"writers": 3, "rate": 40}}]}`)
+		if code, _, errs := cli(t.Context(), pretend(), "run", "--plan", first, "--out", out); code != 0 {
+			t.Fatal(errs)
+		}
+		code, _, errs := cli(t.Context(), pretend(), "run", "--plan", changed, "--out", out)
+		if code != 1 || !strings.Contains(errs, "other settings") || len(resultsIn(t, out, "fake-default-failover")) != 1 {
+			t.Errorf("got %d and %q", code, errs)
 		}
 	})
 }
