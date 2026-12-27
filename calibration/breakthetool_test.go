@@ -68,12 +68,17 @@ func start(t *testing.T, binary, out string) *command {
 func (c *command) waitFor(t *testing.T, file, text string) {
 	t.Helper()
 	deadline := time.After(time.Minute)
-	for {
-		if b, _ := os.ReadFile(file); bytes.Contains(b, []byte(text)) {
-			return
-		}
+	there := func() bool {
+		b, _ := os.ReadFile(file)
+		return bytes.Contains(b, []byte(text))
+	}
+	for !there() {
 		select {
 		case <-c.ended:
+			// It can write the text and end between the last look and now.
+			if there() {
+				return
+			}
 			t.Fatalf("the command ended before %s showed up in %s:\n%s", text, filepath.Base(file), c.output.String())
 		case <-deadline:
 			t.Fatalf("no %s in %s after a minute", text, filepath.Base(file))
