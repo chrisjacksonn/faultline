@@ -1,0 +1,44 @@
+# Go
+/bin/
+/faultline
+*.exe
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+*.prof
+coverage.*
+go.work
+go.work.sum
+
+# Terraform (.terraform.lock.hcl is meant to be committed)
+**/.terraform/*
+*.tfstate
+*.tfstate.*
+*.tfplan
+tfplan
+*.tfvars
+*.tfvars.json
+crash.log
+crash.*.log
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+.terraform.tfstate.lock.info
+.terraformrc
+terraform.rc
+
+# Keys and local settings
+.env
+.env.*
+*.pem
+
+# Raw crash logs go out as a GitHub release, so only summaries live in the repo
+/logs/
+*.gz
+*.zst
+
+# macOS
+.DS_Store
