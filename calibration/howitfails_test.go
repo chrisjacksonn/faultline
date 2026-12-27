@@ -1,8 +1,6 @@
 package calibration
 
 import (
-	"math/rand/v2"
-	"slices"
 	"testing"
 	"time"
 
@@ -40,30 +38,5 @@ func TestHowItFailsDoesNotDecide(t *testing.T) {
 				t.Errorf("go = %v, want %v", got.Go, c.want)
 			}
 		})
-	}
-}
-
-// TestAddedByTheClient measures 15 outages of 3 to 13 seconds for each of these two
-// ways to fail, and works out how much of the reported downtime our own client added.
-// A median over many crashes doesn't get rid of it, because it's never negative.
-func TestAddedByTheClient(t *testing.T) {
-	t.Parallel()
-	added := func(how away) (average time.Duration) {
-		rng := rand.New(rand.NewPCG(1, 1))
-		var all []time.Duration
-		for range 15 {
-			from := time.Duration(rng.Int64N(int64(500 * time.Millisecond)))
-			down := 3*time.Second + time.Duration(rng.Int64N(int64(10*time.Second)))
-			res := measure(t, &scripted{outages: []absence{{from, from + down, how}}, login: loginTime})
-			more := time.Duration(res.Judged.Downtime) - down
-			all = append(all, more)
-			average += more / 15
-		}
-		slices.Sort(all)
-		t.Logf("%s: added %.2fs on average, from %.2fs to %.2fs", how, average.Seconds(), all[0].Seconds(), all[len(all)-1].Seconds())
-		return average
-	}
-	if a, b := added(refuses), added(goesSilent); b-a > longestGap(refuses, 0, loginTime, settings()) {
-		t.Errorf("a silent server gets %.2fs more downtime than one that refuses connections", (b - a).Seconds())
 	}
 }

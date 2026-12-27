@@ -39,6 +39,19 @@ func TestPageCounts(t *testing.T) {
 	})
 }
 
+// kills_test.go is the only file here with real databases, and the page has its results too.
+func TestPageHasTheKills(t *testing.T) {
+	page, err := os.ReadFile("../docs/calibration.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, what := range []string{"docker kill", "synchronous_commit", "Redis"} {
+		if !strings.Contains(string(page), what) {
+			t.Errorf("docs/calibration.md says nothing about %s", what)
+		}
+	}
+}
+
 // TestPagesCountTheBugs compares the number of planted bugs with the pages that say
 // how many there are, and with the rows of the published table.
 func TestPagesCountTheBugs(t *testing.T) {

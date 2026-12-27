@@ -107,8 +107,39 @@ func (s confirmingSession) Write(ctx context.Context, key, value string) error {
 // the runs before.
 func crashOnce(t *testing.T, run core.RunInfo, fresh func() (core.Target, core.Injector)) (core.Result, []string) {
 	t.Helper()
-	var res core.Result
-	var log string
+	res, log, err := runUntilJudged(t, run, fresh)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The result only lists the first 100 lost writes, so judge the log again.
+	file, err := os.Open(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	_, verdicts := checker.Check(file)
+	var lost []string
+	var writes strings.Builder
+	for _, v := range verdicts {
+		fmt.Fprintln(&writes, v.W, v.K, v.N, v.Class)
+		if v.Class == checker.Lost {
+			lost = append(lost, core.Value(res.Run.ID, v.Write))
+		}
+	}
+	// The second checker has to say the same about every write.
+	if python, err := exec.LookPath("python3"); err == nil {
+		out, err := exec.Command(python, "../crosscheck/check.py", "--writes", log).Output()
+		if err != nil || string(out) != writes.String() {
+			t.Errorf("the two checkers disagree about this run (%v)", err)
+		}
+	}
+	slices.Sort(lost)
+	return res, lost
+}
+
+// runUntilJudged makes up to three runs until one can be judged, and returns its log too.
+func runUntilJudged(t *testing.T, run core.RunInfo, fresh func() (core.Target, core.Injector)) (core.Result, string, error) {
+	t.Helper()
 	missing, first := 0, run.ID
 	for try := 1; ; try++ {
 		// Another run needs keys of its own, because a write that got stuck in
@@ -119,20 +150,23 @@ func crashOnce(t *testing.T, run core.RunInfo, fresh func() (core.Target, core.I
 		target, injector := fresh()
 		promised := &confirmations{Target: target}
 		waitUntilHealthy(t, target, run.Settings.GiveUp)
-		log = filepath.Join(t.TempDir(), "run.jsonl")
-		var err error
-		res, err = campaign.RunOnce(t.Context(), campaign.Job{Run: run, Target: promised, Injector: injector, LogPath: log})
+		log := filepath.Join(t.TempDir(), "run.jsonl")
+		res, err := campaign.RunOnce(t.Context(), campaign.Job{Run: run, Target: promised, Injector: injector, LogPath: log})
 		if err == nil && res.Outcome == core.Valid {
-			break
+			res.Missing = missing // a judged run has none of its own
+			return res, log + ".gz", nil
 		}
 		why := fmt.Sprintf("the run is %s: %s", res.Outcome, res.Reason)
 		if err != nil {
 			why = err.Error()
 		}
 		if len(promised.values) > 0 {
+			lost, err := lookAgain(t, target, promised.values, run.Settings.GiveUp)
+			if err != nil {
+				return res, "", fmt.Errorf("try %d: %s, and nobody can see what it lost: %w", try, why, err)
+			}
 			// The tool's number only covers as far as its own read got.
-			n := max(res.Missing, len(lookAgain(t, target, promised.values, run.Settings.GiveUp)))
-			if n > 0 {
+			if n := max(res.Missing, len(lost)); n > 0 {
 				why += fmt.Sprintf(" (%d confirmed writes were missing)", n)
 				missing += n
 			}
@@ -144,40 +178,14 @@ func crashOnce(t *testing.T, run core.RunInfo, fresh func() (core.Target, core.I
 		_, noLog := os.Stat(log)
 		again := res.Outcome == "" && errors.Is(noLog, os.ErrNotExist) || err == nil && res.Outcome == core.Invalid && busyComputer(res.Reason)
 		if !again || try == 3 {
-			t.Fatalf("try %d: %s", try, why)
+			return res, "", fmt.Errorf("try %d: %s", try, why)
 		}
 		t.Logf("try %d, so another run: %s", try, why)
 	}
-	res.Missing = missing // a judged run has none of its own
-	// The result only lists the first 100 lost writes, so judge the log again.
-	file, err := os.Open(log + ".gz")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer file.Close()
-	_, verdicts := checker.Check(file)
-	var lost []string
-	var writes strings.Builder
-	for _, v := range verdicts {
-		fmt.Fprintln(&writes, v.W, v.K, v.N, v.Class)
-		if v.Class == checker.Lost {
-			lost = append(lost, core.Value(run.ID, v.Write))
-		}
-	}
-	// The second checker has to say the same about every write.
-	if python, err := exec.LookPath("python3"); err == nil {
-		out, err := exec.Command(python, "../crosscheck/check.py", "--writes", log+".gz").Output()
-		if err != nil || string(out) != writes.String() {
-			t.Errorf("the two checkers disagree about this run (%v)", err)
-		}
-	}
-	slices.Sort(lost)
-	return res, lost
 }
 
 // lookAgain waits for the server and returns the confirmed writes it no longer has.
-// If it can't be read at all, nobody knows whether it lost any, so the test fails.
-func lookAgain(t *testing.T, target core.Target, confirmed []string, patience time.Duration) []string {
+func lookAgain(t *testing.T, target core.Target, confirmed []string, patience time.Duration) ([]string, error) {
 	waitUntilHealthy(t, target, patience)
 	var keys []string
 	for _, v := range confirmed {
@@ -191,11 +199,10 @@ func lookAgain(t *testing.T, target core.Target, confirmed []string, patience ti
 	for {
 		holds, err := target.ReadBack(ctx, keys)
 		if err == nil {
-			return gone(t, holds, confirmed)
+			return gone(t, holds, confirmed), nil
 		}
 		if ctx.Err() != nil {
-			t.Errorf("can't read the database back, to see what a spoiled run lost: %v", err)
-			return nil
+			return nil, err
 		}
 		time.Sleep(time.Second)
 	}

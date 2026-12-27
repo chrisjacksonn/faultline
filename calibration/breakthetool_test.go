@@ -250,10 +250,11 @@ fi
 exec "%s" "$@"
 `
 
-// TestOneStallIsNoFailure breaks the tool while it reads back, on a computer that held
-// up the first run's log for a second. The tool gives up on such a run. That's right, so
-// the tests have to make another run and not fail. If it happens while warming up, there
-// is nothing to read back. If it's later, the tool has a quick look and is done.
+// TestOneStallIsNoFailure breaks the tool while it reads back, or fills its disk, on a
+// computer that held up the first run's log for a second. The tool gives up on such a
+// run. That's right, so the tests have to make another run and not fail. If it happens
+// while warming up, there is nothing to read back. If it's later, the tool has a quick
+// look and is done.
 func TestOneStallIsNoFailure(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -283,7 +284,12 @@ func TestOneStallIsNoFailure(t *testing.T) {
 	} {
 		for name, breakIt := range map[string]func(t *testing.T, binary, line string){
 			"SIGKILL": killed, "SIGTERM": asked, "frozen": frozenTooLong,
+			"full disk": func(t *testing.T, binary, _ string) { fullDisk(t, binary) },
 		} {
+			// A full disk doesn't wait for the reading back, so one first run is enough.
+			if name == "full disk" && first.goesOn > 0 {
+				continue
+			}
 			t.Run(first.when+"/"+name, func(t *testing.T) {
 				t.Parallel()
 				res, _ := checker.Check(strings.NewReader(first.log))

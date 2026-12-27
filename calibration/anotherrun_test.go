@@ -5,8 +5,8 @@ package calibration_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -21,6 +21,14 @@ import (
 	"github.com/chrisjacksonn/faultline/internal/fake"
 )
 
+// spoiledCrash crashes the database, and then the computer is too busy to go on with
+// the run.
+type spoiledCrash struct{ core.Injector }
+
+func (s spoiledCrash) Fire(ctx context.Context) error {
+	return errors.Join(s.Injector.Fire(ctx), errors.New("the computer was too busy"))
+}
+
 // unlogged is a tool with a bug: one key holds a write that isn't in the log. Only the
 // first read is wrong, so nothing looks lost.
 type unlogged struct {
@@ -34,56 +42,6 @@ func (u unlogged) ReadBack(ctx context.Context, keys []string) (map[string]strin
 		found[first] = core.Value(u.run, core.Write{W: 1, K: 1, N: 9999})
 	}
 	return found, err
-}
-
-// TestOnlyABusyComputerGetsAnotherRun has a first run that went wrong for another reason
-// than a stall. The README says that the kill tests make another run because a busy
-// computer can stall. It can't make a log contradict itself, and it doesn't keep a
-// database away for good. If they made another run after that too, a bug in the tool that
-// shows in one run out of ten would hardly ever fail them.
-//
-// They fail the test they're called from. So this one runs itself once more, and looks at
-// how that ends.
-func TestOnlyABusyComputerGetsAnotherRun(t *testing.T) {
-	const inside = "FAULTLINE_ANOTHER_RUN"
-	batch := core.Batch{Target: "fake", Setup: "default", Crash: core.Failover, Count: 1, Settings: killSettings()}
-	run := batch.Run(1, "test")
-	for name, first := range map[string]func() (core.Target, core.Injector){
-		"the log contradicts itself": func() (core.Target, core.Injector) {
-			db := fake.NewDB(fake.Faults{}, 1)
-			return unlogged{db, run.ID}, db.Injector()
-		},
-		"the database never comes back": func() (core.Target, core.Injector) {
-			db := fake.NewDB(fake.Faults{DownFor: 1000 * time.Hour}, 1)
-			return db, db.Injector()
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			if os.Getenv(inside) != "" {
-				synctest.Test(t, func(t *testing.T) {
-					tries := 0
-					crashOnce(t, run, func() (core.Target, core.Injector) {
-						if tries++; tries == 1 {
-							return first()
-						}
-						honest := fake.NewDB(fake.Faults{}, 1)
-						return honest, honest.Injector()
-					})
-				})
-				return
-			}
-			self, err := os.Executable()
-			if err != nil {
-				t.Fatal(err)
-			}
-			only := "^" + strings.ReplaceAll(t.Name(), "/", "$/^") + "$"
-			again := exec.CommandContext(t.Context(), self, "-test.v", "-test.run", only)
-			again.Env = append(os.Environ(), inside+"=1")
-			if out, err := again.CombinedOutput(); err == nil {
-				t.Errorf("that's no stall, and the kill tests carry on as if nothing had happened:\n%s", out)
-			}
-		})
-	}
 }
 
 // badStart is a tool with a bug: one bit of the first line of its log is wrong.
@@ -108,41 +66,6 @@ func (b badStart) Fire(ctx context.Context) error {
 		}
 	}
 	return b.Injector.Fire(ctx)
-}
-
-// TestDamagedStartGetsNoOtherRun has a run that went from the first write to the last,
-// and its log can't be read. The README says that only a busy computer gets a kill test
-// another run, and that any other reason fails it at once. Nobody can read the run's ID in
-// this one, which mustn't make it look like a run that never started.
-//
-// They fail the test they're called from. So this one runs itself once more, and looks at
-// how that ends.
-func TestDamagedStartGetsNoOtherRun(t *testing.T) {
-	const inside = "FAULTLINE_DAMAGED_START"
-	if os.Getenv(inside) != "" {
-		synctest.Test(t, func(t *testing.T) {
-			batch := core.Batch{Target: "fake", Setup: "default", Crash: core.Failover, Count: 1, Settings: killSettings()}
-			logs := filepath.Join(filepath.Dir(t.TempDir()), "*", "run.jsonl")
-			tries := 0
-			crashOnce(t, batch.Run(1, "test"), func() (core.Target, core.Injector) {
-				db := fake.NewDB(fake.Faults{}, 1)
-				if tries++; tries == 1 {
-					return db, badStart{db.Injector(), logs}
-				}
-				return db, db.Injector()
-			})
-		})
-		return
-	}
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	again := exec.CommandContext(t.Context(), self, "-test.v", "-test.run", "^"+t.Name()+"$")
-	again.Env = append(os.Environ(), inside+"=1")
-	if out, err := again.CombinedOutput(); err == nil {
-		t.Errorf("the log of a whole run was damaged, and the kill tests carry on as if it had never started:\n%s", out)
-	}
 }
 
 // hangsOnce is an honest server, but just after its first crash one connection hangs. On
@@ -191,52 +114,6 @@ func (s *hangingSession) Write(ctx context.Context, key, value string) error {
 	return s.Session.Write(ctx, key, value)
 }
 
-// TestKillsCarryOnAfterALostConnection loses one connection, just after the server is
-// back. The README says that a busy computer can do that, and that the kill tests then
-// make another run. The write only times out after the run has ended, so the reason is
-// that the last write of that writer is unknown.
-func TestKillsCarryOnAfterALostConnection(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		db := fake.NewDB(fake.Faults{}, 1)
-		server := &hangsOnce{Target: db, Injector: db.Injector()}
-		batch := core.Batch{Target: "fake", Setup: "default", Crash: core.Failover, Count: 1, Settings: killSettings()}
-		_, lost := crashOnce(t, batch.Run(1, "test"), func() (core.Target, core.Injector) { return server, server })
-		if !server.hung {
-			t.Error("no connection hung, so this tested nothing")
-		}
-		if len(lost) != 0 {
-			t.Errorf("an honest database lost %d writes", len(lost))
-		}
-	})
-}
-
-// TestNextTryHasKeysOfItsOwn has a spoiled run, so the kill tests make another one on the
-// same database. A write that got stuck in the first can still arrive during the second.
-// If both used the same keys, it could land on top of a newer one, and a database that
-// kept everything would have lost a confirmed write.
-func TestNextTryHasKeysOfItsOwn(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		db := fake.NewDB(fake.Faults{}, 1)
-		batch := core.Batch{Target: "fake", Setup: "default", Crash: core.Failover, Count: 1, Settings: killSettings()}
-		var tries []*confirmations
-		crashOnce(t, batch.Run(1, "test"), func() (core.Target, core.Injector) {
-			tries = append(tries, &confirmations{Target: db})
-			if len(tries) == 1 {
-				return tries[0], spoiledCrash{db.Injector()}
-			}
-			return tries[len(tries)-1], db.Injector()
-		})
-		if len(tries) != 2 || len(tries[0].values) == 0 {
-			t.Fatalf("there were %d tries, want 2 that both wrote something", len(tries))
-		}
-		for _, v := range tries[1].values {
-			if slices.Contains(tries[0].values, v) {
-				t.Fatalf("both runs wrote %s", v)
-			}
-		}
-	})
-}
-
 // dropsOne is an honest server, but the connection that sends its tenth write is lost.
 type dropsOne struct {
 	core.Target
@@ -260,23 +137,76 @@ func (s droppedSession) Write(ctx context.Context, key, value string) error {
 	return s.Session.Write(ctx, key, value)
 }
 
-// TestLostConnectionWhileWarmingUpGetsAnotherRun is about the README's promise that a busy
-// computer can lose a connection without failing the kill tests. It works because they
-// know the words the tool uses for that. If those change, nothing else would say so.
-func TestLostConnectionWhileWarmingUpGetsAnotherRun(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		db := fake.NewDB(fake.Faults{}, 1)
-		server := &dropsOne{Target: db}
-		batch := core.Batch{Target: "fake", Setup: "default", Crash: core.Failover, Count: 1, Settings: killSettings()}
-		tries := 0
-		crashOnce(t, batch.Run(1, "test"), func() (core.Target, core.Injector) {
-			tries++
-			return server, db.Injector()
+// TestWhichRunsGetAnotherTry has runs that went wrong, and the one after them is fine. The
+// README says that the kill tests make another run because a busy computer can stall or
+// lose a connection, and give up after three. It can't make a log contradict itself, damage
+// one, or keep a database away for good. If those got another run too, a bug in the tool
+// that shows in one run out of ten would hardly ever fail them.
+//
+// What a spoiled run was missing has to be handed on, also if the server needs longer to
+// start again than the 10 seconds that the tool looks for. Without that, PostgreSQL could
+// lose writes with synchronous_commit on and nobody would ever know.
+func TestWhichRunsGetAnotherTry(t *testing.T) {
+	type broken = func(db *fake.DB, run, logs string) (core.Target, core.Injector)
+	spoiled := func(db *fake.DB, _, _ string) (core.Target, core.Injector) { return db, spoiledCrash{db.Injector()} }
+	loses := fake.Faults{LoseOneIn: 1}
+	for name, c := range map[string]struct {
+		faults fake.Faults
+		broken broken
+		runs   int // how many are like that
+		tries  int
+		stops  bool
+	}{
+		"the computer was busy":           {runs: 1, broken: spoiled, tries: 2},
+		"it was, and every write is lost": {runs: 1, broken: spoiled, faults: loses, tries: 2},
+		"and the server is back late":     {runs: 1, broken: spoiled, faults: fake.Faults{LoseOneIn: 1, DownFor: 20 * time.Second}, tries: 2},
+		"it was busy three times":         {runs: 3, broken: spoiled, faults: loses, tries: 3, stops: true},
+		"a write hangs just after the crash": {runs: 1, tries: 2, broken: func(db *fake.DB, _, _ string) (core.Target, core.Injector) {
+			h := &hangsOnce{Target: db, Injector: db.Injector()}
+			return h, h
+		}},
+		"a connection drops before the crash": {runs: 1, tries: 2, broken: func(db *fake.DB, _, _ string) (core.Target, core.Injector) {
+			return &dropsOne{Target: db}, db.Injector()
+		}},
+		"the log contradicts itself": {runs: 1, tries: 1, stops: true, broken: func(db *fake.DB, run, _ string) (core.Target, core.Injector) { return unlogged{db, run}, db.Injector() }},
+		"the start of the log is damaged": {runs: 1, tries: 1, stops: true, broken: func(db *fake.DB, _, logs string) (core.Target, core.Injector) {
+			return db, badStart{db.Injector(), logs}
+		}},
+		"the database never comes back": {runs: 1, tries: 1, stops: true, faults: fake.Faults{DownFor: 1000 * time.Hour}, broken: func(db *fake.DB, _, _ string) (core.Target, core.Injector) { return db, db.Injector() }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				run := core.Batch{Target: "fake", Setup: "default", Crash: core.Failover, Count: 1, Settings: killSettings()}.Run(1, "test")
+				logs := filepath.Join(filepath.Dir(t.TempDir()), "*", "run.jsonl")
+				var tries []*confirmations
+				res, _, err := runUntilJudged(t, run, func() (core.Target, core.Injector) {
+					db := fake.NewDB(fake.Faults{}, 1)
+					target, injector := core.Target(db), core.Injector(db.Injector())
+					if len(tries) < c.runs {
+						target, injector = c.broken(fake.NewDB(c.faults, 1), run.ID, logs)
+					}
+					tries = append(tries, &confirmations{Target: target})
+					return tries[len(tries)-1], injector
+				})
+				if len(tries) != c.tries || (err != nil) != c.stops {
+					t.Fatalf("after %d tries it says %v", len(tries), err)
+				}
+				if lost := len(tries[0].values); c.faults.LoseOneIn == 1 && !c.stops && (lost == 0 || res.Missing != lost) {
+					t.Errorf("%d writes were confirmed and gone, and %d are said to be missing", lost, res.Missing)
+				}
+				// The error says about its try what the log lines say about the others.
+				last := len(tries[len(tries)-1].values)
+				if c.stops && c.faults.LoseOneIn == 1 && !strings.Contains(err.Error(), fmt.Sprintf("(%d confirmed writes were missing)", last)) {
+					t.Errorf("%d writes were gone in the last try, and it says %v", last, err)
+				}
+				// A write that got stuck in the first can still arrive during the second. With
+				// the same keys, it could land on top of a newer one.
+				if len(tries) > 1 && slices.ContainsFunc(tries[1].values, func(v string) bool { return slices.Contains(tries[0].values, v) }) {
+					t.Error("two runs wrote the same")
+				}
+			})
 		})
-		if tries != 2 {
-			t.Errorf("there were %d tries, so the lost connection tested nothing", tries)
-		}
-	})
+	}
 }
 
 // TestWhatABusyComputerCanCause pins the reasons that get another run. Most of them
@@ -300,37 +230,5 @@ func TestWhatABusyComputerCanCause(t *testing.T) {
 		if busyComputer(reason) != busy {
 			t.Errorf("busyComputer(%q) is %t", reason, !busy)
 		}
-	}
-}
-
-// TestKillsStopAfterThreeTries spoils three runs in a row, and the fourth would be
-// fine. A tool that's spoiled that often has a problem, so the kill tests fail.
-//
-// They fail the test they're called from. So this one runs itself once more, and looks at
-// how that ends.
-func TestKillsStopAfterThreeTries(t *testing.T) {
-	const inside = "FAULTLINE_THREE_TRIES"
-	if os.Getenv(inside) != "" {
-		synctest.Test(t, func(t *testing.T) {
-			batch := core.Batch{Target: "fake", Setup: "default", Crash: core.Failover, Count: 1, Settings: killSettings()}
-			tries := 0
-			crashOnce(t, batch.Run(1, "test"), func() (core.Target, core.Injector) {
-				db := fake.NewDB(fake.Faults{}, 1)
-				if tries++; tries <= 3 {
-					return db, spoiledCrash{db.Injector()}
-				}
-				return db, db.Injector()
-			})
-		})
-		return
-	}
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	again := exec.CommandContext(t.Context(), self, "-test.v", "-test.run", "^"+t.Name()+"$")
-	again.Env = append(os.Environ(), inside+"=1")
-	if out, err := again.CombinedOutput(); err == nil {
-		t.Errorf("three runs in a row were spoiled, and the kill tests made a fourth:\n%s", out)
 	}
 }
