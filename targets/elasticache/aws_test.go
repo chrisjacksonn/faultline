@@ -444,8 +444,8 @@ func TestPowerCutThatFISWontTakeAtFirst(t *testing.T) {
 		sent    int
 		says    string
 	}{
-		"once":                        {1, false, 2, "on try 2,"},
-		"twice":                       {2, false, 3, "on try 3,"},
+		"once":                        {1, false, 2, "on try 2, sent 48s after the first because FIS hadn't"},
+		"twice":                       {2, false, 3, "on try 3, sent 1m36s after the first because FIS hadn't"},
 		"always":                      {9, false, 3, "InvalidTarget"},
 		"once, and an answer is lost": {1, true, 2, "on try 2,"},
 	} {
@@ -479,18 +479,18 @@ func TestPowerCutThatFISWontTakeAtFirst(t *testing.T) {
 	}
 }
 
-// AWS can turn a failover down for a while after the last one, with either of two errors.
+// AWS can turn a failover down for a while after the last one, with one of three errors.
 // Nothing crashed then, so the tool asks again, but not for ever, and only a failover that
 // AWS took counts for the day.
 func TestFailoverThatAWSWontDoAtFirst(t *testing.T) {
-	busy, notNow := &types.InvalidReplicationGroupStateFault{}, &types.TestFailoverNotAvailableFault{}
+	group, node, notNow := &types.InvalidReplicationGroupStateFault{}, &types.InvalidCacheClusterStateFault{}, &types.TestFailoverNotAvailableFault{}
 	for name, c := range map[string]struct {
 		early []error
 		says  string
 		works bool
 	}{
-		"once":        {[]error{busy}, "to node b on try 2,", true},
-		"three times": {[]error{notNow, busy, notNow}, "to node b on try 4,", true},
+		"once":        {[]error{group}, "to node b on try 2, sent 30s after the first because AWS turned", true},
+		"three times": {[]error{notNow, group, node}, "to node b on try 4, sent 1m30s after the first because AWS turned", true},
 		"always":      {slices.Repeat([]error{notNow}, 9), "TestFailoverNotAvailableFault", false},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -528,21 +528,51 @@ func TestFailoverThatAWSWontDoAtFirst(t *testing.T) {
 	}
 }
 
-// The primary moves by itself in the pause before the next try. The command would then
-// crash the other node or miss the primary, and the move would pass for the crash.
-func TestThePrimaryMovesBetweenTwoTries(t *testing.T) {
-	for crash, refuse := range map[core.CrashType]func(*pretend){
-		core.Failover: func(p *pretend) { p.early = []error{&types.TestFailoverNotAvailableFault{}} },
-		core.PowerCut: func(p *pretend) { p.invalid = 1 },
+// AWS turns the first command down, a failover at once and a power cut after 17 seconds. If
+// the primary then moves by itself or a write fails before the next try, 30 seconds later,
+// that isn't the crash.
+func TestTroubleBeforeAWSTakesTheCommand(t *testing.T) {
+	for name, c := range map[string]struct {
+		crash        core.CrashType
+		moves, fails time.Duration // from the first command until that happens, 0 if it never does
+		says         string
+	}{
+		"failover, it moves right away":     {core.Failover, 100 * time.Millisecond, 0, "moved from a to b before AWS took"},
+		"failover, it moves in the pause":   {core.Failover, 25 * time.Second, 0, "moved from a to b before AWS took"},
+		"failover, a write fails":           {core.Failover, 0, 10 * time.Second, "a write failed before AWS took"},
+		"power cut, it moves before we ask": {core.PowerCut, 17500 * time.Millisecond, 0, "by itself, and the FIS experiment is failed"},
+		"power cut, it moves in the pause":  {core.PowerCut, 25 * time.Second, 0, "moved from a to b before AWS took"},
+		"power cut, a write fails":          {core.PowerCut, 0, 10 * time.Second, "a write failed before AWS took"},
 	} {
-		t.Run(string(crash), func(t *testing.T) {
+		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				p := newPretend()
-				refuse(p)
-				_, injectors := p.target(t, t.TempDir())
-				// FIS takes 17 seconds to say that it has no target, and the pause is 30.
-				note, err := crashOnce(t, injectors[crash], func() { time.AfterFunc(25*time.Second, p.promote) })
-				if err == nil || !strings.Contains(err.Error(), "moved from a to b before AWS took") || p.fired != 1 {
+				p.early, p.invalid = []error{&types.TestFailoverNotAvailableFault{}}, 1
+				target, injectors := p.target(t, t.TempDir())
+				var away atomic.Bool
+				target.Probe = func(ctx context.Context, n redispair.Node) (redispair.State, error) {
+					if away.Load() {
+						return redispair.State{}, errors.New("i/o timeout")
+					}
+					return p.probe(ctx, n)
+				}
+				note, err := crashOnce(t, injectors[c.crash], func() {
+					if c.moves > 0 {
+						time.AfterFunc(c.moves, p.promote)
+					}
+					if c.fails > 0 {
+						time.AfterFunc(c.fails, func() {
+							away.Store(true)
+							defer away.Store(false)
+							ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+							defer cancel()
+							if _, err := target.Open(ctx); err == nil {
+								t.Error("a writer got in")
+							}
+						})
+					}
+				})
+				if err == nil || !strings.Contains(err.Error(), c.says) || p.fired != 1 {
 					t.Errorf("got %q, %v after %d commands", note, err, p.fired)
 				}
 			})
@@ -915,7 +945,7 @@ func TestHealthyWaitsForAFailoverThatIsStillComing(t *testing.T) {
 // AWS replaces the old primary after a failover, and the next one should wait for that.
 // The node answers as a good replica before then, and AWS calls it available all the
 // time. Only that node's own events say when it's done, and the one that does can go
-// missing. AWS doesn't say whose events the failover itself is in.
+// missing. The failover itself is in the group's events and in those of one of the nodes.
 func TestHealthyWaitsUntilAWSIsDoneWithTheOldPrimary(t *testing.T) {
 	for _, by := range []string{"the group", "a", "b"} {
 		for _, saysSo := range []bool{true, false} {

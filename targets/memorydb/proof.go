@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/chrisjacksonn/faultline/internal/core"
+	"github.com/chrisjacksonn/faultline/internal/redispair"
 )
 
 const (
@@ -21,19 +22,16 @@ const (
 // It waits for as long as ctx allows, because nothing shows that a failover
 // isn't still on its way.
 func (f *failover) Proof(ctx context.Context) (string, error) {
+	for f.early { // nothing has crashed yet, so there's nothing to look for
+		if err := f.t.Again(ctx, f.old, f.fired, f.send); err != nil {
+			return "", err
+		}
+	}
 	for {
 		now, err := f.t.Successor(ctx, f.old)
 		if err == nil {
-			try := ""
-			if f.tries > 1 {
-				try = fmt.Sprintf(" on try %d, because AWS turned the one before down", f.tries)
-			}
+			try := redispair.OnTry(f.tries, f.last.Sub(f.fired), "AWS turned the one before down")
 			return fmt.Sprintf("the primary moved from %s to %s%s, and %s", f.old.Name, now.Name, try, f.logged(ctx)), nil
-		}
-		if f.early {
-			if err := f.t.Again(ctx, f.old, f.send); err != nil {
-				return "", err
-			}
 		}
 		if ended := core.Sleep(ctx, proofPause); ended != nil {
 			return "", fmt.Errorf("nobody took over from %s: %w: %w", f.old.Name, ended, err)

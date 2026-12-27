@@ -167,20 +167,23 @@ func TestRefusedFailoverIsNotCounted(t *testing.T) {
 }
 
 // AWS can turn a failover down for a while after the last one. Nothing crashed then, so
-// the tool asks again, but not for ever, and not if the primary has moved by itself in the
-// pause. Only a failover that AWS took counts for the day.
+// the tool asks again, but not for ever, and not if the primary has moved by itself or a
+// write has failed in the meantime. Only a failover that AWS took counts for the day.
 func TestFailoverThatAWSWontDoAtFirst(t *testing.T) {
 	for name, c := range map[string]struct {
 		early int           // how many times AWS turns it down
 		moves time.Duration // from the first command until the primary moves by itself
+		fails time.Duration // and until a write fails
 		asked int
 		says  string
 		works bool
 	}{
-		"once":             {early: 1, asked: 2, says: "to test-0001-002 on try 2,", works: true},
-		"three times":      {early: 3, asked: 4, says: "to test-0001-002 on try 4,", works: true},
-		"always":           {early: 99, asked: redispair.FailoverTries, says: "InvalidClusterStateFault"},
-		"it moves by then": {early: 1, moves: 10 * time.Second, asked: 1, says: "before AWS took the crash command"},
+		"once":                {early: 1, asked: 2, says: "to test-0001-002 on try 2, sent 30s after the first because AWS turned", works: true},
+		"three times":         {early: 3, asked: 4, says: "to test-0001-002 on try 4, sent 1m30s after the first because AWS turned", works: true},
+		"always":              {early: 99, asked: redispair.FailoverTries, says: "InvalidClusterStateFault"},
+		"it moves right away": {early: 1, moves: 100 * time.Millisecond, asked: 1, says: "to test-0001-002 before AWS took the crash command"},
+		"it moves by then":    {early: 1, moves: 10 * time.Second, asked: 1, says: "to test-0001-002 before AWS took the crash command"},
+		"a write fails":       {early: 1, fails: 10 * time.Second, asked: 1, says: "a write failed before AWS took the crash command"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -200,8 +203,23 @@ func TestFailoverThatAWSWontDoAtFirst(t *testing.T) {
 					}
 					return refused(&types.TestFailoverNotAvailableFault{})
 				}
+				var away atomic.Bool
 				in.t.Probe = func(_ context.Context, n redispair.Node) (redispair.State, error) {
+					if away.Load() {
+						return redispair.State{}, errors.New("i/o timeout")
+					}
 					return redispair.State{Primary: (n.Addr == "two:6379") == !time.Now().Before(moved), LinkUp: true}, nil
+				}
+				if c.fails > 0 {
+					time.AfterFunc(c.fails, func() {
+						away.Store(true)
+						defer away.Store(false)
+						ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+						defer cancel()
+						if _, err := in.t.Open(ctx); err == nil {
+							t.Error("a writer got in")
+						}
+					})
 				}
 				in.tries = redispair.FailoverTries // as the last crash can leave it
 				if err := in.Prepare(t.Context()); err != nil {

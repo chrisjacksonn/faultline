@@ -78,6 +78,17 @@ func TestARefusalKeepsWhatItIsAbout(t *testing.T) {
 	}
 }
 
+// With some kinds of login, the error for somebody who isn't logged in has their home folder
+// in it.
+func TestNoHomeFolderIsPrinted(t *testing.T) {
+	const said = "failed to read cached SSO token file, open %s/.aws/sso/cache/0123abcd.json: no such file or directory"
+	for _, homes := range []string{"Users", "home"} { // on a Mac and on Linux
+		if got, want := scrub(fmt.Sprintf(said, "/"+homes+"/mateojackson")), fmt.Sprintf(said, "************"); got != want {
+			t.Errorf("got  %s\nwant %s", got, want)
+		}
+	}
+}
+
 // Without --delete-expired, the error is about what it found.
 func TestNoAccountNumberIsPrintedByLooking(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {

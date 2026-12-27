@@ -24,7 +24,8 @@ type failover struct {
 	t     *Target
 	count *limit.File
 	old   redispair.Node
-	fired time.Time
+	fired time.Time // when AWS was asked first
+	last  time.Time // and when it was asked last
 	tries int
 	early bool // AWS turned the last try down, and may take the next one
 }
@@ -57,9 +58,8 @@ func (f *failover) Fire(ctx context.Context) error {
 
 // send asks AWS for the failover, after counting it.
 func (f *failover) send(ctx context.Context) error {
-	now := time.Now()
-	f.tries, f.early = f.tries+1, false
-	if err := f.count.Use(now); err != nil {
+	f.last, f.tries, f.early = time.Now(), f.tries+1, false
+	if err := f.count.Use(f.last); err != nil {
 		return err
 	}
 	_, err := f.t.aws.cache.TestFailover(ctx, &ec.TestFailoverInput{
@@ -73,14 +73,15 @@ func (f *failover) send(ctx context.Context) error {
 		return nil
 	}
 	// If this fails, the count is one too high, which only stops a batch early.
-	_ = f.count.GiveBack(now)
+	_ = f.count.GiveBack(f.last)
 	var tooMany *types.APICallRateForCustomerExceededFault
 	if errors.As(err, &tooMany) {
 		return fmt.Errorf("%w: %w", core.ErrLimit, err)
 	}
-	var busy *types.InvalidReplicationGroupStateFault
+	var group *types.InvalidReplicationGroupStateFault
+	var node *types.InvalidCacheClusterStateFault
 	var notNow *types.TestFailoverNotAvailableFault
-	if f.tries < redispair.FailoverTries && (errors.As(err, &busy) || errors.As(err, &notNow)) {
+	if f.tries < redispair.FailoverTries && (errors.As(err, &group) || errors.As(err, &node) || errors.As(err, &notNow)) {
 		f.early = true // so Proof asks again
 		return nil
 	}
@@ -88,18 +89,15 @@ func (f *failover) send(ctx context.Context) error {
 }
 
 func (f *failover) Proof(ctx context.Context) (string, error) {
-	now, err := f.t.waitForPromotion(ctx, f.old, func(ctx context.Context) error {
-		if !f.early {
-			return nil
+	for f.early { // nothing has crashed yet, so there's nothing to look for
+		if err := f.t.Again(ctx, f.old, f.fired, f.send); err != nil {
+			return "", err
 		}
-		return f.t.Again(ctx, f.old, f.send)
-	})
+	}
+	now, err := f.t.waitForPromotion(ctx, f.old, nil)
 	if err != nil {
 		return "", err
 	}
-	try := ""
-	if f.tries > 1 {
-		try = fmt.Sprintf(" on try %d, because AWS turned the one before down", f.tries)
-	}
+	try := redispair.OnTry(f.tries, f.last.Sub(f.fired), "AWS turned the one before down")
 	return fmt.Sprintf("the primary moved from node %s to node %s%s%s", f.old.Name, now.Name, try, f.t.evidence(ctx, f.fired)), nil
 }

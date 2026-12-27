@@ -27,7 +27,8 @@ type failover struct {
 
 	shard string         // what to fail over, from Prepare
 	old   redispair.Node // the primary before the crash
-	fired time.Time
+	fired time.Time      // when AWS was asked first
+	last  time.Time      // and when it was asked last
 	tries int
 	early bool // AWS turned the last try down, and may take the next one
 }
@@ -70,9 +71,8 @@ func (f *failover) Fire(ctx context.Context) error {
 
 // send asks AWS for the failover, after counting it.
 func (f *failover) send(ctx context.Context) error {
-	now := time.Now()
-	f.tries, f.early = f.tries+1, false
-	if err := f.count.Use(now); err != nil {
+	f.last, f.tries, f.early = time.Now(), f.tries+1, false
+	if err := f.count.Use(f.last); err != nil {
 		return err
 	}
 	_, err := f.t.aws.FailoverShard(ctx, &memorydb.FailoverShardInput{
@@ -87,7 +87,7 @@ func (f *failover) send(ctx context.Context) error {
 		return nil
 	}
 	// If this fails, the count is one too high, which only stops a batch early.
-	_ = f.count.GiveBack(now)
+	_ = f.count.GiveBack(f.last)
 	var tooMany *types.APICallRateForCustomerExceededFault
 	if errors.As(err, &tooMany) {
 		return fmt.Errorf("%w: %w", core.ErrLimit, err)

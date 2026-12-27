@@ -157,7 +157,7 @@ func TestTooEarlyForAFailover(t *testing.T) {
 	a := &account{}
 	one, _ := sideBySide(t, a, core.Failover)
 	for code, early := range map[string]bool{
-		"InvalidReplicationGroupState": true, "TestFailoverNotAvailableFault": true,
+		"InvalidReplicationGroupState": true, "InvalidCacheClusterState": true, "TestFailoverNotAvailableFault": true,
 		"ReplicationGroupNotFoundFault": false, "AccessDenied": false,
 	} {
 		a.refuse = code

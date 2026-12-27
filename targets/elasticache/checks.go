@@ -51,8 +51,8 @@ func (t *Target) Healthy(ctx context.Context) error {
 	if said := t.failovers(ctx, time.Now().Add(-time.Minute)); len(said) > 0 {
 		return fmt.Errorf("less than a minute ago AWS logged %q", said[len(said)-1])
 	}
-	// AWS doesn't say whether the group, the old primary or the new one logs the failover,
-	// and only the old one logs that AWS is done with it. So read them as one list.
+	// AWS says that the group and one of the nodes log the failover, but not which node, and
+	// only the old primary logs that AWS is done with it. So read them as one list.
 	said := t.events(ctx, time.Now().Add(-redispair.ReplaceWait), g.pair()...)
 	if last := redispair.Replacing(said); last != "" {
 		return fmt.Errorf("AWS isn't done with a node, the last it logged is %q", last)

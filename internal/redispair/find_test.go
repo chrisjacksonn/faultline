@@ -398,3 +398,42 @@ func TestSuccessor(t *testing.T) {
 		}
 	})
 }
+
+// The crash command comes too early, and AWS turns it down after 5 seconds. As long as it
+// does that nothing has crashed, so if anything goes wrong it was something else.
+func TestNoOtherTryAfterTrouble(t *testing.T) {
+	for name, c := range map[string]struct {
+		moves, fails time.Duration // from the first command until that happens, 0 if it never does
+		says         string
+	}{
+		"nothing happens":                      {0, 0, ""},
+		"the primary moves":                    {20 * time.Second, 0, "moved from a to b before AWS took"},
+		"a write fails":                        {0, 20 * time.Second, "a write failed before AWS took"},
+		"a write fails before AWS has said no": {0, 2 * time.Second, "a write failed before AWS took"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				n, p := pretend()
+				look := func() {
+					if _, err := p.search(t.Context()); err != nil {
+						t.Error(err)
+					}
+				}
+				look() // the first connection
+				time.Sleep(10 * time.Second)
+				first, sent := time.Now(), 0
+				if c.moves > 0 {
+					time.AfterFunc(c.moves, func() { n.set("b", State{Primary: true}, false) })
+				}
+				if c.fails > 0 {
+					time.AfterFunc(c.fails, look)
+				}
+				time.Sleep(5 * time.Second)
+				err := p.Again(t.Context(), Node{Name: "a"}, first, func(context.Context) error { sent++; return nil })
+				if fine := c.says == ""; fine != (err == nil) || fine != (sent == 1) || !fine && !strings.Contains(err.Error(), c.says) {
+					t.Errorf("sent %d times, and it says %v", sent, err)
+				}
+			})
+		})
+	}
+}

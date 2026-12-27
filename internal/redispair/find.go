@@ -224,10 +224,11 @@ const (
 )
 
 // Again waits and then sends the crash command once more. That's for a command that AWS
-// turned down because it came too early, so nothing has crashed yet. If the primary has
-// moved by itself in the meantime, it returns an error, because the command would crash
-// the other node or miss the primary, and the move would pass for the crash.
-func (p *Pair) Again(ctx context.Context, old Node, send func(context.Context) error) error {
+// turned down because it came too early, so nothing has crashed yet. But the log only has
+// the time of the first one, and whatever goes wrong after that would pass for the crash.
+// So Again returns an error if the primary has moved by itself, or if a write has failed
+// since then, which is when a writer looks for the primary.
+func (p *Pair) Again(ctx context.Context, old Node, first time.Time, send func(context.Context) error) error {
 	if err := core.Sleep(ctx, triesApart); err != nil {
 		return err
 	}
@@ -236,5 +237,19 @@ func (p *Pair) Again(ctx context.Context, old Node, send func(context.Context) e
 	if n, err := p.Successor(ctx, old); err == nil {
 		return fmt.Errorf("the primary moved from %s to %s before AWS took the crash command", old.Name, n.Name)
 	}
+	p.mu.Lock()
+	failed := p.asked.After(first)
+	p.mu.Unlock()
+	if failed {
+		return errors.New("a write failed before AWS took the crash command")
+	}
 	return send(ctx)
+}
+
+// OnTry says in the note which try worked, and how long after the first it was sent.
+func OnTry(n int, after time.Duration, why string) string {
+	if n < 2 {
+		return ""
+	}
+	return fmt.Sprintf(" on try %d, sent %s after the first because %s", n, after.Round(time.Second), why)
 }

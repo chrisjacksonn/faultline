@@ -671,6 +671,12 @@ Soon after, a skeptic opened the script next to it. An ordinary failover can be 
 the same way, and its author needed up to three more tries. We had fixed the power cut, and never
 looked whether the other crash has the same problem.
 
+Asking again had a hole of its own. The log only had the time of the first command, and from then
+on the tool was already looking for a new primary and for pauses. If AWS turned that command down
+and something else went wrong before the next one, that passed for the crash. In a made-up run,
+5 seconds without writes in between turned a downtime of 3.1 seconds into 5.1. Now such a run is
+invalid, and the note says how much later AWS took the command.
+
 ### Two of the four duplicates weren't
 
 The tests had grown to more than twice the length of the code, so a reader listed the ones that

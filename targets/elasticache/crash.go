@@ -25,16 +25,18 @@ const (
 
 // waitForPromotion returns once the node that wasn't the primary says it is. The
 // two take turns, so old has to be the primary from just before the crash.
-// between is called between looks. It can send the command again, and returns an error
-// if the crash will never come.
+// between is called between looks if there is one. It can send the command again, and
+// returns an error if the crash will never come.
 func (t *Target) waitForPromotion(ctx context.Context, old redispair.Node, between func(context.Context) error) (redispair.Node, error) {
 	for {
 		n, err := t.Successor(ctx, old)
 		if err == nil {
 			return n, nil
 		}
-		if err := between(ctx); err != nil {
-			return redispair.Node{}, err
+		if between != nil {
+			if err := between(ctx); err != nil {
+				return redispair.Node{}, err
+			}
 		}
 		if ended := core.Sleep(ctx, proofPause); ended != nil {
 			return redispair.Node{}, fmt.Errorf("nobody took over from node %s: %w: %w", old.Name, ended, err)
