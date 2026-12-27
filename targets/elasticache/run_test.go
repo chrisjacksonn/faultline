@@ -88,18 +88,19 @@ func TestOneWholeRun(t *testing.T) {
 	}
 }
 
-// recorder notes when each write was confirmed, to know the truth without
+// recorder notes when a node confirmed each write, to know the truth without
 // looking at the log.
 type recorder struct {
 	core.Target
+	node  string // only the writes that this one confirmed
 	mu    sync.Mutex
 	acked map[string]time.Time // by value
 }
 
 func (r *recorder) Open(ctx context.Context) (core.Session, error) {
 	s, err := r.Target.Open(ctx)
-	if err != nil {
-		return nil, err
+	if err != nil || s.(*session).client.Options().Addr != r.node {
+		return s, err
 	}
 	return recorded{s, r}, nil
 }
@@ -120,11 +121,13 @@ func (s recorded) Write(ctx context.Context, key, value string) error {
 }
 
 // A primary that is cut off from its replica goes on saying OK. Everything it
-// confirms after the replica was promoted is gone, and nothing before that is.
+// confirms after the replica was promoted is gone, and nothing before that is. It
+// may hear about the new primary after a while and step down. Then the writers
+// move, and what they write to the new primary is kept.
 func TestCutOffPrimaryLosesWhatItTookAfterThePromotion(t *testing.T) {
 	c := startCluster(t, valkey8)
 	target := c.target(t, c.primary.Addr())
-	rec := &recorder{Target: target, acked: map[string]time.Time{}}
+	rec := &recorder{Target: target, node: c.primary.Addr(), acked: map[string]time.Time{}}
 	var promoted time.Time
 	res, verdicts := runOnce(t, rec, crash{target, func() {
 		replica := strings.TrimSpace(c.replica.Exec("redis-cli", "cluster", "myid"))

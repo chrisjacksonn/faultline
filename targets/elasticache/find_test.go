@@ -39,6 +39,14 @@ func (p *nodes) probe(ctx context.Context, n node) (state, error) {
 	return st, nil
 }
 
+// count says how often a node was asked. The one that didn't matter for the answer
+// may still be busy, so it needs the lock.
+func (p *nodes) count(name string) int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.asked[name]
+}
+
 func (p *nodes) set(name string, st state, silent bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -58,12 +66,12 @@ func TestWritersShareOneLookup(t *testing.T) {
 			})
 		}
 		wg.Wait()
-		if p.asked["a"] != 1 || p.asked["b"] != 1 {
-			t.Errorf("20 writers asked %v", p.asked)
+		if a, b := p.count("a"), p.count("b"); a != 1 || b != 1 {
+			t.Errorf("20 writers asked a %d times and b %d times", a, b)
 		}
 		time.Sleep(reuse)
-		if _, err := f.primary(t.Context()); err != nil || p.asked["a"] != 2 {
-			t.Errorf("an old answer was used again: %v, %v", p.asked, err)
+		if _, err := f.primary(t.Context()); err != nil || p.count("a") != 2 {
+			t.Errorf("an old answer was used again: a was asked %d times, %v", p.count("a"), err)
 		}
 		synctest.Wait()
 	})
