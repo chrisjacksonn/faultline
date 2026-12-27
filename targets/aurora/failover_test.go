@@ -1,0 +1,288 @@
+package aurora
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/rds"
+	"github.com/aws/aws-sdk-go-v2/service/rds/types"
+
+	"github.com/chrisjacksonn/faultline/internal/core"
+)
+
+// pretendRDS is a cluster of two instances that does what it's told to.
+type pretendRDS struct {
+	writer  string
+	status  map[string]string // of the cluster and each instance, if not available
+	events  []string
+	broken  error // returned by the calls that only look
+	asked   []*rds.FailoverDBClusterInput
+	retries aws.Retryer
+}
+
+func (p *pretendRDS) statusOf(name string) *string {
+	if s := p.status[name]; s != "" {
+		return &s
+	}
+	return aws.String("available")
+}
+
+func (p *pretendRDS) DescribeDBClusters(_ context.Context, in *rds.DescribeDBClustersInput, _ ...func(*rds.Options)) (*rds.DescribeDBClustersOutput, error) {
+	var members []types.DBClusterMember
+	for _, name := range []string{"aurora-1", "aurora-2"} {
+		members = append(members, types.DBClusterMember{DBInstanceIdentifier: aws.String(name), IsClusterWriter: aws.Bool(name == p.writer)})
+	}
+	return &rds.DescribeDBClustersOutput{DBClusters: []types.DBCluster{{
+		DBClusterIdentifier: in.DBClusterIdentifier, Status: p.statusOf("cluster"), DBClusterMembers: members,
+		BackupRetentionPeriod: aws.Int32(1),
+	}}}, p.broken
+}
+
+func (p *pretendRDS) DescribeDBInstances(_ context.Context, in *rds.DescribeDBInstancesInput, _ ...func(*rds.Options)) (*rds.DescribeDBInstancesOutput, error) {
+	name := aws.ToString(in.DBInstanceIdentifier)
+	return &rds.DescribeDBInstancesOutput{DBInstances: []types.DBInstance{{
+		DBInstanceIdentifier: &name, DBInstanceStatus: p.statusOf(name),
+		DBInstanceClass: aws.String("db.t4g.medium"), AvailabilityZone: aws.String("zone-" + name),
+	}}}, p.broken
+}
+
+func (p *pretendRDS) DescribeEvents(context.Context, *rds.DescribeEventsInput, ...func(*rds.Options)) (*rds.DescribeEventsOutput, error) {
+	out := &rds.DescribeEventsOutput{}
+	for _, m := range p.events {
+		out.Events = append(out.Events, types.Event{Message: aws.String(m)})
+	}
+	return out, p.broken
+}
+
+func (p *pretendRDS) FailoverDBCluster(_ context.Context, in *rds.FailoverDBClusterInput, opts ...func(*rds.Options)) (*rds.FailoverDBClusterOutput, error) {
+	var o rds.Options
+	for _, f := range opts {
+		f(&o)
+	}
+	p.asked, p.retries = append(p.asked, in), o.Retryer
+	return &rds.FailoverDBClusterOutput{}, nil
+}
+
+// writerAt says which instance takes writes, that long after Proof began. An
+// empty name means that nothing answers.
+type writerAt func(time.Duration) string
+
+func prepared(t *testing.T, api *pretendRDS, writer writerAt) *failover {
+	t.Helper()
+	start := time.Now()
+	f := &failover{
+		target: &target{cfg: core.Config{IDs: map[string]string{"cluster": "faultline"}}, rds: api},
+		look: func(context.Context) (sighting, error) {
+			if name := writer(time.Since(start)); name != "" {
+				return sighting{instance: name}, nil
+			}
+			return sighting{}, errors.New("connection refused")
+		},
+	}
+	if err := f.Prepare(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+func always(name string) writerAt { return func(time.Duration) string { return name } }
+
+func TestFailoverFire(t *testing.T) {
+	api := &pretendRDS{writer: "aurora-2"}
+	f := prepared(t, api, always("aurora-2"))
+	if err := f.Fire(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if len(api.asked) != 1 || aws.ToString(api.asked[0].DBClusterIdentifier) != "faultline" || aws.ToString(api.asked[0].TargetDBInstanceIdentifier) != "aurora-1" {
+		t.Errorf("asked for %+v, want one failover to the reader", api.asked)
+	}
+	if _, off := api.retries.(aws.NopRetryer); !off {
+		t.Errorf("the SDK may still retry: %T", api.retries)
+	}
+}
+
+func TestPrepareRefusesAClusterThatIsNotReady(t *testing.T) {
+	for name, c := range map[string]struct {
+		api    pretendRDS
+		writer string
+	}{
+		"cluster busy":      {pretendRDS{writer: "aurora-1", status: map[string]string{"cluster": "failing-over"}}, "aurora-1"},
+		"reader rebooting":  {pretendRDS{writer: "aurora-1", status: map[string]string{"aurora-2": "rebooting"}}, "aurora-1"},
+		"API lags behind":   {pretendRDS{writer: "aurora-1"}, "aurora-2"},
+		"two writers":       {pretendRDS{writer: "both"}, "aurora-1"},
+		"lookup fails":      {pretendRDS{writer: "aurora-1", broken: errors.New("throttled")}, "aurora-1"},
+		"database is quiet": {pretendRDS{writer: "aurora-1"}, ""},
+	} {
+		f := &failover{target: &target{rds: &c.api}, look: func(context.Context) (sighting, error) {
+			if c.writer == "" {
+				return sighting{}, errors.New("timed out")
+			}
+			return sighting{instance: c.writer}, nil
+		}}
+		if err := f.Prepare(t.Context()); err == nil {
+			t.Errorf("%s: Prepare accepted it", name)
+		}
+	}
+}
+
+func TestFailoverProof(t *testing.T) {
+	const s = time.Second
+	for name, c := range map[string]struct {
+		writer writerAt
+		broken bool // every RDS call fails after Prepare
+		note   string
+		fails  string // part of the error
+		took   time.Duration
+	}{
+		"works": {
+			writer: func(d time.Duration) string {
+				switch {
+				case d < 5*s:
+					return "aurora-1"
+				case d < 15*s:
+					return ""
+				}
+				return "aurora-2"
+			},
+			note: "the writer moved from aurora-1 to aurora-2 (AWS events: Started cross AZ failover to DB instance: aurora-2; Completed failover to DB instance: aurora-2)",
+			took: 45 * s,
+		},
+		"works while calls fail now and then": {
+			writer: func(d time.Duration) string {
+				if d%s != 0 {
+					return ""
+				}
+				if d < 5*s {
+					return "aurora-1"
+				}
+				return "aurora-2"
+			},
+			broken: true,
+			note:   "the writer moved from aurora-1 to aurora-2",
+			took:   35 * s,
+		},
+		"accepted and never happens": {
+			writer: always("aurora-1"), broken: true,
+			fails: "aurora-1 still takes writes after 5m0s, so the failover didn't happen", took: 5 * time.Minute,
+		},
+		"undoes itself": {
+			writer: func(d time.Duration) string {
+				if d >= 5*s && d < 12*s {
+					return "aurora-2"
+				}
+				return "aurora-1"
+			},
+			broken: true,
+			note:   "the writer moved from aurora-1 to aurora-2, then went back to aurora-1",
+			took:   12 * s,
+		},
+		"nothing ever answers": {
+			writer: func(d time.Duration) string {
+				if d == 0 {
+					return "aurora-1"
+				}
+				return ""
+			},
+			broken: true,
+			fails:  "the writer never moved: context deadline exceeded",
+			took:   15 * time.Minute,
+		},
+		"the deadline ends the watch": {
+			writer: func(d time.Duration) string {
+				if d < 15*time.Minute-10*s {
+					return ""
+				}
+				return "aurora-2"
+			},
+			broken: true,
+			note:   "the writer moved from aurora-1 to aurora-2",
+			took:   15 * time.Minute,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				api := &pretendRDS{writer: "aurora-1", events: []string{
+					"Started cross AZ failover to DB instance: aurora-2.",
+					"Completed failover to DB instance: aurora-2",
+				}}
+				// Prepare has to see the old writer whatever the case does at first.
+				started := false
+				f := prepared(t, api, func(d time.Duration) string {
+					if !started {
+						return "aurora-1"
+					}
+					return c.writer(d)
+				})
+				started = true
+				if c.broken {
+					api.broken = errors.New("throttled")
+				}
+				if err := f.Fire(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				ctx, cancel := context.WithTimeout(t.Context(), 15*time.Minute)
+				defer cancel()
+				start := time.Now()
+				note, err := f.Proof(ctx)
+				if note != c.note {
+					t.Errorf("note %q, want %q", note, c.note)
+				}
+				if (err == nil) != (c.fails == "") || err != nil && !strings.Contains(err.Error(), c.fails) {
+					t.Errorf("error %v, want %q", err, c.fails)
+				}
+				if took := time.Since(start); took != c.took {
+					t.Errorf("took %s, want %s", took, c.took)
+				}
+			})
+		})
+	}
+}
+
+// The real SDK client, talking to a server on this computer, has to send the
+// command exactly once and tell a refusal from a broken answer.
+func TestFailoverThroughTheSDK(t *testing.T) {
+	for name, c := range map[string]struct {
+		status  int // 0 means the connection is dropped
+		refused bool
+	}{
+		"refused":      {400, true},
+		"server error": {500, false},
+		"unavailable":  {503, false},
+		"no answer":    {0, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var calls atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				if c.status == 0 {
+					panic(http.ErrAbortHandler)
+				}
+				w.WriteHeader(c.status)
+				w.Write([]byte("<ErrorResponse><Error><Code>InvalidDBClusterStateFault</Code><Message>no</Message></Error></ErrorResponse>"))
+			}))
+			defer server.Close()
+			client := rds.New(rds.Options{
+				Region: "test", BaseEndpoint: &server.URL,
+				Credentials: aws.CredentialsProviderFunc(func(context.Context) (aws.Credentials, error) {
+					return aws.Credentials{AccessKeyID: "test", SecretAccessKey: "test"}, nil
+				}),
+			})
+			f := &failover{target: &target{rds: client}, reader: "aurora-2"}
+			err := f.Fire(t.Context())
+			if (err != nil) != c.refused {
+				t.Errorf("Fire returned %v", err)
+			}
+			if calls.Load() != 1 {
+				t.Errorf("sent %d times", calls.Load())
+			}
+		})
+	}
+}

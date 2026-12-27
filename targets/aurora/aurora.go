@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/service/rds"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/chrisjacksonn/faultline/internal/core"
@@ -14,6 +16,7 @@ import (
 type target struct {
 	cfg  core.Config
 	conn *pgx.ConnConfig
+	rds  rdsAPI // nil when it isn't on AWS
 }
 
 // New is this target's core.NewFunc.
@@ -22,7 +25,35 @@ func New(ctx context.Context, cfg core.Config) (core.Target, map[core.CrashType]
 	if err != nil {
 		return nil, nil, err
 	}
-	return &target{cfg: cfg, conn: conn}, map[core.CrashType]core.Injector{}, nil
+	t := &target{cfg: cfg, conn: conn}
+	if cfg.Region != "" {
+		if cfg.IDs["cluster"] == "" {
+			return nil, nil, errors.New(`the config needs IDs["cluster"], the cluster identifier`)
+		}
+		login, err := config.LoadDefaultConfig(ctx, config.WithRegion(cfg.Region))
+		if err != nil {
+			return nil, nil, fmt.Errorf("loading the AWS login: %w", err)
+		}
+		t.rds = rds.NewFromConfig(login)
+	}
+	crashes := map[core.CrashType]core.Injector{
+		core.InstanceCrash: t.sqlCrash("instance"),
+		core.NodeCrash:     t.sqlCrash("node"),
+	}
+	if t.rds != nil {
+		crashes[core.Failover] = &failover{target: t, look: t.look}
+	}
+	return t, crashes, nil
+}
+
+func (t *target) sqlCrash(kind string) *sqlCrash {
+	return &sqlCrash{kind: kind, look: t.look, connect: func(ctx context.Context) (commander, error) {
+		conn, err := t.connect(ctx)
+		if err != nil {
+			return nil, err // a nil *pgx.Conn would not be a nil commander
+		}
+		return conn, nil
+	}}
 }
 
 // connect makes a new connection. pgx looks the address up every time.
@@ -115,15 +146,6 @@ func (t *target) ReadBack(ctx context.Context, keys []string) (map[string]string
 		return nil, errors.New("the server stopped taking writes during the read")
 	}
 	return found, nil
-}
-
-// Healthy returns nil once the server takes writes.
-func (t *target) Healthy(ctx context.Context) error {
-	conn, err := t.connect(ctx)
-	if err != nil {
-		return err
-	}
-	return closeNow(conn)
 }
 
 func (t *target) Describe(ctx context.Context) (core.Info, error) {

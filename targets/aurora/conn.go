@@ -48,7 +48,7 @@ func connConfig(cfg core.Config) (*pgx.ConnConfig, error) {
 
 // closeNow drops a connection without waiting for the server. pgx would
 // otherwise say goodbye first, which can block.
-func closeNow(conn *pgx.Conn) error {
+func closeNow(conn interface{ Close(context.Context) error }) error {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	return conn.Close(ctx)

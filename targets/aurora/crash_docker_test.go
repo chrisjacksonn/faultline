@@ -1,0 +1,138 @@
+//go:build docker
+
+package aurora
+
+import (
+	"context"
+	"maps"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/chrisjacksonn/faultline/internal/core"
+	"github.com/chrisjacksonn/faultline/internal/proxy"
+)
+
+// Stand-ins for the two functions that only Aurora has. The crash is real:
+// killing one backend with signal 9 makes PostgreSQL end all the others, recover
+// and start its background processes again.
+var auroraFunctions = []string{
+	"CREATE TABLE writer_name (name text)",
+	"INSERT INTO writer_name VALUES ('instance-1')",
+	"CREATE FUNCTION aurora_db_instance_identifier() RETURNS text LANGUAGE sql AS 'SELECT name FROM writer_name'",
+	`CREATE FUNCTION aurora_inject_crash(kind text) RETURNS void LANGUAGE plpgsql AS $$
+		BEGIN
+			EXECUTE format('COPY (SELECT 1) TO PROGRAM %L', 'kill -9 ' || pg_backend_pid());
+			PERFORM pg_sleep(30);
+		END $$`,
+}
+
+func injector(t *testing.T, cfg core.Config, kind core.CrashType) (core.Target, core.Injector) {
+	t.Helper()
+	target, injectors, err := New(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return target, injectors[kind]
+}
+
+// proofWithin runs Proof with its own deadline.
+func proofWithin(t *testing.T, crash core.Injector, d time.Duration) (string, error) {
+	ctx, cancel := context.WithTimeout(t.Context(), d)
+	defer cancel()
+	return crash.Proof(ctx)
+}
+
+func TestCrashWithSQL(t *testing.T) {
+	t.Parallel()
+	p := startPostgres(t)
+	p.run(t, auroraFunctions...)
+	for _, kind := range []core.CrashType{core.InstanceCrash, core.NodeCrash} {
+		t.Run(string(kind), func(t *testing.T) {
+			target, crash := injector(t, p.config(p.c.Addr()), kind)
+			setUp(t, target)
+			s := open(t, target)
+			if err := s.Write(within(t), "a", "confirmed"); err != nil {
+				t.Fatal(err)
+			}
+			if err := crash.Prepare(within(t)); err != nil {
+				t.Fatal(err)
+			}
+			if err := crash.Fire(within(t)); err != nil {
+				t.Fatal(err)
+			}
+			note, err := proofWithin(t, crash, 30*time.Second)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if note != "PostgreSQL's background processes restarted on instance-1" {
+				t.Errorf("note %q", note)
+			}
+			if err := s.Write(within(t), "b", "x"); err == nil {
+				t.Error("a connection from before the crash still works, so nothing crashed")
+			}
+			want := map[string]string{"a": "confirmed"}
+			if got := readBack(t, target, "a", "b"); !maps.Equal(got, want) {
+				t.Errorf("after the crash it reads back %v", got)
+			}
+		})
+	}
+}
+
+// Connections that drop, or a backend that's told to stop, look like a crash to
+// the client. Neither one is proof of it.
+func TestDroppedConnectionIsNotProof(t *testing.T) {
+	t.Parallel()
+	p := startPostgres(t)
+	p.run(t, auroraFunctions...)
+	p.run(t, `CREATE OR REPLACE FUNCTION aurora_inject_crash(kind text) RETURNS void LANGUAGE sql
+		AS 'SELECT pg_terminate_backend(pg_backend_pid())'`)
+	network, err := proxy.New(p.c.Addr())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer network.Close()
+	_, crash := injector(t, p.config(network.Addr()), core.InstanceCrash)
+	if err := crash.Prepare(within(t)); err != nil {
+		t.Fatal(err)
+	}
+	if err := crash.Fire(within(t)); err != nil {
+		t.Fatalf("a backend that was stopped probably means it worked: %v", err)
+	}
+	network.DropAll()
+	if note, err := proofWithin(t, crash, 3*time.Second); err == nil {
+		t.Errorf("accepted %q as proof although nothing restarted", note)
+	}
+}
+
+// A restart of the whole server, main process included.
+func TestProofOfAServerRestart(t *testing.T) {
+	t.Parallel()
+	p := startPostgres(t)
+	p.run(t, auroraFunctions...)
+	_, crash := injector(t, p.config(p.c.Addr()), core.NodeCrash)
+	if err := crash.Prepare(within(t)); err != nil {
+		t.Fatal(err)
+	}
+	p.c.Kill()
+	p.c.Restart()
+	note, err := proofWithin(t, crash, 30*time.Second)
+	if err != nil || !strings.HasPrefix(note, "PostgreSQL restarted") {
+		t.Errorf("Proof = %q, %v", note, err)
+	}
+}
+
+func TestCrashTheServerRefuses(t *testing.T) {
+	t.Parallel()
+	p := startPostgres(t)
+	p.run(t, auroraFunctions...)
+	p.run(t, `CREATE OR REPLACE FUNCTION aurora_inject_crash(kind text) RETURNS void LANGUAGE plpgsql
+		AS $$ BEGIN RAISE insufficient_privilege; END $$`)
+	_, crash := injector(t, p.config(p.c.Addr()), core.InstanceCrash)
+	if err := crash.Prepare(within(t)); err != nil {
+		t.Fatal(err)
+	}
+	if err := crash.Fire(within(t)); err == nil || !strings.Contains(err.Error(), "42501") {
+		t.Errorf("Fire returned %v", err)
+	}
+}
