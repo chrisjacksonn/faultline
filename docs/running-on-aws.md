@@ -144,6 +144,26 @@ numbers.
 Each database has an hour a week for backups and maintenance, written down in its
 README. Don't test then.
 
+**Several batches in a row**, for example overnight, go in a plan. The tool runs one
+after the other:
+
+```
+jq -n '{batches: [
+  {target: "aurora", crash: "failover", count: 50},
+  {target: "aurora", crash: "instance-crash", count: 37},
+  {target: "aurora", crash: "node-crash", count: 13}]}' > plan.json
+aws ssm send-command --instance-ids "$server" --document-name AWS-RunShellScript --parameters "$(jq \
+  '{commands: ["echo \(tojson | @sh) > /root/plan.json", "faultline-start main --plan /root/plan.json --max-usd 5"]}' plan.json)"
+```
+
+`--max-usd` stops when the estimated cost of these crashes passes that many dollars. It
+works from list prices and only counts what this stack cost while it was crashing.
+
+**A stack that's put up a second time** starts counting at 1 again, and a report refuses
+two runs with the same name. So add `--copy 2` the second time (`copy: 2` in a plan),
+`--copy 3` the third time and so on. Two clusters with the same setup also need
+different numbers.
+
 ## 4. Copy the results, often
 
 The runner puts every finished log in the stack's bucket within a minute. The bucket
@@ -157,6 +177,15 @@ bin/faultline report runs-from-aws/$stack/main
 
 `check` works out every number again from the raw log. git ignores `runs-from-aws`:
 the logs hold no addresses, but the settings saved in the next step do.
+
+The second checker, in Python, has to say the same about every write. This prints the
+logs where it doesn't, so it should print nothing:
+
+```
+for log in runs-from-aws/$stack/*/logs/*.jsonl.gz; do
+  cmp -s <(bin/faultline check --writes "$log") <(python3 crosscheck/check.py --writes "$log") || echo "$log"
+done
+```
 
 Go or stop, with one folder for each database:
 
@@ -198,6 +227,34 @@ your own computer. Take down the cleanup last, when everything else is gone:
 ```
 terraform -chdir=infra/cleanup/terraform destroy
 ```
+
+## The 500 crashes
+
+| Stack | Setup | Failovers | Other crashes | Most in a day |
+|---|---|---|---|---|
+| Aurora | `default` | 75 | 50 `instance-crash`, 25 `node-crash` | |
+| MySQL | `default` | 100 | | one every 7 to 8 minutes |
+| DocumentDB | `default` | 75 | | |
+| MemoryDB | `default` | 25 | | 5 |
+| ElastiCache | `redis` | 13 | 12 `power-cut` | 15 failovers and 20 power cuts, |
+| | `valkey` | 12 | 13 `power-cut` | all clusters together |
+| | `valkey-async` | 25 | 25 `power-cut` | |
+| | `valkey-sync` | 25 | 25 `power-cut` | |
+
+That's 350 failovers, which can be compared with each other, and 150 other crashes,
+which can't. MemoryDB and ElastiCache both need at least 5 days, so everything else fits
+in between.
+
+**Go or stop comes first.** Run 25 failovers, 13 instance crashes and 12 node crashes on
+Aurora, and one day's worth on ElastiCache with `redis` and `valkey`. That's enough for
+`decide`, which only compares failovers, and these runs count towards the 500.
+
+**The cost** should come to about $35 to $45: $22.50 for the 75 power cuts, and the rest
+for hours. That assumes 5 to 15 minutes per crash, which is a guess until the first
+session has measured it.
+
+`valkey-large` isn't part of the 500. Run it if the durable setups turn out slower, to
+see whether that's the durability or the bigger server.
 
 ## If the project is paused
 
