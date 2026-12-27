@@ -24,7 +24,7 @@ The JSON has the outcome (`valid`, `invalid` or `stuck`) and, unless the run is 
 The class is `confirmed`, `unknown`, `lost` or `late`. Only a valid run has writes to print. To compare the two checkers on one log by hand:
 
 ```
-diff <(go run ./cmd/faultline check --writes LOG) <(python3 crosscheck/check.py --writes LOG | sed 's/late$/confirmed/')
+diff <(go run ./cmd/faultline check --writes LOG) <(python3 crosscheck/check.py --writes LOG)
 ```
 
 ## The test
@@ -45,32 +45,19 @@ The seed and a log's number decide how it's damaged. The recorded logs can diffe
 - Print the same lines as `faultline check --writes`.
 - Agree with every log in `internal/golden`, on the pretend database's logs and on damaged ones, about valid, stuck or invalid, every number and the class of every write.
 
-## Where the Go checker is wrong
+## What it has found
 
-A line with another `e` has to be skipped, but the Go checker reads a field called `E` on it as its `e`. Add this line after the `crash` line of a valid log:
+Writing the same checker twice found one mistake in the Go checker and six places where two careful people could read DESIGN.md differently. The mistake is fixed, the page settles all six, and each of them has a log in `internal/golden`.
 
-```
-{"t":10000000000,"e":"note","E":"end"}
-```
+- **The mistake:** a line with another `e` has to be skipped, but the Go checker read a field called `E` on it as its `e`. A note could have ended the run.
+- **Is a late write also a confirmed one?** Yes. A list with one word per write says `late`.
+- **Is `"v":null` a damaged line or a missing field?** A missing field.
+- **A read finds write 0, with the right checksum. Did it find nothing?** No. Nobody ever sends write 0, so the tool has a bug and the run is invalid. The other answer would have been a lost write.
+- **May a field that gets skipped be there twice, or hold half a character?** No, the line is damaged.
+- **Is a read number 0 a missing read or a contradiction?** A contradiction, so the writes that are missing aren't counted either.
+- **How many confirmed writes are missing in a run that can't be judged?** The page didn't say what that number was.
 
-check.py still calls the run valid. Go calls it invalid, "there are two end lines", and `"E":"start"` or `"E":"crash"` do the same. The page says "Skip any other `e` and any other field." The test leaves `E` out until this is fixed.
-
-## Where the page doesn't settle it
-
-The two checkers differ on these. Neither was changed to fit the other, and the test leaves them out. Each can be tried by editing one line of a valid log.
-
-| The log | check.py | Go | The sentence |
-|---|---|---|---|
-| A late write | class `late` | class `confirmed` | "**Late:** the write was confirmed, gone on an earlier read, and back on the last one." It's listed beside confirmed and lost, and is also confirmed |
-| `"err":null`, `"note":null` or `"v":null` | damaged | as if the field was missing | "Numbers are digits only, and the rest is text." and "Only `err`, `note` and `v` may be missing." |
-| A read finds `id/w/k/0/c` with the right checksum | invalid, no write 0 was sent | valid, the value counts as nothing | "No read finds a write that was never sent to that key." Is 0 a write? |
-| A field that gets skipped comes twice: `"x":1,"x":2`, also inside another object | fine | damaged | "a JSON object with the fields from the table, each once" and "Skip any other `e` and any other field." |
-| A skipped field holds half a surrogate pair, `"\ud800"` | fine | damaged | "a line isn't a JSON object". The JSON grammar allows it, strict readers don't |
-| A read line has `"p":0` | invalid, but counts missing writes | invalid as a contradiction, counts none | "A key was read back for the `p`th time" |
-
-Two things are on no page at all. The number of missing confirmed writes in a run that can't be judged is only in the answers next to the golden logs, and check.py counts what's gone on the last read, as for a lost write. What the counts of a damaged log should be isn't said, so they're only compared for logs that are whole and don't contradict themselves.
-
-Two more differences come from the languages and don't matter: zero bytes or other junk after the end of a gzip file, and numbers that don't fit in 64 bits.
+The page doesn't say what the counts of a damaged log should be, so they're only compared for logs that are whole and don't contradict themselves. Two more differences come from the languages and don't matter: zero bytes or other junk after the end of a gzip file, and numbers that don't fit in 64 bits.
 
 ## What only a real account can show
 

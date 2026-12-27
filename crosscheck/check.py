@@ -37,16 +37,12 @@ class Invalid(Exception):
 # Reason 1: the log is damaged.
 
 
-class Object(dict):
-    """A JSON object that remembers which of its fields came more than once."""
-
-    def __init__(self, pairs):
-        super().__init__()
-        self.twice = set()
-        for field, value in pairs:
-            if field in self:
-                self.twice.add(field)
-            self[field] = value
+def once(pairs):
+    """A JSON object from its fields. A name that's there twice is damage."""
+    obj = dict(pairs)
+    if len(obj) < len(pairs):
+        raise ValueError("a name twice")
+    return obj
 
 
 def number(digits):
@@ -64,29 +60,33 @@ def not_json(word):
 
 
 def has(obj, field, kind):
-    """Is the field there exactly once, with a value of this type?"""
-    return field not in obj.twice and type(obj.get(field)) is kind
+    """Is the field there, with a value of this type?"""
+    return type(obj.get(field)) is kind
 
 
 def parse(raw):
     """Turn one line of the file into an object, or into None if it's damaged."""
     try:
-        line = json.loads(raw.decode("utf-8"), object_pairs_hook=Object,
+        line = json.loads(raw.decode("utf-8"), object_pairs_hook=once,
                           parse_int=number, parse_constant=not_json)
+        # Half a character such as \\ud800 can't be written as UTF-8. Writing the
+        # whole line out again finds one anywhere, even in a skipped field.
+        json.dumps(line, ensure_ascii=False).encode("utf-8")
     except (ValueError, RecursionError):
         return None
-    if not isinstance(line, Object) or not has(line, "e", str):
+    if not isinstance(line, dict) or not has(line, "e", str):
         return None
     e = line["e"]
     # Choice: a line of a kind that gets skipped needs nothing but its `e`.
     if not all(has(line, field, int) for field in NUMBERS.get(e, [])):
         return None
     text = MAY_BE_MISSING.get(e)
-    if text in line and not has(line, text, str):
+    # null is the same as missing.
+    if line.get(text) is not None and not has(line, text, str):
         return None
     if e == "start":
         run = line.get("run")
-        if not has(line, "run", Object) or not has(run, "id", str) or not has(run, "settings", Object):
+        if not has(line, "run", dict) or not has(run, "id", str) or not has(run, "settings", dict):
             return None
         if not has(run["settings"], "writers", int) or not has(run["settings"], "reread", int):
             return None
@@ -130,10 +130,10 @@ def value_number(run_id, w, k, value):
     if value is None or not value.startswith(prefix):
         return None
     n, _, checksum = value[len(prefix):].partition("/")
-    # Choice: n is written the usual way, so "07" or "+7" isn't an n.
+    # Numbers are written as in the log, so "05" or "+5" isn't an n.
     if not n or n.strip("0123456789") or (n[0] == "0" and n != "0"):
         return None
-    crc = zlib.crc32((prefix + n).encode("utf-8", "surrogatepass"))  # an id can be odd
+    crc = zlib.crc32((prefix + n).encode("utf-8"))
     return number(n) if checksum == f"{crc:08x}" else None
 
 
@@ -234,6 +234,8 @@ class Run:
         for line in reads:
             w, k = line["w"], line["k"]
             self.writer(w)
+            if line["p"] < 1:
+                raise Invalid("2: reads don't count from 1")
             if (w, k) not in self.keys:
                 raise Invalid("2: a key was read that was never written")
             read = self.reads.setdefault(line["p"], {})
@@ -307,10 +309,9 @@ def classify(run):
 
 
 def missing(run):
-    """How many confirmed writes are gone in a run that can't be judged. The page
-    doesn't have this number, only the answers next to the handmade logs do."""
-    # "gone on the last read", as for a lost write. A key that read never got to
-    # could be anything.
+    """How many confirmed writes are gone in an invalid or stuck run, so that
+    somebody looks into it."""
+    # Only as far as the last read got: a key it never reached could be anything.
     last = run.reads[max(run.reads)] if run.reads else {}
     return sum((w, k) in last and n > last[w, k][1] for w, k, n in run.ok)
 

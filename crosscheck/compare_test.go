@@ -30,16 +30,7 @@ type answer struct {
 	Untouched                      int
 	Writers                        []int64
 	Writes                         []string // "w k n class"
-	Reason                         string   // only used to know a known difference
-}
-
-// readTwoWays says whether this is a log where DESIGN.md doesn't settle who is
-// right. The README lists them.
-func readTwoWays(py, gold answer) bool {
-	damaged := strings.HasPrefix(py.Reason, "1:")
-	return !damaged && (strings.Contains(gold.Reason, "duplicate object member name") ||
-		strings.Contains(gold.Reason, "invalid surrogate") ||
-		strings.Contains(gold.Reason, "has a read number 0"))
+	Reason                         string   // each checker's own words, for a failure message
 }
 
 // python runs check.py over the logs, all in one process.
@@ -65,12 +56,6 @@ func python(t *testing.T, logs []string) []answer {
 		a := answer{p.Outcome, p.Missing, p.Sent, p.Confirmed, p.Unknown, p.Keys, p.Lost, p.LostKeys, p.Late,
 			p.Downtime, p.Worst, p.Total, p.Untouched, p.Writers, nil, p.Reason}
 		for _, w := range p.Writes {
-			// The page can be read two ways about the class of a late write: it was
-			// confirmed, and it's also listed next to confirmed and lost. The Go
-			// checker prints confirmed. The number of late writes is compared anyway.
-			if w[3] == "late" {
-				w[3] = "confirmed"
-			}
 			a.Writes = append(a.Writes, fmt.Sprint(w[0], " ", w[1], " ", w[2], " ", w[3]))
 		}
 		out = append(out, a)
@@ -179,10 +164,6 @@ func compare(t *testing.T, faultline string, logs []testLog, failed *failures, o
 	mu.Lock()
 	defer mu.Unlock()
 	for i := range logs {
-		if readTwoWays(py[i], gold[i]) {
-			outcomes["read two ways"]++
-			continue
-		}
 		outcomes[py[i].Outcome]++
 		for _, d := range differences(py[i], gold[i]) {
 			failed.add(d, logs[i])
