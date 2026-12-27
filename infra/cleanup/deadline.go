@@ -4,6 +4,7 @@ package cleanup
 // that they can be tested hard.
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strings"
@@ -19,7 +20,13 @@ const maxAhead = 24 * time.Hour
 // cleanupStack is the stack of the cleanup Lambda itself. It's never touched.
 const cleanupStack = "cleanup"
 
-// stack is everything that shares one stack tag.
+// grace is how long past its deadline a stack has to be before it's deleted.
+// The list of tags can be minutes behind, so a deadline that was moved just in
+// time may still look like the old one.
+const grace = 10 * time.Minute
+
+// stack is everything that shares one stack tag. Something without the tag is a
+// stack of its own, with no name.
 type stack struct {
 	name      string
 	resources []resource
@@ -27,9 +34,16 @@ type stack struct {
 	mistake   string    // why the whole stack has to be left alone, "" if it's fine
 }
 
+func (s stack) String() string {
+	if s.name == "" {
+		return "no stack"
+	}
+	return "stack " + s.name
+}
+
 // expired says that the stack may be deleted.
 func (s stack) expired(now time.Time) bool {
-	return s.mistake == "" && !s.deadline.IsZero() && now.After(s.deadline)
+	return s.mistake == "" && !s.deadline.IsZero() && now.Sub(s.deadline) > grace
 }
 
 // deletable is what may be deleted now. A thing without a deadline of its own
@@ -48,24 +62,30 @@ func (s stack) deletable(now time.Time) []resource {
 }
 
 // group sorts resources into stacks, ordered by name. Anything that isn't
-// Faultline's, has no stack or belongs to the cleanup stack is left out, so
-// nothing later on can delete it.
+// Faultline's or belongs to the cleanup stack is left out, so nothing later on
+// can delete it.
 func group(resources []resource, now time.Time) []stack {
 	byName := map[string][]resource{}
 	for _, r := range resources {
 		name := r.tags[core.TagStack]
-		if r.tags[core.TagProject] != core.ProjectName || name == "" || name == cleanupStack {
+		if r.tags[core.TagProject] != core.ProjectName || name == cleanupStack {
 			continue
 		}
-		byName[name] = append(byName[name], r)
+		key := name
+		if name == "" {
+			key = r.arn // so that each one has its own deadline
+		}
+		byName[key] = append(byName[key], r)
 	}
 	var stacks []stack
-	for name, rs := range byName {
-		s := stack{name: name, resources: rs}
+	for _, rs := range byName {
+		s := stack{name: rs[0].tags[core.TagStack], resources: rs}
 		s.deadline, s.mistake = latestDeadline(rs, now)
 		stacks = append(stacks, s)
 	}
-	slices.SortFunc(stacks, func(a, b stack) int { return strings.Compare(a.name, b.name) })
+	slices.SortFunc(stacks, func(a, b stack) int {
+		return cmp.Or(strings.Compare(a.name, b.name), strings.Compare(a.resources[0].arn, b.resources[0].arn))
+	})
 	return stacks
 }
 

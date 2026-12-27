@@ -42,7 +42,8 @@ func TestWhatMayBeDeleted(t *testing.T) {
 		want      []string // what may be deleted
 		mistake   bool
 	}{
-		{name: "time is up", resources: []resource{thing("a", "aurora", at(-time.Second))}, want: []string{"a"}},
+		{name: "time is up", resources: []resource{thing("a", "aurora", at(-grace-time.Second))}, want: []string{"a"}},
+		{name: "only just past the deadline", resources: []resource{thing("a", "aurora", at(-grace))}},
 		{name: "at the deadline itself", resources: []resource{thing("a", "aurora", at(0))}},
 		{name: "time left", resources: []resource{thing("a", "aurora", at(time.Hour))}},
 		{name: "another time zone", resources: []resource{thing("a", "aurora", "2027-01-02T16:00:00+02:00")}, want: []string{"a"}},
@@ -63,7 +64,8 @@ func TestWhatMayBeDeleted(t *testing.T) {
 		{name: "a foreign deadline doesn't keep our stack", resources: []resource{
 			thing("a", "aurora", at(-2*time.Hour)), foreign,
 		}, want: []string{"a"}},
-		{name: "no stack", resources: []resource{thing("a", "", at(-time.Hour))}},
+		{name: "no stack", resources: []resource{thing("a", "", at(-time.Hour))}, want: []string{"a"}},
+		{name: "no stack and no deadline", resources: []resource{thing("a", "", "")}},
 		{name: "the cleanup stack", resources: []resource{thing("a", "cleanup", at(-time.Hour))}},
 		{name: "unreadable", resources: []resource{thing("a", "aurora", "tomorrow")}, mistake: true},
 		{name: "empty", resources: []resource{emptyTag}, mistake: true},

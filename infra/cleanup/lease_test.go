@@ -3,10 +3,17 @@ package cleanup
 import (
 	"context"
 	"fmt"
+	"io"
 	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	tagging "github.com/aws/aws-sdk-go-v2/service/resourcegroupstaggingapi"
+	taggingtypes "github.com/aws/aws-sdk-go-v2/service/resourcegroupstaggingapi/types"
+
+	"github.com/chrisjacksonn/faultline/internal/core"
 )
 
 // Inside synctest the clock starts in 2000 and only moves when everything waits,
@@ -144,6 +151,280 @@ func TestExtendLeavesAutomatedSnapshotsAlone(t *testing.T) {
 		}
 		if snapshot.tags["delete-after"] != from(time.Hour) {
 			t.Error("tagged an automated snapshot")
+		}
+	})
+}
+
+// Skipping what's gone is right, unless that's everything. Then there's no new
+// deadline anywhere, and the batch would go on with a stack that isn't there.
+func TestExtendIsNoSuccessWhenNothingWasMoved(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := &fake{refuse: map[string]string{}}
+		for _, kind := range []string{"rds:db", "ec2:vpc", "s3:bucket"} {
+			f.refuse[f.make(kind, "deleted-by-hand", "aurora", from(time.Hour)).arn] = "Resource not found"
+		}
+		if err := extend(f, 4*time.Hour); err == nil {
+			t.Errorf("no error, and yet the deadlines are %v", deadlines(f))
+		}
+	})
+}
+
+// cacheTags takes tags the way ElastiCache does. A tag on a group reaches its
+// nodes by itself, and leaves the group "modifying" for up to 44 seconds. Until
+// it's "available" again, the group and its nodes refuse any other change.
+type cacheTags struct {
+	taggingAPI
+	f    *fake
+	busy map[string]time.Time // until when, by group
+}
+
+func (c cacheTags) TagResources(ctx context.Context, in *tagging.TagResourcesInput, _ ...func(*tagging.Options)) (*tagging.TagResourcesOutput, error) {
+	out := &tagging.TagResourcesOutput{FailedResourcesMap: map[string]taggingtypes.FailureInfo{}}
+	for _, arn := range in.ResourceARNList {
+		r := parseARN(arn)
+		// A node is named after its group, with a number behind it.
+		group, _, _ := strings.Cut(r.id, "-00")
+		if strings.HasPrefix(r.kind, "elasticache:") && time.Now().Before(c.busy[group]) {
+			out.FailedResourcesMap[arn] = taggingtypes.FailureInfo{StatusCode: 400, ErrorCode: "InvalidReplicationGroupState",
+				ErrorMessage: aws.String("Cluster not in available state to perform tagging operations.")}
+			continue
+		}
+		tag := []string{arn}
+		if r.kind == "elasticache:replicationgroup" {
+			c.busy[group] = time.Now().Add(44 * time.Second)
+			for _, t := range c.f.things {
+				if strings.Contains(t.arn, ":cluster:"+group+"-00") {
+					tag = append(tag, t.arn)
+				}
+			}
+		}
+		if _, err := c.taggingAPI.TagResources(ctx, &tagging.TagResourcesInput{ResourceARNList: tag, Tags: in.Tags}); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+// caches is a stack with one ElastiCache group for each name, and its network.
+// busy says until when a group is "modifying".
+func caches(busy map[string]time.Time, names ...string) *lease {
+	f := &fake{}
+	for _, name := range names {
+		f.make("elasticache:replicationgroup", name, "elasticache", from(time.Hour))
+		f.make("elasticache:cluster", name+"-001", "elasticache", from(time.Hour))
+		f.make("elasticache:cluster", name+"-002", "elasticache", from(time.Hour))
+	}
+	f.make("ec2:vpc", "vpc-0123456789abcdef0", "elasticache", from(time.Hour))
+	clients := f.clients()
+	clients.tagging = cacheTags{clients.tagging, f, busy}
+	return &lease{clients: clients, stack: "elasticache"}
+}
+
+// afterACrash moves the deadline like the campaign does after every crash: six
+// tries, 20 seconds apart, each with a minute and each to 4 hours from then. If
+// the last one fails too, the batch stops.
+func afterACrash(t *testing.T, l *lease) error {
+	for try := 1; ; try++ {
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		err := l.Extend(ctx, time.Now().Add(core.CleanupAfter))
+		cancel()
+		if err == nil || try == 6 {
+			return err
+		}
+		time.Sleep(20 * time.Second)
+	}
+}
+
+// The nodes of a group are in the list too. Tagging them right after their group
+// is refused, although they already have the tag from it.
+func TestExtendWorksOnAnElastiCacheGroup(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l := caches(map[string]time.Time{}, "faultline-main")
+		for crash := 1; crash <= 3; crash++ {
+			err := afterACrash(t, l)
+			left, _ := l.Left(t.Context())
+			if err != nil {
+				t.Errorf("crash %d: the batch stops with %s left: %v", crash, left.Round(time.Minute), err)
+			}
+			if left < core.CleanupAfter-10*time.Minute {
+				t.Errorf("crash %d: only %s left", crash, left)
+			}
+			time.Sleep(10 * time.Minute) // until the next crash is over
+		}
+	})
+}
+
+// An ElastiCache stack holds several groups, so that batches can run on them
+// side by side. Each batch moves the deadline of the whole stack, and by then
+// another group is often still recovering from another batch's crash.
+func TestExtendWorksWhileAnotherGroupRecovers(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l := caches(map[string]time.Time{"faultline-two": time.Now().Add(5 * time.Minute)}, "faultline-one", "faultline-two")
+		err := afterACrash(t, l)
+		left, _ := l.Left(t.Context())
+		if err != nil {
+			t.Errorf("the batch on the first group stops with %s left: %v", left.Round(time.Minute), err)
+		}
+		if left < core.CleanupAfter-10*time.Minute {
+			t.Errorf("only %s left", left)
+		}
+	})
+}
+
+// ownWords refuses some things with the code and the message of the service that
+// had them, as the tagging API does.
+type ownWords struct {
+	taggingAPI
+	refused map[string]taggingtypes.FailureInfo // by ARN
+}
+
+func (o ownWords) TagResources(ctx context.Context, in *tagging.TagResourcesInput, _ ...func(*tagging.Options)) (*tagging.TagResourcesOutput, error) {
+	out := &tagging.TagResourcesOutput{FailedResourcesMap: map[string]taggingtypes.FailureInfo{}}
+	for _, arn := range in.ResourceARNList {
+		if f, ok := o.refused[arn]; ok {
+			out.FailedResourcesMap[arn] = f
+			continue
+		}
+		if _, err := o.taggingAPI.TagResources(ctx, &tagging.TagResourcesInput{ResourceARNList: []string{arn}, Tags: in.Tags}); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+// The list still holds things that were deleted a while ago, such as the disk of
+// a server that Terraform replaced. They must not stop a batch whose database is
+// fine and whose deadline has moved.
+func TestExtendSkipsWhatIsGone(t *testing.T) {
+	for name, c := range map[string]struct{ arn, code, message string }{
+		"a disk": {arn + "ec2:us-east-1:123456789012:volume/vol-0123456789abcdef0",
+			"InvalidVolume.NotFound", "The volume 'vol-0123456789abcdef0' does not exist."},
+		"a security group": {arn + "ec2:us-east-1:123456789012:security-group/sg-0123456789abcdef0",
+			"InvalidGroup.NotFound", "The security group 'sg-0123456789abcdef0' does not exist"},
+		"a log group": {arn + "logs:us-east-1:123456789012:log-group:/aws/fis/old",
+			"ResourceNotFoundException", "The specified log group does not exist."},
+		"a bucket": {arn + "s3:::faultline-old-logs",
+			"NoSuchBucket", "The specified bucket does not exist"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := &fake{}
+				f.add(c.arn, "aurora", from(time.Hour))
+				db := f.make("rds:db", "faultline-aurora-1", "aurora", from(time.Hour))
+				clients := f.clients()
+				clients.tagging = ownWords{clients.tagging, map[string]taggingtypes.FailureInfo{
+					c.arn: {ErrorCode: taggingtypes.ErrorCode(c.code), ErrorMessage: aws.String(c.message), StatusCode: 400},
+				}}
+				l := &lease{clients: clients, stack: "aurora"}
+				if err := l.Extend(t.Context(), time.Now().Add(4*time.Hour)); err != nil {
+					t.Errorf("everything that exists has its new deadline, and yet: %v", err)
+				}
+				if got := db.tags["delete-after"]; got != from(4*time.Hour) {
+					t.Errorf("the database's deadline is %s", got)
+				}
+			})
+		})
+	}
+}
+
+// The same goes for a role, which has its own call.
+func TestExtendSkipsARoleThatIsGone(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := &fake{fail: map[string][]error{"TagRole": {apiError("NoSuchEntity")}}}
+		f.make("iam:role", "faultline-aurora-old", "aurora", from(time.Hour))
+		f.make("rds:db", "faultline-aurora-1", "aurora", from(time.Hour))
+		if err := extend(f, 4*time.Hour); err != nil {
+			t.Error(err)
+		}
+	})
+}
+
+// Something in a stack that has no deadline is there to stay. Keeping the stack
+// alive for a while must not end that.
+func TestALeaseGivesNothingANewDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := &fake{}
+		f.make("rds:db", "faultline-aurora-1", "aurora", from(time.Hour))
+		f.make("s3:bucket", "faultline-raw-logs", "aurora", "").objects = []string{"the only copy"}
+
+		if err := extend(f, 4*time.Hour); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(5 * time.Hour) // the batch is over
+		if _, err := deleteExpired(context.Background(), f.clients(), io.Discard); err != nil {
+			t.Fatal(err)
+		}
+		if f.find("rds:db", "faultline-aurora-1") != nil {
+			t.Error("the database is still there after its deadline")
+		}
+		if f.find("s3:bucket", "faultline-raw-logs") == nil {
+			t.Error("deleted a bucket that had no deadline, with everything in it")
+		}
+	})
+}
+
+// lateTags goes on listing the old deadline for a while after it was moved. The
+// tagging service took up to 51 seconds in AWS's own tests, and AWS says to wait
+// 5 minutes.
+type lateTags struct {
+	taggingAPI
+	f   *fake
+	old map[string]string    // the deadline from before the move, by ARN
+	at  map[string]time.Time // when it was moved
+}
+
+const listedAfter = 5 * time.Minute
+
+func (l lateTags) TagResources(ctx context.Context, in *tagging.TagResourcesInput, _ ...func(*tagging.Options)) (*tagging.TagResourcesOutput, error) {
+	for _, t := range l.f.things {
+		for _, arn := range in.ResourceARNList {
+			if t.arn == arn {
+				l.old[arn], l.at[arn] = t.tags["delete-after"], time.Now()
+			}
+		}
+	}
+	return l.taggingAPI.TagResources(ctx, in)
+}
+
+func (l lateTags) GetResources(ctx context.Context, in *tagging.GetResourcesInput, _ ...func(*tagging.Options)) (*tagging.GetResourcesOutput, error) {
+	out, err := l.taggingAPI.GetResources(ctx, in)
+	if err != nil {
+		return nil, err
+	}
+	for _, m := range out.ResourceTagMappingList {
+		at, moved := l.at[aws.ToString(m.ResourceARN)]
+		if !moved || time.Since(at) >= listedAfter {
+			continue
+		}
+		for i, tag := range m.Tags {
+			if aws.ToString(tag.Key) == "delete-after" {
+				m.Tags[i].Value = aws.String(l.old[aws.ToString(m.ResourceARN)])
+			}
+		}
+	}
+	return out, nil
+}
+
+// Extend said yes, so the stack must live, even if the list still shows the
+// deadline from before when that one passes. There's no IAM role in this stack,
+// because the tags of a role are read from IAM itself.
+func TestADeadlineThatShowsUpLateStillCounts(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := &fake{}
+		f.make("rds:db", "faultline-aurora-1", "aurora", from(2*time.Minute))
+		f.make("ec2:vpc", "vpc-0123456789abcdef0", "aurora", from(2*time.Minute))
+		clients := f.clients()
+		clients.tagging = lateTags{clients.tagging, f, map[string]string{}, map[string]time.Time{}}
+		l := &lease{clients: clients, stack: "aurora"}
+		if err := l.Extend(t.Context(), time.Now().Add(4*time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(2*time.Minute + time.Second)
+		if _, err := deleteExpired(t.Context(), clients, io.Discard); err != nil {
+			t.Fatal(err)
+		}
+		if len(f.calls) > 0 {
+			t.Errorf("the stack has almost 4 hours left, and yet: %q", f.calls)
 		}
 	})
 }

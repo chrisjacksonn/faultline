@@ -3,6 +3,7 @@ package cleanup
 import (
 	"context"
 	"fmt"
+	"io"
 	"slices"
 	"strings"
 	"testing"
@@ -80,7 +81,7 @@ func run(t *testing.T, f *fake) int {
 func TestDatabasesAreDeletedInOrder(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := &fake{}
-		databases(f, from(-time.Minute))
+		databases(f, from(-15*time.Minute))
 		if passes := run(t, f); passes > 5 || len(f.things) != 0 {
 			t.Errorf("took %d passes and left %d things", passes, len(f.things))
 		}
@@ -97,7 +98,7 @@ func TestAnErrorDoesNotStopTheRest(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := &fake{fail: map[string][]error{"DeleteDBInstance": {throttled}}}
 		for _, id := range []string{"a", "b"} {
-			f.make("rds:db", id, "mysql", from(-time.Minute))
+			f.make("rds:db", id, "mysql", from(-15*time.Minute))
 		}
 		left, err := deleteExpired(context.Background(), f.clients(), t.Output())
 		if err != nil || left != 2 || f.find("rds:db", "a") == nil || f.find("rds:db", "b") != nil {
@@ -115,7 +116,7 @@ func TestWhatIsNeverDeleted(t *testing.T) {
 		f.make("rds:db", "no-project", "mysql", past).tags = map[string]string{"stack": "mysql", "delete-after": past}
 		f.make("rds:db", "no-deadline", "mysql", "")
 		f.make("rds:db", "cleanup", "cleanup", past)
-		f.make("rds:db", "no-stack", "", past)
+		f.make("rds:db", "no-stack-no-deadline", "", "")
 		f.make("rds:db", "running", "aurora", from(time.Hour))
 		f.make("rds:db", "old-part-of-running", "aurora", past)
 
@@ -172,7 +173,7 @@ func TestUnknownKindsAreReported(t *testing.T) {
 func TestTwoAtOnce(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := &fake{}
-		databases(f, from(-time.Minute))
+		databases(f, from(-15*time.Minute))
 		ctx := context.Background()
 		all, err := f.clients().list(ctx)
 		if err != nil {
@@ -216,7 +217,7 @@ func network(f *fake, stack, deadline string) {
 func TestNetworkIsDeletedFromTheInsideOut(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := &fake{}
-		network(f, "aurora", from(-time.Minute))
+		network(f, "aurora", from(-15*time.Minute))
 		if passes := run(t, f); passes > 4 || len(f.things) != 0 {
 			t.Errorf("took %d passes and left %d things", passes, len(f.things))
 		}
@@ -239,7 +240,7 @@ func extras(f *fake, stack, deadline string) {
 func TestStorageAndRolesAreDeleted(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := &fake{}
-		extras(f, "aurora", from(-time.Minute))
+		extras(f, "aurora", from(-15*time.Minute))
 		// The role comes first, while its profile still holds it.
 		if passes := run(t, f); passes > 2 || len(f.things) != 0 {
 			t.Errorf("took %d passes and left %d things", passes, len(f.things))
@@ -253,10 +254,46 @@ func TestHalfEmptiedBucketAndRoleAreFinishedLater(t *testing.T) {
 			"DeleteObjects":    {nil, apiError("SlowDown")},
 			"DetachRolePolicy": {throttled},
 		}}
-		extras(f, "aurora", from(-time.Minute))
+		extras(f, "aurora", from(-15*time.Minute))
 		run(t, f)
 		if len(f.things) != 0 {
 			t.Errorf("left %d things", len(f.things))
+		}
+	})
+}
+
+// The list of tags can be minutes behind, so a deadline that has only just
+// passed may have been moved already.
+func TestADeadlineThatHasOnlyJustPassedIsLeftAlone(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := &fake{}
+		f.make("rds:db", "just", "mysql", from(-grace))
+		if left, err := deleteExpired(t.Context(), f.clients(), t.Output()); left != 0 || err != nil || len(f.calls) != 0 {
+			t.Errorf("left %d, %v, asked for %q", left, err, f.calls)
+		}
+		time.Sleep(time.Second)
+		if _, err := deleteExpired(t.Context(), f.clients(), t.Output()); err != nil || len(f.things) != 0 {
+			t.Errorf("still there after more than %s: %v", grace, err)
+		}
+	})
+}
+
+// Something made by hand may have our project and a deadline but no stack. It's
+// ours all the same, and its deadline says nothing about the others like it.
+func TestSomethingWithoutAStackIsDeleted(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := &fake{}
+		for id, deadline := range map[string]string{"tried-by-hand": from(-time.Hour), "still-wanted": from(time.Hour)} {
+			delete(f.make("rds:db", id, "", deadline).tags, "stack")
+		}
+		if err := sweep(t.Context(), f.clients(), false, io.Discard); err == nil {
+			t.Error("faultline sweep finds nothing wrong")
+		}
+		if _, err := deleteExpired(t.Context(), f.clients(), t.Output()); err != nil {
+			t.Error(err)
+		}
+		if f.find("rds:db", "tried-by-hand") != nil || f.find("rds:db", "still-wanted") == nil {
+			t.Errorf("deleted the wrong things: %q", f.calls)
 		}
 	})
 }

@@ -29,7 +29,7 @@ STACK    WHAT            NAME                           TIME LEFT
 mysql    rds:db          faultline-mysql                1h30m0s
 aurora   s3:bucket       faultline-logs-************    past its deadline by 1h0m0s
 cleanup  logs:log-group  /aws/lambda/faultline-cleanup  stays, it's the cleanup itself
--        ssm:parameter   /faultline/loose               no stack, so it's never deleted
+-        ssm:parameter   /faultline/loose               past its deadline by 1h0m0s
 IAM roles and instance profiles:
 STACK   WHAT      NAME                     TIME LEFT
 aurora  iam:role  faultline-aurora-runner  past its deadline by 1h0m0s
@@ -64,7 +64,7 @@ func TestSweepWithNothingWrong(t *testing.T) {
 func TestSweepDeletesUntilNothingIsLeft(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := &fake{}
-		past := from(-time.Minute)
+		past := from(-15 * time.Minute)
 		databases(f, past)
 		network(f, "all", past)
 		extras(f, "all", past)
@@ -83,7 +83,7 @@ func TestSweepDeletesUntilNothingIsLeft(t *testing.T) {
 func TestSweepGivesUp(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := &fake{}
-		f.make("rds:db", "slow", "mysql", from(-time.Minute)).takes = 1000000
+		f.make("rds:db", "slow", "mysql", from(-15*time.Minute)).takes = 1000000
 		start := time.Now()
 		err := sweep(context.Background(), f.clients(), true, io.Discard)
 		if err == nil || !strings.Contains(err.Error(), "still there") {
@@ -98,7 +98,7 @@ func TestSweepGivesUp(t *testing.T) {
 func TestSweepStopsWhenAsked(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := &fake{}
-		f.make("rds:db", "slow", "mysql", from(-time.Minute)).takes = 1000000
+		f.make("rds:db", "slow", "mysql", from(-15*time.Minute)).takes = 1000000
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
 		if err := sweep(ctx, f.clients(), true, io.Discard); !errors.Is(err, context.DeadlineExceeded) {

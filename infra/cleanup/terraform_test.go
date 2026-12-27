@@ -110,7 +110,7 @@ func TestEverythingOurTerraformMakesCanBeDeleted(t *testing.T) {
 func TestAWholeStackOfEveryTypeGoes(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := &fake{}
-		past := from(-time.Minute)
+		past := from(-15 * time.Minute)
 		databases(f, past)
 		network(f, "all", past)
 		extras(f, "all", past)

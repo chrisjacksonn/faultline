@@ -62,11 +62,13 @@ func sweep(ctx context.Context, c *clients, remove bool, out io.Writer) error {
 // report prints a table of everything, and says whether something is past its
 // deadline and what makes no sense.
 func report(out io.Writer, all []resource, now time.Time) (expired bool, mistakes []error) {
-	stacks := map[string]stack{}
+	stackOf := map[string]stack{} // by ARN
 	for _, s := range group(all, now) {
-		stacks[s.name] = s
+		for _, r := range s.resources {
+			stackOf[r.arn] = s
+		}
 		if s.mistake != "" {
-			mistakes = append(mistakes, fmt.Errorf("leaving stack %s alone: %s", s.name, s.mistake))
+			mistakes = append(mistakes, fmt.Errorf("leaving %s alone: %s", s, s.mistake))
 		}
 		expired = expired || len(s.deletable(now)) > 0
 	}
@@ -77,8 +79,7 @@ func report(out io.Writer, all []resource, now time.Time) (expired bool, mistake
 		if strings.HasPrefix(r.kind, "iam:") {
 			w = &identities
 		}
-		name := r.tags[core.TagStack]
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", orDash(name), r.kind, r.id, timeLeft(stacks[name], r, now))
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", orDash(r.tags[core.TagStack]), r.kind, r.id, timeLeft(stackOf[r.arn], r, now))
 	}
 	print := func(title, rows string) {
 		if rows == "" {
@@ -104,13 +105,11 @@ func timeLeft(s stack, r resource, now time.Time) string {
 	switch {
 	case r.tags[core.TagStack] == cleanupStack:
 		return "stays, it's the cleanup itself"
-	case s.name == "":
-		return "no stack, so it's never deleted"
 	case s.mistake != "":
 		return "left alone, see the error"
 	case !hasDeadline:
 		return "no deadline, so it's never deleted"
-	case s.expired(now):
+	case now.After(s.deadline):
 		return "past its deadline by " + now.Sub(s.deadline).Round(time.Minute).String()
 	}
 	return s.deadline.Sub(now).Round(time.Minute).String()

@@ -30,17 +30,17 @@ func deleteExpired(ctx context.Context, c *clients, log io.Writer) (left int, er
 
 	type job struct {
 		resource
-		stack    string
+		stack    stack
 		deadline time.Time
 	}
 	var jobs []job
 	var errs []error
 	for _, s := range group(all, now) {
 		if s.mistake != "" {
-			errs = append(errs, fmt.Errorf("leaving stack %s alone: %s", s.name, s.mistake))
+			errs = append(errs, fmt.Errorf("leaving %s alone: %s", s, s.mistake))
 		}
 		for _, r := range s.deletable(now) {
-			jobs = append(jobs, job{r, s.name, s.deadline})
+			jobs = append(jobs, job{r, s, s.deadline})
 		}
 	}
 	slices.SortStableFunc(jobs, func(a, b job) int { return cmp.Compare(kinds[a.kind].order, kinds[b.kind].order) })
@@ -52,12 +52,12 @@ func deleteExpired(ctx context.Context, c *clients, log io.Writer) (left int, er
 		}
 		left++
 		if err == nil {
-			fmt.Fprintln(log, scrub(fmt.Sprintf("deleting %s in stack %s", j.resource, j.stack)))
+			fmt.Fprintln(log, scrub(fmt.Sprintf("deleting %s in %s", j.resource, j.stack)))
 			continue
 		}
-		fmt.Fprintln(log, scrub(fmt.Sprintf("not yet: %s in stack %s: %v", j.resource, j.stack, err)))
+		fmt.Fprintln(log, scrub(fmt.Sprintf("not yet: %s in %s: %v", j.resource, j.stack, err)))
 		if now.Sub(j.deadline) > overdue {
-			errs = append(errs, fmt.Errorf("%s in stack %s is overdue: %w", j.resource, j.stack, err))
+			errs = append(errs, fmt.Errorf("%s in %s is overdue: %w", j.resource, j.stack, err))
 		}
 	}
 	return left, scrubbed(errors.Join(errs...))

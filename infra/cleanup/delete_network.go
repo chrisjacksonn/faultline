@@ -36,7 +36,7 @@ func init() {
 			// This call reports failures in its answer.
 			for _, u := range out.Unsuccessful {
 				if u.Error != nil {
-					return &ec2Error{aws.ToString(u.Error.Code), aws.ToString(u.Error.Message)}
+					return &awsError{aws.ToString(u.Error.Code), aws.ToString(u.Error.Message)}
 				}
 			}
 			return nil
@@ -109,8 +109,8 @@ func deleteGateway(c *clients, ctx context.Context, r resource) error {
 	return err
 }
 
-// ec2Error is an error that EC2 put in an answer, made to look like the others.
-type ec2Error struct{ code, message string }
+// awsError is an error that AWS put inside an answer, made to look like the others.
+type awsError struct{ code, message string }
 
-func (e *ec2Error) Error() string     { return e.code + ": " + e.message }
-func (e *ec2Error) ErrorCode() string { return e.code }
+func (e *awsError) Error() string     { return e.code + ": " + e.message }
+func (e *awsError) ErrorCode() string { return e.code }

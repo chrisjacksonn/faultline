@@ -25,11 +25,12 @@ type lease struct {
 }
 
 // Extend moves the delete-after time of everything in the stack to until. It
-// never moves one closer.
+// never moves one closer, and never gives one to something that has none,
+// because that would get it deleted.
 //
-// The stack lives as long as the latest deadline in it, so a failure halfway
-// can't get a running test deleted. It's still an error, so that the caller
-// tries again.
+// The stack lives as long as the latest deadline in it, so it's done once that
+// is until. What AWS won't tag because it's busy, such as a group that is still
+// recovering from a crash, gets its tag after the next one.
 func (l *lease) Extend(ctx context.Context, until time.Time) error {
 	now := time.Now()
 	until = until.UTC().Truncate(time.Second) // the tag has whole seconds
@@ -41,8 +42,8 @@ func (l *lease) Extend(ctx context.Context, until time.Time) error {
 		return err
 	}
 	var move []resource
-	var errs []error
 	found := false
+	moved := false // the stack's latest deadline is until or later
 	for _, s := range group(all, now) {
 		if s.name != l.stack {
 			continue
@@ -52,14 +53,17 @@ func (l *lease) Extend(ctx context.Context, until time.Time) error {
 			// Moving a deadline that's too far away would bring it closer.
 			return errors.New(s.mistake)
 		}
+		moved = !s.deadline.Before(until)
 		for _, r := range s.resources {
-			// AWS makes and removes these by itself. One that refused the tag
-			// would stop the run for nothing.
-			if automated(r) != nil {
+			// AWS makes and removes automated snapshots by itself, so one that
+			// refused the tag would stop the run for nothing. The nodes of an
+			// ElastiCache group get the group's tags, and tagging them while the
+			// group is busy with that is refused.
+			if automated(r) != nil || r.kind == "elasticache:cluster" {
 				continue
 			}
 			old, err := time.Parse(time.RFC3339, r.tags[core.TagDeleteAfter])
-			if err != nil || old.Before(until) { // missing, or earlier
+			if err == nil && old.Before(until) {
 				move = append(move, r)
 			}
 		}
@@ -68,6 +72,16 @@ func (l *lease) Extend(ctx context.Context, until time.Time) error {
 		return fmt.Errorf("found nothing in stack %q", l.stack)
 	}
 
+	var errs, later []error
+	failed := func(r resource, err error) {
+		switch {
+		case gone(err): // the list can hold things that were deleted a while ago
+		case busy(err):
+			later = append(later, fmt.Errorf("%s: %w", r, err))
+		default:
+			errs = append(errs, fmt.Errorf("%s: %w", r, err))
+		}
+	}
 	value := until.Format(time.RFC3339)
 	var arns []string
 	for _, r := range move {
@@ -79,9 +93,12 @@ func (l *lease) Extend(ctx context.Context, until time.Time) error {
 			_, err = l.clients.iam.TagInstanceProfile(ctx, &iam.TagInstanceProfileInput{InstanceProfileName: aws.String(r.id), Tags: deleteAfter(value)})
 		default:
 			arns = append(arns, r.arn)
+			continue
 		}
-		if err != nil && !gone(err) {
-			errs = append(errs, fmt.Errorf("%s: %w", r, err))
+		if err != nil {
+			failed(r, err)
+		} else {
+			moved = true
 		}
 	}
 	for batch := range slices.Chunk(arns, tagBatch) {
@@ -94,16 +111,34 @@ func (l *lease) Extend(ctx context.Context, until time.Time) error {
 			continue
 		}
 		// The call succeeds even when some of them weren't tagged.
+		if len(out.FailedResourcesMap) < len(batch) {
+			moved = true
+		}
 		for arn, f := range out.FailedResourcesMap {
 			message := aws.ToString(f.ErrorMessage)
-			// The list can still hold things that were deleted a while ago.
+			// Not every service puts it in the code.
 			if strings.Contains(message, "NotFound") || strings.Contains(message, "not found") {
 				continue
 			}
-			errs = append(errs, fmt.Errorf("%s: %s: %s", parseARN(arn), f.ErrorCode, message))
+			failed(parseARN(arn), &awsError{string(f.ErrorCode), message})
 		}
 	}
+	if !moved {
+		errs = append(errs, later...)
+		errs = append(errs, fmt.Errorf("nothing in stack %q has the new deadline", l.stack))
+	}
 	return scrubbed(errors.Join(errs...))
+}
+
+// busy says that AWS won't change the thing in the state it's in, and will later.
+func busy(err error) bool {
+	var e *awsError
+	if !errors.As(err, &e) {
+		return false
+	}
+	// Such as InvalidReplicationGroupState or InvalidDBClusterStateFault.
+	return strings.HasPrefix(e.code, "Invalid") && strings.Contains(e.code, "State") ||
+		strings.Contains(e.message, "not in available state")
 }
 
 func deleteAfter(value string) []iamtypes.Tag {
