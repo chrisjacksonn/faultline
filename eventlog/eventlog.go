@@ -11,7 +11,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"sync"
 
@@ -93,21 +92,6 @@ func (l *File) scrub(s string) string {
 		}
 	}
 	return Scrub(s)
-}
-
-var (
-	hostName = regexp.MustCompile(`(?i)[a-z0-9.-]+\.amazonaws\.com(\.cn)?(:\d+)?`)
-	ipv4     = regexp.MustCompile(`\b\d{1,3}(\.\d{1,3}){3}(:\d+)?\b`)
-	ipv6     = regexp.MustCompile(`(?i)\[?\b[0-9a-f]{0,4}(:[0-9a-f]{0,4}){2,7}\b\]?(:\d+)?`)
-	account  = regexp.MustCompile(`\b\d{12}\b`)
-)
-
-// Scrub takes database addresses and account numbers out of a piece of text.
-func Scrub(s string) string {
-	s = hostName.ReplaceAllString(s, "<address>")
-	s = ipv4.ReplaceAllString(s, "<address>")
-	s = ipv6.ReplaceAllString(s, "<address>")
-	return account.ReplaceAllString(s, "<account>")
 }
 
 // Compress makes path.gz, deletes path once the compressed copy is safely on
