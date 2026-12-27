@@ -4,7 +4,7 @@ The `faultline` command. It runs batches of crashes, judges each one, and keeps 
 
 ```
 faultline run     --target aurora --setup default --crash failover --count 25 --config ssm:/faultline/aurora --out DIR
-faultline run     --plan plan.json --config FILE --out DIR
+faultline run     --plan plan.json --config FILE --out DIR --state DIR
 faultline check   [--writes | --json] LOG...
 faultline report  DIR...
 faultline decide  DIR-A DIR-B
@@ -19,10 +19,13 @@ results/<batch name>/<run id>.json   the summary of one crash, a core.Result
 logs/<run id>.jsonl.gz               its raw log
 ```
 
+`--state` is where the databases count the crashes that AWS only allows so often a day. It's `state` inside `--out` if it's left out. Processes that run side by side have to share one.
+
 ## What it must do
 
 - **Settings:** `core.Defaults()` for real databases and `core.Quick()` for the pretend one. A plan file is a `core.Plan` in JSON, and anything it leaves out gets the default. Refuse settings that `core.Batch.Validate` refuses.
 - **Connecting:** `--config` is a JSON file holding a `core.Config`, or `ssm:` and the name of an encrypted SSM parameter holding the same JSON. The address, the user name and the password go to `eventlog.Create` as secrets, and never into output, results or errors.
+- **Where it ran:** fill in `RunInfo.Client` with the operating system, the Go version and the version of every database driver, and on AWS also the server type, zone and image from the metadata service. AWS's terms only allow publishing a benchmark with everything someone needs to repeat it.
 - **Its own network:** on AWS, a beat needs a TCP connection to an AWS address in the same region that isn't the database.
 - **Between crashes:** wait until the database and its standby are healthy, up to 30 minutes.
 - **Cleanup deadline (rule 1):** after every finished crash, valid or invalid, move `delete-after` to 4 hours from then. A stuck run doesn't move it. If moving it keeps failing, stop the batch and say so, because the stack is about to be deleted.

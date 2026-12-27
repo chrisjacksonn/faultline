@@ -13,13 +13,14 @@ type Config struct {
 	Target   string            `json:"target"`           // folder name under targets, or "fake"
 	Setup    string            `json:"setup"`            // "default", or one of the target's other setups
 	Stack    string            `json:"stack"`            // the stack tag on everything that belongs to it
-	Region   string            `json:"region,omitempty"` // empty when it isn't on AWS
+	Region   string            `json:"region,omitempty"` // empty when it isn't on AWS, and then nothing may call AWS
 	Endpoint string            `json:"endpoint"`         // host:port of the endpoint that takes writes
 	User     string            `json:"user,omitempty"`
 	Password string            `json:"password,omitempty"`
 	Database string            `json:"database,omitempty"`
 	TLS      bool              `json:"tls,omitempty"` // always true on AWS
 	IDs      map[string]string `json:"ids,omitempty"` // names the crash commands need, such as the cluster identifier
+	StateDir string            `json:"-"`             // where to keep files between runs, such as internal/limit's counts
 }
 
 // String leaves out the address and the password.

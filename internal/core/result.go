@@ -22,6 +22,10 @@ type RunInfo struct {
 	Tool     string    `json:"tool"`           // the version of Faultline that ran it
 	Settings Settings  `json:"settings"`
 	Info     Info      `json:"info"`
+
+	// Client is where Faultline itself ran: server type, zone, image, operating
+	// system, Go version and driver versions. Repeating a test needs it.
+	Client map[string]string `json:"client,omitempty"`
 }
 
 // Outcome is one of the three ways a run can turn out.
