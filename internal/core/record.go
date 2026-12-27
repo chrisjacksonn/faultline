@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"encoding/json"
+	strict "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -101,18 +102,94 @@ func ReadLog(r io.Reader) ([]Record, error) {
 		if err != nil {
 			return recs, fmt.Errorf("%w: line %d has no end", ErrCut, len(recs)+1)
 		}
-		var rec struct {
-			Record
-			T *int64 `json:"t"` // to tell a line without a time from one at 0
-		}
-		if err := json.Unmarshal(line, &rec); err != nil {
+		rec, err := parse(line)
+		if err != nil {
 			return recs, fmt.Errorf("%w: line %d: %v", ErrCut, len(recs)+1, err)
 		}
-		if rec.E == "" || rec.T == nil {
-			return recs, fmt.Errorf("%w: line %d has no e or no t", ErrCut, len(recs)+1)
+		recs = append(recs, rec)
+	}
+}
+
+// fields is the table in DESIGN.md: what each kind of line holds besides e.
+var fields = map[Event][]string{
+	EvStart:   {"t", "run"},
+	EvSend:    {"t", "w", "k", "n"},
+	EvOK:      {"t", "w", "k", "n"},
+	EvUnknown: {"t", "w", "k", "n", "err"},
+	EvCrash:   {"t"},
+	EvCrashed: {"t", "note"},
+	EvRead:    {"t", "p", "w", "k", "v"},
+	EvBeat:    {"t"},
+	EvEnd:     {"t", "s", "err"},
+}
+
+// parse reads one line and looks at the fields from the table, no more and no
+// less. Reading straight into a Record would turn a missing number into 0, which
+// looks like a real one.
+func parse(line []byte) (Record, error) {
+	has, err := parseObject(line)
+	if err != nil {
+		return Record{}, err
+	}
+	var rec Record
+	if err := has.get("e", &rec.E); err != nil {
+		return rec, err
+	}
+	names, known := fields[rec.E]
+	if !known {
+		_ = json.Unmarshal(line, &rec) // it's only for people, so whatever fits is fine
+		return rec, nil
+	}
+	to := map[string]any{"t": &rec.T, "w": &rec.W, "k": &rec.K, "n": &rec.N, "p": &rec.P, "v": &rec.V, "s": &rec.S, "note": &rec.Note, "err": &rec.Err}
+	for _, name := range names {
+		if name == "run" {
+			rec.Run, err = parseRun(has[name])
+		} else {
+			err = has.get(name, to[name])
 		}
-		rec.Record.T = *rec.T
-		recs = append(recs, rec.Record)
+		if mayMiss := name == "err" || name == "note" || name == "v"; err != nil && !(mayMiss && err == errMissing) {
+			return rec, fmt.Errorf("%s: %w", name, err)
+		}
+	}
+	return rec, nil
+}
+
+// parseRun reads the run of a start line. A checker needs three of its fields, and
+// the others may be anything.
+func parseRun(raw []byte) (*RunInfo, error) {
+	run, err := parseObject(raw)
+	if err != nil {
+		return nil, err
+	}
+	settings, err := parseObject(run["settings"])
+	if err != nil {
+		return nil, err
+	}
+	var info RunInfo
+	_ = json.Unmarshal(raw, &info)
+	return &info, errors.Join(run.get("id", &info.ID), settings.get("writers", &info.Settings.Writers), settings.get("reread", &info.Settings.Reread))
+}
+
+// object is a JSON object whose fields haven't been read yet.
+type object map[string]json.RawMessage
+
+// parseObject is strict: it refuses a field that's there twice and text that isn't
+// UTF-8, and it doesn't take "T" for "t".
+func parseObject(raw []byte) (o object, err error) {
+	return o, strict.Unmarshal(raw, &o)
+}
+
+var errMissing = errors.New("it's missing")
+
+// get reads one field. A null is the same as no field at all.
+func (o object) get(name string, to any) error {
+	switch raw := o[name]; {
+	case raw == nil || string(raw) == "null":
+		return errMissing
+	case raw[0] == '-':
+		return errors.New("it's below 0")
+	default:
+		return json.Unmarshal(raw, to)
 	}
 }
 

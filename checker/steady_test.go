@@ -22,7 +22,7 @@ func TestSameReasonEveryTime(t *testing.T) {
 			}
 		}
 	}
-	unsent := `{"t":0,"e":"start","run":{"id":"x","settings":{"writers":9}}}` + "\n"
+	unsent := `{"t":0,"e":"start","run":{"id":"x","settings":{"writers":9,"reread":1}}}` + "\n"
 	for w := range 9 {
 		unsent += `{"t":1,"e":"send","w":` + string(rune('1'+w)) + `,"k":1,"n":1}` + "\n"
 	}

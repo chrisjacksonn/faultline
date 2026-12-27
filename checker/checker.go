@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"slices"
 	"time"
 
@@ -36,7 +37,7 @@ const maxSilence = int64(time.Second)
 // log isn't an error, it's an invalid run.
 func Check(r io.Reader) (core.Result, []Verdict) {
 	recs, err := core.ReadLog(r)
-	c := &check{writers: map[int]*writer{}, keys: map[keyID]*key{}}
+	c := &check{writers: map[int]*writer{}, keys: map[keyID]*key{}, unknown: math.MaxInt64}
 	if err != nil {
 		c.damaged("%v", err)
 	}
@@ -45,7 +46,7 @@ func Check(r io.Reader) (core.Result, []Verdict) {
 		return c.unjudged(core.Invalid)
 	}
 	c.res.Run = *recs[0].Run
-	c.end = recs[len(recs)-1]
+	c.began, c.end = recs[0].T, recs[len(recs)-1]
 	switch {
 	case c.end.E != core.EvEnd:
 		c.damaged("the log doesn't stop at an end line, so the tool was killed")
@@ -98,8 +99,10 @@ type check struct {
 	beats   []int64
 	crash   []int64 // when the crash command was sent, once if all is well
 	crashed []int64 // when the crash was proven, once if all is well
-	unknown int64   // when the first unknown write failed, 0 if none did
+	unknown int64   // when the first unknown write failed, the end of time if none did
 	wrote   int64   // when the last write got its result or was sent
+	began   int64   // when the run began, 0 if all is well
+	ends    int     // how many end lines there are, 1 if all is well
 	end     core.Record
 }
 
@@ -134,6 +137,15 @@ func (c *check) add(r core.Record) {
 		c.beats = append(c.beats, r.T)
 	case core.EvStart:
 		c.damaged("there are two start lines")
+	case core.EvEnd:
+		if c.ends++; c.ends > 1 {
+			c.damaged("there are two end lines")
+		}
+	default:
+		return
+	}
+	if r.T < c.began || r.T > c.end.T {
+		c.damaged("there's a %s line at %s, before the run began or after it ended", r.E, time.Duration(r.T))
 	}
 }
 
@@ -184,9 +196,7 @@ func (c *check) result(r core.Record) {
 	if r.E == core.EvUnknown {
 		k.closed = true
 		w.broken, w.trouble = true, r.T
-		if c.unknown == 0 || r.T < c.unknown {
-			c.unknown = r.T
-		}
+		c.unknown = min(c.unknown, r.T)
 		return
 	}
 	k.ok = append(k.ok, r.N)
@@ -226,7 +236,7 @@ func (c *check) finish() (core.Result, []Verdict) {
 	switch {
 	case len(c.crash) == 0:
 		c.invalid("no crash command was sent")
-	case c.unknown != 0 && c.unknown < c.crash[0]:
+	case c.unknown < c.crash[0]:
 		c.invalid("a write was unknown before the crash command was sent")
 	}
 	if c.reason == "" && c.end.S == core.EndStuck {

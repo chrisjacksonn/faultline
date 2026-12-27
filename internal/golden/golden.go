@@ -328,6 +328,12 @@ func Cases() []Case {
 			s.at(12_000, core.Record{E: core.EvNote, W: 1, Err: "connection refused"})
 			s.at(12_500, core.Record{E: "something-new", W: 9, K: 9, N: 9})
 		}},
+		{"odd-note", "a line with another e is skipped, whatever its fields hold", fine, func(s *scene) {
+			s.raw = change(`{"t":13000000000,"e":"crashed"`, `{"t":12500000000,"e":"later","n":"soon","w":-1}`+"\n"+`{"t":13000000000,"e":"crashed"`)
+		}},
+		{"extra-field", "a field that isn't in the table for that line is skipped, whatever it holds", fine, func(s *scene) {
+			s.raw = change(`"e":"crash"}`, `"e":"crash","n":"x"}`)
+		}},
 		{"stuck", "the database never settled, so nothing is known about lost writes", stuck, func(s *scene) {
 			s.drop(is(core.EvCrashed))
 			s.drop(func(r core.Record) bool { return r.K == 2 })
@@ -371,17 +377,34 @@ func Cases() []Case {
 			s.raw = func(b []byte) []byte { return b[:len(b)-1] }
 		}},
 		{"broken-line", "one line in the middle isn't JSON", invalid, func(s *scene) {
-			s.raw = func(b []byte) []byte { return bytes.Replace(b, []byte(`{"t":9010000000`), []byte(`"t":9010000000`), 1) }
+			s.raw = change(`{"t":9010000000`, `"t":9010000000`)
 		}},
 		{"missing-field", "a line doesn't say which write it's about", invalid, func(s *scene) {
-			s.raw = func(b []byte) []byte {
-				return bytes.Replace(b, []byte(`{"t":14510000000,"e":"ok","w":1,"k":2,"n":5}`), []byte(`{"t":14510000000,"e":"ok","w":1,"k":2}`), 1)
-			}
+			s.raw = change(`{"t":14510000000,"e":"ok","w":1,"k":2,"n":5}`, `{"t":14510000000,"e":"ok","w":1,"k":2}`)
 		}},
 		{"wrong-type", "a time is written as text", invalid, func(s *scene) {
-			s.raw = func(b []byte) []byte {
-				return bytes.Replace(b, []byte(`{"t":9010000000,`), []byte(`{"t":"9010000000",`), 1)
-			}
+			s.raw = change(`{"t":9010000000,`, `{"t":"9010000000",`)
+		}},
+		{"missing-time", "a line doesn't say when it happened, which isn't the same as 0", invalid, func(s *scene) {
+			s.raw = change(`{"t":9010000000,"e":"ok","w":1,`, `{"e":"ok","w":1,`)
+		}},
+		{"capital-field", "a T isn't a t", invalid, func(s *scene) {
+			s.raw = change(`{"t":9010000000,"e":"ok","w":1,`, `{"T":9010000000,"e":"ok","w":1,`)
+		}},
+		{"field-twice", "a line has two times", invalid, func(s *scene) {
+			s.raw = change(`{"t":9010000000,"e":"ok","w":1,`, `{"t":9010000000,"t":9010000001,"e":"ok","w":1,`)
+		}},
+		{"negative-time", "a line is from before the run", invalid, func(s *scene) {
+			s.raw = change(`{"t":0,"e":"beat"}`, `{"t":0,"e":"beat"}`+"\n"+`{"t":-1,"e":"beat"}`)
+		}},
+		{"broken-text", "a note isn't valid UTF-8", invalid, func(s *scene) {
+			s.raw = change(`"note":"the pretend`, "\"note\":\"the \xff pretend")
+		}},
+		{"no-id", "the start line doesn't say which run this is", invalid, func(s *scene) {
+			s.raw = change(`"id":"fake-default-failover-0001",`, "")
+		}},
+		{"no-reread", "the start line doesn't say how long to wait before the second read", invalid, func(s *scene) {
+			s.raw = change(`,"reread":60000000000`, "")
 		}},
 		{"no-end", "the tool was killed between two lines", invalid, func(s *scene) { s.end = nil }},
 		{"no-start", "the first line is missing", invalid, func(s *scene) {
@@ -392,6 +415,16 @@ func Cases() []Case {
 		}},
 		{"note-after-end", "the last line has to be the end line, even if the one after it is only a note", invalid, func(s *scene) {
 			s.raw = func(b []byte) []byte { return append(b, []byte(`{"t":81000000001,"e":"note"}`+"\n")...) }
+		}},
+		{"two-ends", "the tool gave up and then said that it was done", invalid, func(s *scene) {
+			s.at(80_500, core.Record{E: core.EvEnd, S: core.EndFailed, Err: "too many connections"})
+		}},
+		{"late-line", "a line higher up has a later time than the end line", invalid, func(s *scene) {
+			s.at(80_500, core.Record{E: core.EvBeat})
+			s.raw = change(`{"t":80500000000,"e":"beat"}`, `{"t":80500000000,"e":"beat"}`+"\n"+`{"t":81000000001,"e":"beat"}`)
+		}},
+		{"late-start", "the start line isn't at 0, so some lines are from before the run", invalid, func(s *scene) {
+			s.raw = change(`{"t":0,"e":"start"`, `{"t":500000000,"e":"start"`)
 		}},
 		{"frozen", "no beat for 2 seconds while the database was down, so the tool may have caused the gap", invalid, func(s *scene) {
 			s.noBeat = func(ms int) bool { return ms == 12_000 }
@@ -416,6 +449,19 @@ func Cases() []Case {
 		{"proof-first", "the proof came before the crash command", invalid, func(s *scene) {
 			s.drop(is(core.EvCrashed))
 			s.at(9_900, core.Record{E: core.EvCrashed})
+		}},
+		{"unknown-at-0", "the very first write was unknown, at the moment the run began", invalid, func(s *scene) {
+			s.drop(func(r core.Record) bool { return r.W == 3 })
+			delete(s.reads, [3]int{1, 3, 1})
+			delete(s.reads, [3]int{2, 3, 1})
+			s.send(0, 3, 1, 1)
+			s.unknown(0, 3, 1, 1)
+			s.send(9_000, 3, 2, 2)
+			s.ok(9_010, 3, 2, 2)
+			s.send(17_000, 3, 2, 3)
+			s.ok(17_010, 3, 2, 3)
+			s.found(1, 3, 1, 0)
+			s.found(2, 3, 1, 0)
 		}},
 		{"early-unknown", "a write was unknown before the crash command", invalid, func(s *scene) {
 			s.drop(func(r core.Record) bool { return r.W == 3 })
@@ -523,9 +569,7 @@ func Cases() []Case {
 			s.ok(18_010, 2, 4, 6)
 		}},
 		{"clock-back", "a writer's clock went backwards", invalid, func(s *scene) {
-			s.raw = func(b []byte) []byte {
-				return bytes.Replace(b, []byte(`{"t":14510000000,"e":"ok"`), []byte(`{"t":14400000000,"e":"ok"`), 1)
-			}
+			s.raw = change(`{"t":14510000000,"e":"ok"`, `{"t":14400000000,"e":"ok"`)
 		}},
 	} {
 		s := normal()
@@ -539,6 +583,16 @@ func Cases() []Case {
 func with(w Want, change func(*Want)) Want {
 	change(&w)
 	return w
+}
+
+// change replaces the first place where old is in the log.
+func change(old, new string) func([]byte) []byte {
+	return func(log []byte) []byte {
+		if !bytes.Contains(log, []byte(old)) {
+			panic("no line has " + old)
+		}
+		return bytes.Replace(log, []byte(old), []byte(new), 1)
+	}
 }
 
 // example is the log in DESIGN.md.

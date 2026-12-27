@@ -13,7 +13,7 @@ func TestSecretsAreRemoved(t *testing.T) {
 	// matters. An empty one, such as no password, must not match everywhere.
 	secrets := []string{"admin", "admin-hunter2", "", "db.internal.example:5432"}
 	got := write(t, []core.Record{
-		{E: core.EvUnknown, Err: "password admin-hunter2 rejected for admin at db.internal.example:5432"},
+		{E: core.EvUnknown, W: 1, K: 1, N: 1, Err: "password admin-hunter2 rejected for admin at db.internal.example:5432"},
 		{E: core.EvNote, Note: "hello admin"},
 	}, secrets...)
 	if want := "password <removed> rejected for <removed> at <removed>"; got[0].Err != want {

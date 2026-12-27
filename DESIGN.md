@@ -30,7 +30,7 @@ One JSON object per line, and the file may be compressed with gzip. `t` is the t
 | `beat` | The tool runs and has a network, 5 times a second | |
 | `end` | The run is over | `s`: `done`, `stuck` or `failed`, and `err` |
 
-Skip any other `e`. One writer's lines are in order, but lines from different writers may not be, so before and after always mean a lower or a higher `t`. The key in the database is `id/w/k`. The value is `id/w/k/n/c`, where `c` is the CRC-32 of the text before `/c`, as 8 lower case hex digits.
+Skip any other `e` and any other field. Numbers are digits only, and the rest is text. One writer's lines are in order, but lines from different writers may not be, so before and after always mean a lower or a higher `t`. The key in the database is `id/w/k`. The value is `id/w/k/n/c`, where `c` is the CRC-32 of the text before `/c`, as 8 lower case hex digits.
 
 Here is a run with one writer, without its `beat` lines and most of its first line:
 
@@ -79,8 +79,8 @@ Two more numbers are reported:
 
 A run is **invalid** if something other than the database went wrong. It's never deleted or hidden, but it has no lost writes and no downtime. These are all the reasons:
 
-1. The log is damaged. The first line isn't `start`, the last line isn't `end`, the last line has no newline, or a line isn't a JSON object with the fields from the table. Only `err`, `note` and `v` may be missing.
-2. The lines contradict each other. A writer has a number from 1 to `settings.writers`. Its `n` goes 1, 2, 3, its `k` starts at 1 and never skips a number or goes back, and its `t` never goes down. Every `send` gets exactly one `ok` or `unknown`, before that writer's next `send`. Nothing is sent to a key again after an unknown write. All writing is over when the first `read` comes. A key is read at most once in each read, and only if it was written. No read finds a write that was never sent to that key. There's one `start`, one `crash` at most, and one `crashed` at most, which doesn't come before `crash`.
+1. The log is damaged. The first line isn't `start`, the last line isn't `end`, the last line has no newline, or a line isn't a JSON object with the fields from the table, each once. Only `err`, `note` and `v` may be missing.
+2. The lines contradict each other. A writer has a number from 1 to `settings.writers`. Its `n` goes 1, 2, 3, its `k` starts at 1 and never skips a number or goes back, and its `t` never goes down. Every `send` gets exactly one `ok` or `unknown`, before that writer's next `send`. Nothing is sent to a key again after an unknown write. All writing is over when the first `read` comes. A key is read at most once in each read, and only if it was written. No read finds a write that was never sent to that key. There's one `start` and one `end`, and nothing comes before `start` or after `end`. There's one `crash` at most, and one `crashed` at most, which doesn't come before `crash`.
 3. More than 1 second passes without a `beat`, counting from 0 until `end`, so the tool froze or lost its own network.
 4. `end` says `failed`, because the tool gave up.
 5. There's no `crash` line, or an `unknown` line comes before it.
