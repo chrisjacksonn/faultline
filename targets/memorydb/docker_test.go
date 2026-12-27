@@ -1,0 +1,178 @@
+//go:build docker
+
+package memorydb
+
+import (
+	"context"
+	"errors"
+	"maps"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/redis/go-redis/v9"
+
+	"github.com/chrisjacksonn/faultline/internal/core"
+	"github.com/chrisjacksonn/faultline/internal/dockertest"
+)
+
+const image = "valkey/valkey:8-alpine"
+
+// server starts one Valkey node in cluster mode, with no slots yet.
+func server(t *testing.T, network, alias string) *dockertest.Container {
+	t.Helper()
+	return dockertest.Start(t, dockertest.Spec{
+		Image: image, Port: 6379, Network: network, Alias: alias,
+		Cmd: []string{"valkey-server", "--cluster-enabled", "yes", "--maxmemory-policy", "noeviction",
+			"--cluster-node-timeout", "2000", "--repl-diskless-sync-delay", "0"},
+		Ready: func(ctx context.Context, addr string) error {
+			c := redis.NewClient(&redis.Options{Addr: addr, MaxRetries: -1, DialerRetries: 1})
+			defer c.Close()
+			return c.Ping(ctx).Err()
+		},
+	})
+}
+
+func cli(c *dockertest.Container, args ...string) string {
+	return strings.TrimSpace(c.Exec(append([]string{"valkey-cli"}, args...)...))
+}
+
+// eventually calls check until it returns nil.
+func eventually(t *testing.T, what string, check func(context.Context) error) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	for {
+		try, done := context.WithTimeout(ctx, 2*time.Second)
+		err := check(try)
+		done()
+		if err == nil {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("%s: %v", what, err)
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+}
+
+// shard is a cluster of one shard: all 16384 slots on one node, and a replica.
+type shard struct {
+	nodes [2]*dockertest.Container // the first one starts as the primary
+}
+
+func startShard(t *testing.T) *shard {
+	t.Helper()
+	network := dockertest.Network(t)
+	s := &shard{[2]*dockertest.Container{server(t, network, "one"), server(t, network, "two")}}
+	primary, replica := s.nodes[0], s.nodes[1]
+	cli(primary, "cluster", "addslotsrange", "0", "16383")
+	ip := strings.Fields(primary.Exec("hostname", "-i"))[0]
+	cli(replica, "cluster", "meet", ip, "6379")
+	id := cli(primary, "cluster", "myid")
+	eventually(t, "joining the replica to its primary", func(context.Context) error {
+		if out, _ := replica.TryExec("valkey-cli", "cluster", "replicate", id); strings.TrimSpace(out) != "OK" {
+			return errors.New(out)
+		}
+		return nil
+	})
+	s.waitHealthy(t)
+	return s
+}
+
+// waitHealthy waits until the cluster takes writes and one node follows the other.
+func (s *shard) waitHealthy(t *testing.T) {
+	t.Helper()
+	eventually(t, "waiting for the shard", func(context.Context) error {
+		roles := ""
+		for _, n := range s.nodes {
+			if info := cli(n, "cluster", "info"); !strings.Contains(info, "cluster_state:ok") {
+				return errors.New("the cluster isn't ok yet")
+			}
+			roles += cli(n, "role") + "\n"
+		}
+		if !strings.Contains(roles, "master") || !strings.Contains(roles, "connected") {
+			return errors.New("no connected replica yet: " + roles)
+		}
+		return nil
+	})
+}
+
+// target makes a Target that reaches the servers at these addresses.
+func target(addrs ...string) *Target {
+	return &Target{cfg: core.Config{Target: "memorydb", Setup: "default"}, addrs: addrs}
+}
+
+func TestOpenFindsThePrimary(t *testing.T) {
+	s := startShard(t)
+	// The replica comes first, so taking the first node would be wrong.
+	tg := target(s.nodes[1].Addr(), s.nodes[0].Addr())
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	sess, err := tg.Open(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close()
+	if err := sess.Write(ctx, "k", "v"); err != nil {
+		t.Fatal(err)
+	}
+	if got := cli(s.nodes[0], "get", "k"); got != "v" {
+		t.Errorf("the primary holds %q", got)
+	}
+	if _, err := target(s.nodes[1].Addr()).Open(ctx); !errors.Is(err, errNotPrimary) {
+		t.Errorf("Open on a replica: %v", err)
+	}
+}
+
+func TestReadBack(t *testing.T) {
+	s := startShard(t)
+	tg := target(s.nodes[0].Addr(), s.nodes[1].Addr())
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	sess, err := tg.Open(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close()
+	// These keys are in different hash slots, which one GET each is fine with.
+	for _, v := range []string{"old", "new"} {
+		for _, k := range []string{"run/1/1", "run/1/2"} {
+			if err := sess.Write(ctx, k, v); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	got, err := tg.ReadBack(ctx, []string{"run/1/1", "run/1/2", "run/1/3"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := map[string]string{"run/1/1": "new", "run/1/2": "new"}; !maps.Equal(got, want) {
+		t.Errorf("read back %v, want %v", got, want)
+	}
+}
+
+func TestSetUp(t *testing.T) {
+	s := startShard(t)
+	tg := target(s.nodes[0].Addr(), s.nodes[1].Addr())
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	cli(s.nodes[0], "set", "left over", "x")
+	if err := tg.SetUp(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := cli(s.nodes[0], "dbsize"); got != "0" {
+		t.Errorf("%s keys left after SetUp", got)
+	}
+
+	cli(s.nodes[0], "set", "kept", "x")
+	cli(s.nodes[0], "config", "set", "maxmemory-policy", "allkeys-lru")
+	if err := tg.SetUp(ctx); err == nil || !strings.Contains(err.Error(), "allkeys-lru") {
+		t.Errorf("SetUp on a cache that evicts: %v", err)
+	}
+	if got := cli(s.nodes[0], "dbsize"); got != "1" {
+		t.Error("SetUp emptied a database that it refused")
+	}
+}
