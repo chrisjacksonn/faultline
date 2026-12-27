@@ -70,7 +70,7 @@ For each writer, line up the times of its `ok` lines and find the longest gap be
 
 A run is **invalid** if something other than the database went wrong. It's never deleted or hidden, but it has no lost writes and no downtime. These are the reasons:
 
-1. The log doesn't begin with `start`, has a broken line, is cut off, or has no `end`.
+1. The log doesn't begin with `start`, is cut off, has no `end`, or has a line that isn't a JSON object with an `e`.
 2. The lines contradict each other. A writer's `n` has to go 1, 2, 3 without a gap, and its `t` and `k` never go down. Nothing is written to a key again after an unknown write. Every `ok`, `unknown` and `read` is for something that was sent, and comes only once. Nothing is sent after the first `read`. There's one `crash` line at most, and nothing after `end`.
 3. More than 3 seconds pass without a `beat`, so the tool froze or lost its own network.
 4. `end` says `failed`, because the tool gave up.

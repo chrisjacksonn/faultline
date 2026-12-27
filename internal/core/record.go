@@ -105,6 +105,9 @@ func ReadLog(r io.Reader) ([]Record, error) {
 		if err := json.Unmarshal(line, &rec); err != nil {
 			return recs, fmt.Errorf("%w: line %d: %v", ErrCut, len(recs)+1, err)
 		}
+		if rec.E == "" {
+			return recs, fmt.Errorf("%w: line %d has no e", ErrCut, len(recs)+1)
+		}
 		recs = append(recs, rec)
 	}
 }
