@@ -22,7 +22,7 @@ func TestDecideWarns(t *testing.T) {
 	silence := func() *server { return &server{outages: []outage{{0, time.Second, goesSilent}}} }
 	for name, sides := range map[string][2][]core.Result{
 		"the same outage with two write timeouts": {crash(silence(), limit(time.Second)), crash(silence(), limit(3*time.Second))},
-		"two servers that never go away":          {crash(takes(2*time.Millisecond), nil), crash(takes(45*time.Millisecond), nil)},
+		"two servers that never go away":          {crash(takes(2*time.Millisecond), giveUp(10*time.Second)), crash(takes(45*time.Millisecond), giveUp(10*time.Second))},
 	} {
 		got := core.Decide(sides[0], sides[1])
 		t.Logf("%s: %s and %s, go is %v, %q", name, time.Duration(got.Medians[0]), time.Duration(got.Medians[1]), got.Go, got.Warnings)

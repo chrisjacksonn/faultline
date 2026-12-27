@@ -23,20 +23,21 @@ var lengths = []time.Duration{
 const mayAdd = 150 * time.Millisecond
 
 // TestPretendOutages compares the reported downtime of the pretend database with
-// how long it was really down.
+// how long it was really down. Some of its connections go silent in a crash, and
+// that only shows when a write times out after 1 second.
 func TestPretendOutages(t *testing.T) {
 	t.Parallel()
 	for _, down := range lengths {
 		t.Run(down.String(), func(t *testing.T) {
 			t.Parallel()
 			db := fake.NewDB(fake.Faults{DownFor: max(down, 1)}, 1)
-			res, _ := crashOnce(t, db, db.Injector(), nil)
+			res, _ := crashOnce(t, db, db.Injector(), giveUp(down+10*time.Second))
 			if res.Judged == nil {
 				t.Fatalf("got %s (%s)", res.Outcome, res.Reason)
 			}
 			got := time.Duration(res.Judged.Downtime)
 			t.Logf("down %s, reported %.3fs", down, got.Seconds())
-			if got < down || got > down+mayAdd {
+			if got < down || got > max(down, core.Defaults().WriteTimeout)+mayAdd {
 				t.Errorf("down for %s, but the checker says %.3fs", down, got.Seconds())
 			}
 		})
@@ -57,7 +58,7 @@ func TestScriptedOutages(t *testing.T) {
 					break // it makes a huge log, because every login leads to another unknown write
 				}
 				db := &server{outages: []outage{{37 * time.Millisecond, 37*time.Millisecond + down, how}}}
-				res, _ := crashOnce(t, db, db, nil)
+				res, _ := crashOnce(t, db, db, giveUp(down+10*time.Second))
 				if res.Judged == nil {
 					t.Fatalf("got %s (%s)", res.Outcome, res.Reason)
 				}

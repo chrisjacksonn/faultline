@@ -212,7 +212,7 @@ func TestTruth(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				d := newWild(seed)
 				settings := core.Defaults()
-				settings.Writers, settings.Rate = 4, 40
+				settings.Writers, settings.Rate = 3, 15
 				batch := core.Batch{Target: "fake", Setup: "wild", Crash: core.Failover, Count: 1, Settings: settings}
 				res, err := RunOnce(t.Context(), Job{Run: batch.Run(1, "test"), Target: d, Injector: d, LogPath: filepath.Join(t.TempDir(), "run.jsonl")})
 				if err != nil || res.Outcome != core.Valid {

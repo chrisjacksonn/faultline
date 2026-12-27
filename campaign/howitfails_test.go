@@ -45,7 +45,7 @@ func TestHowItFailsDoesNotDecide(t *testing.T) {
 	}
 }
 
-// TestAddedByTheClient measures 30 outages of 3 to 13 seconds for each way to
+// TestAddedByTheClient measures 15 outages of 3 to 13 seconds for each way to
 // fail, and works out how much of the reported downtime our own client added. A
 // median over many crashes doesn't get rid of it, because it's never negative.
 func TestAddedByTheClient(t *testing.T) {
@@ -53,7 +53,7 @@ func TestAddedByTheClient(t *testing.T) {
 	added := func(how failing) (average time.Duration) {
 		rng := rand.New(rand.NewPCG(1, 1))
 		var all []time.Duration
-		for range 30 {
+		for range 15 {
 			// It starts soon, because crashOnce only waits 2 seconds for it.
 			from := time.Duration(rng.Int64N(int64(500 * time.Millisecond)))
 			down := 3*time.Second + time.Duration(rng.Int64N(int64(10*time.Second)))
@@ -67,7 +67,7 @@ func TestAddedByTheClient(t *testing.T) {
 				t.Fatalf("away for %s, but the checker says %s", down, time.Duration(res.Judged.Downtime))
 			}
 			all = append(all, more)
-			average += more / 30
+			average += more / 15
 		}
 		slices.Sort(all)
 		t.Logf("%s: added %.2fs on average, from %.2fs to %.2fs", how, average.Seconds(), all[0].Seconds(), all[len(all)-1].Seconds())

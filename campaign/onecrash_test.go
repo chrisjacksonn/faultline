@@ -33,7 +33,7 @@ func TestOneCrash(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				db := fake.NewDB(fake.Setups[setup], 1)
 				settings := core.Defaults()
-				settings.Writers, settings.Rate = 8, 400
+				settings.Writers, settings.Rate = 8, 120
 				batch := core.Batch{Target: "fake", Setup: setup, Crash: core.Failover, Count: 1, Settings: settings}
 				res, err := RunOnce(t.Context(), Job{
 					Run:      batch.Run(1, "test"),

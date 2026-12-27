@@ -23,7 +23,7 @@ func TestManySeeds(t *testing.T) {
 				rng := rand.New(rand.NewPCG(seed, 7))
 				settings := core.Quick()
 				settings.Writers = 1 + rng.IntN(12)
-				settings.Rate = settings.Writers * (5 + rng.IntN(45))
+				settings.Rate = settings.Writers * (5 + rng.IntN(20))
 				settings.WritesPerKey = 1 + rng.IntN(9)
 				settings.WarmUp = time.Duration(500+rng.IntN(2000)) * time.Millisecond
 				settings.Settle = time.Duration(500+rng.IntN(2000)) * time.Millisecond

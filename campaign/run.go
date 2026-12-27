@@ -286,15 +286,13 @@ func (r *run) standby(ctx context.Context) error {
 				return err
 			}
 		}
-		switch waited := time.Since(start); {
-		case waited >= s.GiveUp, err == nil && waited >= s.Reread:
+		waited, pause := time.Since(start), healthEvery
+		if waited < s.Reread {
+			pause = min(pause, s.Reread-waited)
+		} else if err == nil || waited >= s.GiveUp {
 			return nil
-		case waited < s.Reread:
-			err = sleep(ctx, min(healthEvery, s.Reread-waited))
-		default:
-			err = sleep(ctx, healthEvery)
 		}
-		if err != nil {
+		if err := sleep(ctx, pause); err != nil {
 			return err
 		}
 	}

@@ -194,7 +194,7 @@ func crashOnce(t *testing.T, target core.Target, in core.Injector, change func(*
 	synctest.Test(t, func(t *testing.T) {
 		s := core.Defaults()
 		s.WarmUp, s.Settle = time.Second, 2*time.Second
-		s.Writers, s.Rate = 5, 250
+		s.Writers, s.Rate = 3, 150
 		if change != nil {
 			change(&s)
 		}
@@ -214,3 +214,9 @@ func crashOnce(t *testing.T, target core.Target, in core.Injector, change func(*
 // normalSettle uses the real settle time, and fewer writes to keep the log of a
 // 15 minute run small.
 func normalSettle(s *core.Settings) { s.Settle, s.Writers, s.Rate = core.Defaults().Settle, 2, 10 }
+
+// giveUp sets how long to wait, for a crash that nobody may notice. Such a run
+// keeps writing until then.
+func giveUp(after time.Duration) func(*core.Settings) {
+	return func(s *core.Settings) { s.GiveUp = after }
+}
