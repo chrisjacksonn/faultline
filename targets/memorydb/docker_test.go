@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -231,4 +232,16 @@ func TestDescribe(t *testing.T) {
 	if !strings.HasPrefix(info.Engine, "valkey 8.") || info.Settings["maxmemory_policy"] != "noeviction" || info.Price != (core.Price{}) {
 		t.Errorf("described as %+v", info)
 	}
+}
+
+// offset is how far a node is in the stream of changes.
+func offset(c *dockertest.Container) int {
+	lines := strings.Split(cli(c, "role"), "\n")
+	// A primary lists its offset second, and a replica last.
+	i := 1
+	if lines[0] == "slave" {
+		i = len(lines) - 1
+	}
+	n, _ := strconv.Atoi(strings.TrimSpace(lines[i]))
+	return n
 }

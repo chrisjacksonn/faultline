@@ -1,0 +1,65 @@
+package memorydb
+
+import (
+	"context"
+	"net"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+// listen runs handle for every connection to a server on this computer.
+func listen(t *testing.T, handle func(net.Conn)) (addr string) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			t.Cleanup(func() { c.Close() })
+			handle(c)
+		}
+	}()
+	return ln.Addr().String()
+}
+
+// A context that's cancelled has no deadline, which is all go-redis looks at.
+func TestCancelledWriteComesBack(t *testing.T) {
+	addr := listen(t, func(net.Conn) {}) // never answers
+	tg := &Target{}
+	c := tg.dial(addr)
+	defer c.Close()
+	ctx, cancel := context.WithCancel(t.Context())
+	time.AfterFunc(100*time.Millisecond, cancel)
+	start := time.Now()
+	if err := c.Write(ctx, "k", "v"); err == nil {
+		t.Error("a write that got no answer was confirmed")
+	}
+	if took := time.Since(start); took > time.Second {
+		t.Errorf("came back after %s", took)
+	}
+}
+
+func TestOpenConnectsOnce(t *testing.T) {
+	var connections atomic.Int32
+	addr := listen(t, func(c net.Conn) {
+		connections.Add(1)
+		c.Close()
+	})
+	tg := &Target{addrs: []string{addr}}
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	if _, err := tg.Open(ctx); err == nil {
+		t.Fatal("Open worked on a server that hangs up")
+	}
+	time.Sleep(100 * time.Millisecond) // for any second try to show up
+	if n := connections.Load(); n != 1 {
+		t.Errorf("connected %d times", n)
+	}
+}
