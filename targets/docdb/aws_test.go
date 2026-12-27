@@ -15,6 +15,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/docdb/types"
 
 	"github.com/chrisjacksonn/faultline/internal/core"
+	"github.com/chrisjacksonn/faultline/internal/targettest"
 )
 
 // fakeAWS describes the pretend cluster the way the DocumentDB API would.
@@ -181,6 +182,7 @@ func TestDescribe(t *testing.T) {
 	if info.Engine != "DocumentDB 8.0.3+4.0.00000" || info.Size != "2 x db.t4g.medium" || info.Region != "us-west-2" || !reflect.DeepEqual(info.Price, price) {
 		t.Errorf("got %+v", info)
 	}
+	targettest.Promised(t, info)
 	// Info is published, so it must not hold an address.
 	if s := fmt.Sprint(info); strings.Contains(s, ".fake") || strings.Contains(s, "27017") {
 		t.Errorf("an address in %s", s)

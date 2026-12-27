@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -33,6 +34,20 @@ const (
 	// replaces a connection that dropped.
 	backgroundReconnect = 1500 * time.Millisecond
 )
+
+// Promised checks that a description of a database on AWS says how safe AWS calls a
+// confirmed write, in its own words and with a link, and how a writer finds the new
+// server. A lost write or a long outage can't be judged fairly without them.
+func Promised(t *testing.T, info core.Info) {
+	t.Helper()
+	p := info.Promise
+	if p.Words == "" || !strings.HasPrefix(p.Source, "https://docs.aws.amazon.com/") && !strings.HasPrefix(p.Source, "https://aws.amazon.com/") {
+		t.Errorf("AWS's promise is %+v", p)
+	}
+	if info.Finds == "" {
+		t.Error("nothing says how a writer finds the new server")
+	}
+}
 
 // Run runs every check. They take turns, because they share one server.
 func Run(t *testing.T, s Server) {

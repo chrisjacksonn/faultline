@@ -12,6 +12,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/memorydb/types"
 
 	"github.com/chrisjacksonn/faultline/internal/core"
+	"github.com/chrisjacksonn/faultline/internal/targettest"
 )
 
 // fakeAWS pretends to be the MemoryDB API with one cluster.
@@ -138,6 +139,7 @@ func TestDescribePrice(t *testing.T) {
 	if info.Engine != "valkey 7.3.0" || info.Size != "2 x db.t4g.small" {
 		t.Errorf("described as %q, %q", info.Engine, info.Size)
 	}
+	targettest.Promised(t, info)
 	// Two nodes and the runner.
 	if got := info.Price.PerHour; math.Abs(got-0.0912) > 1e-9 {
 		t.Errorf("an hour costs %v", got)

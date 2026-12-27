@@ -179,6 +179,8 @@ func (t *Target) Describe(ctx context.Context) (core.Info, error) {
 		return core.Info{}, err
 	}
 	out.Size = fmt.Sprintf("2 x %s", g.nodeType)
+	out.Promise = promises[g.durability]
+	out.Finds = "asks every node for its role"
 	out.Settings["durability"] = g.durability
 	out.Settings["multi_az"] = g.multiAZ
 	out.Settings["automatic_failover"] = g.failover

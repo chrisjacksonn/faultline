@@ -76,6 +76,12 @@ func (t *Target) cloudInfo(cluster types.Cluster) (core.Info, error) {
 		Size:   fmt.Sprintf("%d x %s", nodes, size),
 		Region: t.cfg.Region,
 		Price:  core.Price{PerHour: float64(nodes)*price + runnerPerHour},
+		Promise: core.Promise{ // in AWS's own words, read on 2026-12-27
+			Kept:   true,
+			Words:  "Successful write operations are durably stored in a distributed Multi-AZ transactional logs before returning to clients.",
+			Source: "https://docs.aws.amazon.com/memorydb/latest/devguide/consistency.html",
+		},
+		Finds: "asks every node for its role",
 		Settings: map[string]string{
 			"availability_mode":          string(cluster.AvailabilityMode),
 			"data_tiering":               string(cluster.DataTiering),

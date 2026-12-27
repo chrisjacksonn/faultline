@@ -301,6 +301,10 @@ func TestSetUpAndDescribe(t *testing.T) {
 	if !maps.Equal(info.Settings, want) {
 		t.Errorf("settings are %v", info.Settings)
 	}
+	targettest.Promised(t, info)
+	if info.Promise.Kept {
+		t.Error("AWS never promised to keep a confirmed write on this setup")
+	}
 	if info.Size != "2 x cache.t4g.micro" || info.Region != "nowhere-1" {
 		t.Errorf("size %q in %q", info.Size, info.Region)
 	}

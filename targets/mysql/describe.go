@@ -64,6 +64,13 @@ func (t *target) Describe(ctx context.Context) (core.Info, error) {
 	return info, nil
 }
 
+// promise is in AWS's own words, read on 2026-12-27.
+var promise = core.Promise{
+	Kept:   true,
+	Words:  "automatic database failover that completes as quickly as 60 seconds with zero data loss",
+	Source: "https://aws.amazon.com/rds/features/multi-az/",
+}
+
 func (t *target) describeInstance(ctx context.Context, info *core.Info) error {
 	inst, err := t.instance(ctx)
 	if err != nil {
@@ -78,6 +85,8 @@ func (t *target) describeInstance(ctx context.Context, info *core.Info) error {
 	info.Size = class + " with a standby"
 	info.Region = t.cfg.Region
 	info.Price.PerHour = price + float64(disk)*gp3PerGBMonth/hoursPerMonth + runnerPerHour
+	info.Promise = promise
+	info.Finds = "looks up the instance endpoint again"
 	info.Settings["storage_type"] = aws.ToString(inst.StorageType)
 	info.Settings["allocated_storage_gb"] = fmt.Sprint(disk)
 	info.Settings["backup_retention_days"] = fmt.Sprint(aws.ToInt32(inst.BackupRetentionPeriod))

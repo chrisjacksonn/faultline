@@ -43,6 +43,13 @@ func asInTheSetup(m members) error {
 	return nil
 }
 
+// promise is in AWS's own words, read on 2026-12-27.
+var promise = core.Promise{
+	Kept:   true,
+	Words:  "An acknowledged write from an Amazon DocumentDB primary instance is durable, and can't be rolled back.",
+	Source: "https://docs.aws.amazon.com/documentdb/latest/devguide/how-it-works.html",
+}
+
 // Describe reads the version from the running server, and the rest from AWS.
 func (t *target) Describe(ctx context.Context) (core.Info, error) {
 	info := core.Info{Size: "one server", Settings: map[string]string{
@@ -87,6 +94,8 @@ func (t *target) Describe(ctx context.Context) (core.Info, error) {
 	info.Size = "2 x " + size
 	info.Region = t.cfg.Region
 	info.Price = price
+	info.Promise = promise
+	info.Finds = "asks every instance which one is the primary"
 
 	var zones, tiers []string
 	for _, i := range m.instances {

@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/chrisjacksonn/faultline/internal/core"
+	"github.com/chrisjacksonn/faultline/internal/targettest"
 )
 
 func TestDescribeCluster(t *testing.T) {
@@ -14,6 +15,7 @@ func TestDescribeCluster(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	targettest.Promised(t, info)
 	if info.Size != "2 x db.t4g.medium" {
 		t.Errorf("size %q", info.Size)
 	}

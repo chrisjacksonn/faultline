@@ -95,5 +95,14 @@ func (t *target) describeCluster(ctx context.Context, info core.Info) (core.Info
 	info.Settings["backup_retention_days"] = strconv.Itoa(int(aws.ToInt32(c.BackupRetentionPeriod)))
 	info.Settings["two_zones"] = strconv.FormatBool(zones[0] != zones[1])
 	info.Price = core.Price{PerHour: hourly, PerMillionWrite: perMillionWrites}
+	info.Promise = promise
+	info.Finds = "looks up the cluster endpoint again"
 	return info, nil
+}
+
+// promise is in AWS's own words, read on 2026-12-27.
+var promise = core.Promise{
+	Kept:   true,
+	Words:  "your DB cluster can tolerate a failure of an Availability Zone without any loss of data and only a brief interruption of service",
+	Source: "https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/Concepts.AuroraHighAvailability.html",
 }
