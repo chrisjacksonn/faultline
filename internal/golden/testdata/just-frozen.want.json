@@ -1,0 +1,12 @@
+{
+  "shows": "one beat comes a millisecond more than a second after the one before",
+  "outcome": "invalid",
+  "confirmed": 0,
+  "unknown": 0,
+  "lost": 0,
+  "lost_keys": 0,
+  "late": 0,
+  "downtime": 0,
+  "worst": 0,
+  "lost_writes": null
+}

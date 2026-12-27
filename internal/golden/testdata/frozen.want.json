@@ -1,5 +1,5 @@
 {
-  "shows": "no beat for 4 seconds while the database was down, so the tool may have caused the gap",
+  "shows": "no beat for 2 seconds while the database was down, so the tool may have caused the gap",
   "outcome": "invalid",
   "confirmed": 0,
   "unknown": 0,

@@ -31,7 +31,8 @@ type Job struct {
 var errStuck = errors.New("the database didn't come back in time")
 
 const (
-	beatEvery   = time.Second
+	beatEvery   = 200 * time.Millisecond
+	netTimeout  = time.Second // for one check of the tool's own network
 	pollEvery   = 20 * time.Millisecond
 	readChunk   = 500
 	readTimeout = 30 * time.Second // for one try at one chunk
@@ -121,22 +122,42 @@ type run struct {
 	log   core.Log
 }
 
-// beat writes a beat line every second for as long as the tool's own network
-// works, until stop is called.
+// beat writes a beat line five times a second for as long as the tool's own
+// network works, until stop is called. The network checks may overlap, so one
+// that got lost on the way doesn't hold up the others. The lines come from one
+// goroutine that takes the time just before it writes, so a stalled log leaves a
+// gap too.
 func (r *run) beat(ctx context.Context) (stop func()) {
 	ctx, cancel := context.WithCancel(ctx)
+	works := make(chan struct{}, 1)
 	var wg sync.WaitGroup
+	check := func() {
+		if r.reachable(ctx) {
+			select {
+			case works <- struct{}{}:
+			default: // there's a beat waiting already
+			}
+		}
+	}
 	wg.Go(func() {
 		tick := time.NewTicker(beatEvery)
 		defer tick.Stop()
 		for {
-			if r.reachable(ctx) {
-				_ = r.log.Append(core.Record{T: r.clock.Now(), E: core.EvBeat})
-			}
+			wg.Go(check)
 			select {
 			case <-ctx.Done():
 				return
 			case <-tick.C:
+			}
+		}
+	})
+	wg.Go(func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-works:
+				_ = r.log.Append(core.Record{T: r.clock.Now(), E: core.EvBeat})
 			}
 		}
 	})
@@ -147,7 +168,7 @@ func (r *run) reachable(ctx context.Context) bool {
 	if r.Reachable == nil {
 		return ctx.Err() == nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, beatEvery)
+	ctx, cancel := context.WithTimeout(ctx, netTimeout)
 	defer cancel()
 	return r.Reachable(ctx) == nil
 }

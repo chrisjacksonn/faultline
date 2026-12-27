@@ -28,7 +28,7 @@ type Verdict struct {
 }
 
 // maxSilence is the longest time without a beat.
-const maxSilence = int64(3 * time.Second)
+const maxSilence = int64(time.Second)
 
 // Check judges the run in a raw log, compressed or not. For a valid run it also
 // returns a verdict on every write, sorted by writer and write number. A damaged

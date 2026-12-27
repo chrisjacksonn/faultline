@@ -27,7 +27,7 @@ One JSON object per line, and the file may be compressed with gzip. `t` is nanos
 | `crash` | The crash command is about to be sent | |
 | `crashed` | There's proof that the crash happened | `note` |
 | `read` | A key was read back | `p` (1 for the first read, 2 for the second, and so on) `w` `k` `v`. No `v` means the key wasn't there |
-| `beat` | Once a second, if the tool can reach a server that isn't the database | |
+| `beat` | 5 times a second, if the tool can reach a server that isn't the database | |
 | `end` | The run is over | `s`: `done`, `stuck` or `failed`, and `err` |
 
 Skip any other `e`. Each writer does one thing at a time: a `send`, then the `ok` or `unknown` of that write, then the next `send`. Its lines are in order, but lines from different writers may not be. So before and after always mean a lower or a higher `t` here, and not a place in the file. The key in the database is `id/w/k`. The value is `id/w/k/n/c`, where `c` is the CRC-32 of the text before `/c`, as 8 lower case hex digits.
@@ -72,7 +72,7 @@ A run is **invalid** if something other than the database went wrong. It's never
 
 1. The log is damaged. The first line isn't `start`, the last line isn't `end`, the last line has no newline, or a line isn't a JSON object with the fields from the table. Only `err`, `note` and `v` may be missing.
 2. The lines contradict each other. Every writer has a number from 1 to `settings.writers`. Its `n` goes 1, 2, 3, its `k` starts at 1 and never skips a number or goes back, and its `t` never goes down. Every `send` gets exactly one `ok` or `unknown`. Nothing is sent to a key again after an unknown write. All writing is over when the first `read` comes. A key is read at most once in each read, and only if it was written. No read finds a write that was never sent to that key. There's one `start`, one `crash` at most, and one `crashed` at most, which doesn't come before `crash`.
-3. More than 3 seconds pass without a `beat`, counting from 0 until `end`, so the tool froze or lost its own network.
+3. More than 1 second passes without a `beat`, counting from 0 until `end`, so the tool froze or lost its own network.
 4. `end` says `failed`, because the tool gave up.
 5. There's no `crash` line, or an `unknown` line comes before it.
 6. There's no `crashed` line.

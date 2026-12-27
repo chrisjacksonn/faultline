@@ -329,14 +329,18 @@ func Cases() []Case {
 		{"note-after-end", "the last line has to be the end line, even if the one after it is only a note", invalid, func(s *scene) {
 			s.raw = func(b []byte) []byte { return append(b, []byte(`{"t":81000000001,"e":"note"}`+"\n")...) }
 		}},
-		{"frozen", "no beat for 4 seconds while the database was down, so the tool may have caused the gap", invalid, func(s *scene) {
-			s.noBeat = func(ms int) bool { return ms > 11_000 && ms < 15_000 }
+		{"frozen", "no beat for 2 seconds while the database was down, so the tool may have caused the gap", invalid, func(s *scene) {
+			s.noBeat = func(ms int) bool { return ms == 12_000 }
 		}},
-		{"nearly-frozen", "no beat for exactly 3 seconds is still allowed", fine, func(s *scene) {
-			s.noBeat = func(ms int) bool { return ms > 11_000 && ms < 14_000 }
+		{"just-frozen", "one beat comes a millisecond more than a second after the one before", invalid, func(s *scene) {
+			s.noBeat = func(ms int) bool { return ms == 12_000 }
+			s.at(12_001, core.Record{E: core.EvBeat})
 		}},
-		{"no-beat-at-end", "the beats stop 4 seconds before the end line", invalid, func(s *scene) {
-			s.noBeat = func(ms int) bool { return ms > 77_000 }
+		{"no-beat-at-start", "the first beat comes after 2 seconds", invalid, func(s *scene) {
+			s.noBeat = func(ms int) bool { return ms < 2_000 }
+		}},
+		{"no-beat-at-end", "the beats stop 2 seconds before the end line", invalid, func(s *scene) {
+			s.noBeat = func(ms int) bool { return ms > 79_000 }
 		}},
 		{"gave-up", "the tool gave up", invalid, func(s *scene) {
 			s.end.S, s.end.Err = core.EndFailed, "reading back: too many connections"
@@ -502,8 +506,9 @@ func example() Case {
 	}
 }
 
-// bytes puts the lines in order of time and adds the start line, a beat every
-// second, the reads, and the end line.
+// bytes puts the lines in order of time and adds the start line, the reads, the
+// end line, and a beat every second. That's as few as a valid run may have, so
+// every log also tests that exactly a second between two beats is allowed.
 func (s *scene) bytes() []byte {
 	for id, v := range s.reads {
 		if !s.hide[id] {

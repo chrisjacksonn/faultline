@@ -31,6 +31,8 @@
 {"t":11010000000,"e":"unknown","w":2,"k":1,"n":3,"err":"timed out"}
 {"t":11010000000,"e":"unknown","w":3,"k":1,"n":3,"err":"timed out"}
 {"t":13000000000,"e":"crashed","note":"the pretend database went down and came back"}
+{"t":13000000000,"e":"beat"}
+{"t":14000000000,"e":"beat"}
 {"t":14000000000,"e":"send","w":1,"k":2,"n":4}
 {"t":14010000000,"e":"ok","w":1,"k":2,"n":4}
 {"t":14500000000,"e":"send","w":1,"k":2,"n":5}
