@@ -43,3 +43,38 @@ A Postgres container on a random port moved from 32768 to 32769 after
 `docker kill` and `docker start`. Any test that kills a database and reads it
 back has to look the port up again, or it will look like the database never
 recovered.
+
+## 2026-12-26: The shared design
+
+### Two reads, and the second one decides
+
+A failover can undo itself: the old server comes back, and everything written
+since the crash disappears. So every key is read twice, 60 seconds apart, and a
+write is lost if it's missing from the second read. The other way round also
+happens. A write that is missing at first and there a minute later is called late.
+It gets reported, but it isn't lost.
+
+### The tool has to notice its own problems
+
+If the test server freezes for five seconds, every writer sees a five second gap,
+and the log looks exactly like a database outage. So the tool writes a beat line
+once a second, but only if it can also reach a server that isn't the database.
+More than 3 seconds without one makes the run invalid.
+
+### The example on the design page was wrong
+
+The first draft of DESIGN.md had made up checksums in its example log. A test now
+compares the example with a log the code really makes, and it failed the first
+time it ran.
+
+### MySQL 8.0 would have cost 13 times as much
+
+Version 8.0 left standard support on July 31, 2026, and AWS then adds a fee per
+CPU. The small server with a standby goes from $0.032 to $0.432 an hour. The
+tests use 8.4, with the setting that refuses versions that need the extra fee.
+
+### No region is written into the code
+
+The plan said us-east-1. New AWS accounts now get one region based on the
+owner's address, never us-east-1, and most others are blocked. So the region
+comes from the AWS login instead of the code.
