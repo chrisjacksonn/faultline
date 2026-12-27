@@ -37,7 +37,7 @@ So the most is 35 crashes a day, however many clusters there are.
 
 ## How we know it works
 
-- Against Redis 7 and Valkey 8 in containers, as a cluster of one shard with a replica: writes, overwrites, read back, a killed primary, a silent primary, and a promoted replica with a new primary to find.
+- Against Redis 7 and Valkey 9 in containers, as a cluster of one shard with a replica: writes, overwrites, read back, a killed primary, a silent primary, and a promoted replica with a new primary to find.
 - A primary that is cut off and keeps saying "OK" loses exactly the writes it took after the replica was promoted, and the checker finds every one of them.
 - The number of commands that the server counts matches what was sent, so nothing retries in secret.
 - With pretend servers: a primary that needs 4 seconds for every new connection is found, and one that goes silent for a while costs at most 0.2 seconds more than one that refuses.

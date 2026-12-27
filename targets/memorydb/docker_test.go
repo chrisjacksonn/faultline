@@ -21,7 +21,7 @@ import (
 	"github.com/chrisjacksonn/faultline/internal/targettest"
 )
 
-const image = "valkey/valkey:8-alpine"
+const image = "valkey/valkey:7.2-alpine"
 
 // patientCall is how long one call gets. These tests are about what happens, not
 // how fast, and a busy machine can stall a container for a while.
@@ -252,7 +252,7 @@ func TestDescribe(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(info.Engine, "valkey 8.") || info.Settings["maxmemory_policy"] != "noeviction" || !reflect.DeepEqual(info.Price, core.Price{}) {
+	if !strings.HasPrefix(info.Engine, "valkey 7.2") || info.Settings["maxmemory_policy"] != "noeviction" || !reflect.DeepEqual(info.Price, core.Price{}) {
 		t.Errorf("described as %+v", info)
 	}
 }

@@ -71,4 +71,4 @@ The page doesn't say what the counts of a damaged log should be, so they're only
 
 ## What only a real account can show
 
-The comparison has only seen handmade logs and logs of the pretend database. Running the command above on the logs of the real campaign is what will show that they agree about those.
+The comparison has seen handmade logs, logs of the pretend database, and those of the PostgreSQL and Redis containers that `calibration` kills. Running the command above on the logs of the real campaign is what will show that they agree about those.

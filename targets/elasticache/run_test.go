@@ -142,7 +142,7 @@ func TestCutOffPrimaryLosesWhatItTookAfterThePromotion(t *testing.T) {
 	var rec *recorder
 	var promoted time.Time
 	res, verdicts := runOnce(t, func() (core.Target, core.Injector) {
-		c := startCluster(t, valkey8)
+		c := startCluster(t, valkey9)
 		target := c.target(t, c.primary.Addr())
 		rec = &recorder{Target: target, node: c.primary.Addr(), acked: map[string]time.Time{}}
 		return rec, crash{target, func() {

@@ -145,9 +145,18 @@ func crashOnce(t *testing.T, run core.RunInfo, fresh func() (core.Target, core.I
 	defer file.Close()
 	_, verdicts := checker.Check(file)
 	var lost []string
+	var writes strings.Builder
 	for _, v := range verdicts {
+		fmt.Fprintln(&writes, v.W, v.K, v.N, v.Class)
 		if v.Class == checker.Lost {
 			lost = append(lost, core.Value(run.ID, v.Write))
+		}
+	}
+	// The second checker has to say the same about every write.
+	if python, err := exec.LookPath("python3"); err == nil {
+		out, err := exec.Command(python, "../crosscheck/check.py", "--writes", log+".gz").Output()
+		if err != nil || string(out) != writes.String() {
+			t.Errorf("the two checkers disagree about this run (%v)", err)
 		}
 	}
 	slices.Sort(lost)

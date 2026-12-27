@@ -24,7 +24,7 @@ import (
 
 const (
 	redis7  = "redis:7-alpine"
-	valkey8 = "valkey/valkey:8-alpine"
+	valkey9 = "valkey/valkey:9-alpine"
 )
 
 // cluster is one shard: a primary and its replica in two containers.
@@ -89,7 +89,7 @@ func (c *cluster) target(t *testing.T, addr string) *Target {
 }
 
 func TestSharedChecks(t *testing.T) {
-	for _, image := range []string{redis7, valkey8} {
+	for _, image := range []string{redis7, valkey9} {
 		t.Run(image, func(t *testing.T) {
 			c := startCluster(t, image)
 			targettest.Run(t, targettest.Server{
@@ -152,7 +152,7 @@ func (c *cluster) signal(node *dockertest.Container, name string) {
 // A primary that dies and one that goes silent look different to a client, and
 // the replica has to be found after both.
 func TestPrimaryGone(t *testing.T) {
-	for name, image := range map[string]string{"killed": redis7, "silent": valkey8} {
+	for name, image := range map[string]string{"killed": redis7, "silent": valkey9} {
 		t.Run(name, func(t *testing.T) {
 			c := startCluster(t, image)
 			target := c.target(t, c.primary.Addr())
@@ -214,7 +214,7 @@ func commandStat(node *dockertest.Container, command, field string) int {
 // The server counts what reaches it, so a driver that sent a write again, or
 // followed a redirect to the new primary, would show up here.
 func TestNothingIsSentTwice(t *testing.T) {
-	c := startCluster(t, valkey8)
+	c := startCluster(t, valkey9)
 	silenced, err := proxy.New(c.primary.Addr())
 	if err != nil {
 		t.Fatal(err)
@@ -278,7 +278,7 @@ func TestNothingIsSentTwice(t *testing.T) {
 // The same containers, seen through the pretend AWS, so that the calls that need
 // both AWS and the nodes are tested with real answers from a server.
 func TestSetUpAndDescribe(t *testing.T) {
-	c := startCluster(t, valkey8)
+	c := startCluster(t, valkey9)
 	p := newPretend()
 	p.addr = map[string]string{"a": c.primary.Addr(), "b": c.replica.Addr()}
 	cfg := core.Config{Region: "nowhere-1", IDs: map[string]string{"group": "g"}}
