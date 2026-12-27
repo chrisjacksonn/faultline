@@ -39,25 +39,20 @@ func databases(f *fake, deadline string) {
 	}
 	// The things that are used come first, so that only the sorting gets the
 	// order right.
-	subnets, params, clusterParams := mk("rds:subgrp", 0), mk("rds:pg", 0), mk("rds:cluster-pg", 0)
-	cluster := mk("rds:cluster", 2, subnets, clusterParams)
+	subnets, params := mk("rds:subgrp", 0), mk("rds:pg", 0)
+	cluster := mk("rds:cluster", 2, subnets)
 	mk("rds:db", 3, cluster, subnets, params)
 	mk("rds:db", 3, cluster, subnets, params)
 	mk("rds:snapshot", 0)
 	mk("rds:cluster-snapshot", 0)
 
 	cacheSubnets, cacheParams := mk("elasticache:subnetgroup", 0), mk("elasticache:parametergroup", 0)
-	user := mk("elasticache:user", 0)
-	group := mk("elasticache:usergroup", 0, user)
-	rg := mk("elasticache:replicationgroup", 2, cacheSubnets, cacheParams, group)
+	mk("elasticache:replicationgroup", 2, cacheSubnets, cacheParams)
 	mk("elasticache:cluster", 0).uses = []*fakeThing{cacheSubnets}
 	mk("elasticache:snapshot", 0)
-	_ = rg
 
 	memSubnets, memParams := mk("memorydb:subnetgroup", 0), mk("memorydb:parametergroup", 0)
-	memUser := mk("memorydb:user", 0)
-	acl := mk("memorydb:acl", 0, memUser)
-	mk("memorydb:cluster", 2, memSubnets, memParams, acl)
+	mk("memorydb:cluster", 2, memSubnets, memParams)
 	mk("memorydb:snapshot", 0)
 }
 
@@ -207,7 +202,6 @@ func network(f *fake, stack, deadline string) {
 	mk("ec2:security-group-rule", "sgr-out-out", 0)
 	gateway := mk("ec2:internet-gateway", "igw", 0, vpc)
 	mk("ec2:route-table", "rtb", 0, vpc)
-	mk("ec2:vpc-endpoint", "vpce", 1, vpc, subnet)
 	server := mk("ec2:instance", "i", 2, subnet, runner, gateway)
 	eni := mk("ec2:network-interface", "eni", 0, subnet, runner)
 	volume := mk("ec2:volume", "vol", 0)
@@ -231,7 +225,6 @@ func extras(f *fake, stack, deadline string) {
 	bucket := f.make("s3:bucket", "faultline-logs-"+stack, stack, deadline)
 	bucket.objects = []string{"a", "b", "c", "d", "marker-1", "marker-2", "z"}
 	f.make("ssm:parameter", "/faultline/"+stack+"/main", stack, deadline)
-	f.make("logs:log-group", "/aws/fis/"+stack, stack, deadline)
 	f.make("fis:experiment-template", "EXT"+stack, stack, deadline)
 	role := f.make("iam:role", "faultline-"+stack+"-runner", stack, deadline)
 	role.policies = []string{"inline-one", "inline-two", "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"}

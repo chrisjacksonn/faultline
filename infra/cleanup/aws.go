@@ -5,7 +5,6 @@ import (
 	"fmt"
 
 	"github.com/aws/aws-sdk-go-v2/config"
-	"github.com/aws/aws-sdk-go-v2/service/cloudwatchlogs"
 	"github.com/aws/aws-sdk-go-v2/service/ec2"
 	"github.com/aws/aws-sdk-go-v2/service/elasticache"
 	"github.com/aws/aws-sdk-go-v2/service/fis"
@@ -50,7 +49,6 @@ type rdsAPI interface {
 	DeleteDBClusterSnapshot(context.Context, *rds.DeleteDBClusterSnapshotInput, ...func(*rds.Options)) (*rds.DeleteDBClusterSnapshotOutput, error)
 	DeleteDBSubnetGroup(context.Context, *rds.DeleteDBSubnetGroupInput, ...func(*rds.Options)) (*rds.DeleteDBSubnetGroupOutput, error)
 	DeleteDBParameterGroup(context.Context, *rds.DeleteDBParameterGroupInput, ...func(*rds.Options)) (*rds.DeleteDBParameterGroupOutput, error)
-	DeleteDBClusterParameterGroup(context.Context, *rds.DeleteDBClusterParameterGroupInput, ...func(*rds.Options)) (*rds.DeleteDBClusterParameterGroupOutput, error)
 }
 
 type elasticacheAPI interface {
@@ -59,8 +57,6 @@ type elasticacheAPI interface {
 	DeleteSnapshot(context.Context, *elasticache.DeleteSnapshotInput, ...func(*elasticache.Options)) (*elasticache.DeleteSnapshotOutput, error)
 	DeleteCacheSubnetGroup(context.Context, *elasticache.DeleteCacheSubnetGroupInput, ...func(*elasticache.Options)) (*elasticache.DeleteCacheSubnetGroupOutput, error)
 	DeleteCacheParameterGroup(context.Context, *elasticache.DeleteCacheParameterGroupInput, ...func(*elasticache.Options)) (*elasticache.DeleteCacheParameterGroupOutput, error)
-	DeleteUserGroup(context.Context, *elasticache.DeleteUserGroupInput, ...func(*elasticache.Options)) (*elasticache.DeleteUserGroupOutput, error)
-	DeleteUser(context.Context, *elasticache.DeleteUserInput, ...func(*elasticache.Options)) (*elasticache.DeleteUserOutput, error)
 }
 
 type memorydbAPI interface {
@@ -68,8 +64,6 @@ type memorydbAPI interface {
 	DeleteSnapshot(context.Context, *memorydb.DeleteSnapshotInput, ...func(*memorydb.Options)) (*memorydb.DeleteSnapshotOutput, error)
 	DeleteSubnetGroup(context.Context, *memorydb.DeleteSubnetGroupInput, ...func(*memorydb.Options)) (*memorydb.DeleteSubnetGroupOutput, error)
 	DeleteParameterGroup(context.Context, *memorydb.DeleteParameterGroupInput, ...func(*memorydb.Options)) (*memorydb.DeleteParameterGroupOutput, error)
-	DeleteACL(context.Context, *memorydb.DeleteACLInput, ...func(*memorydb.Options)) (*memorydb.DeleteACLOutput, error)
-	DeleteUser(context.Context, *memorydb.DeleteUserInput, ...func(*memorydb.Options)) (*memorydb.DeleteUserOutput, error)
 }
 
 type ec2API interface {
@@ -77,7 +71,6 @@ type ec2API interface {
 	DescribeSecurityGroupRules(context.Context, *ec2.DescribeSecurityGroupRulesInput, ...func(*ec2.Options)) (*ec2.DescribeSecurityGroupRulesOutput, error)
 	RevokeSecurityGroupIngress(context.Context, *ec2.RevokeSecurityGroupIngressInput, ...func(*ec2.Options)) (*ec2.RevokeSecurityGroupIngressOutput, error)
 	RevokeSecurityGroupEgress(context.Context, *ec2.RevokeSecurityGroupEgressInput, ...func(*ec2.Options)) (*ec2.RevokeSecurityGroupEgressOutput, error)
-	DeleteVpcEndpoints(context.Context, *ec2.DeleteVpcEndpointsInput, ...func(*ec2.Options)) (*ec2.DeleteVpcEndpointsOutput, error)
 	DeleteNetworkInterface(context.Context, *ec2.DeleteNetworkInterfaceInput, ...func(*ec2.Options)) (*ec2.DeleteNetworkInterfaceOutput, error)
 	DeleteVolume(context.Context, *ec2.DeleteVolumeInput, ...func(*ec2.Options)) (*ec2.DeleteVolumeOutput, error)
 	DeleteSecurityGroup(context.Context, *ec2.DeleteSecurityGroupInput, ...func(*ec2.Options)) (*ec2.DeleteSecurityGroupOutput, error)
@@ -99,10 +92,6 @@ type ssmAPI interface {
 	DeleteParameter(context.Context, *ssm.DeleteParameterInput, ...func(*ssm.Options)) (*ssm.DeleteParameterOutput, error)
 }
 
-type logsAPI interface {
-	DeleteLogGroup(context.Context, *cloudwatchlogs.DeleteLogGroupInput, ...func(*cloudwatchlogs.Options)) (*cloudwatchlogs.DeleteLogGroupOutput, error)
-}
-
 type fisAPI interface {
 	DeleteExperimentTemplate(context.Context, *fis.DeleteExperimentTemplateInput, ...func(*fis.Options)) (*fis.DeleteExperimentTemplateOutput, error)
 }
@@ -118,7 +107,6 @@ type clients struct {
 	fis         fisAPI
 	s3          s3API
 	ssm         ssmAPI
-	logs        logsAPI
 }
 
 // newClients logs in the way every AWS tool does: the environment, the config
@@ -145,6 +133,5 @@ func newClients(ctx context.Context, region string) (*clients, error) {
 		fis:         fis.NewFromConfig(cfg),
 		s3:          s3.NewFromConfig(cfg),
 		ssm:         ssm.NewFromConfig(cfg),
-		logs:        cloudwatchlogs.NewFromConfig(cfg),
 	}, nil
 }

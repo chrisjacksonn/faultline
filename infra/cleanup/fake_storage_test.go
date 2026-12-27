@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/service/cloudwatchlogs"
 	"github.com/aws/aws-sdk-go-v2/service/fis"
 	"github.com/aws/aws-sdk-go-v2/service/iam"
 	iamtypes "github.com/aws/aws-sdk-go-v2/service/iam/types"
@@ -25,12 +24,6 @@ type fakeSSM struct{ *fake }
 
 func (f fakeSSM) DeleteParameter(_ context.Context, in *ssm.DeleteParameterInput, _ ...func(*ssm.Options)) (*ssm.DeleteParameterOutput, error) {
 	return &ssm.DeleteParameterOutput{}, f.remove("DeleteParameter", "ssm:parameter", aws.ToString(in.Name))
-}
-
-type fakeLogs struct{ *fake }
-
-func (f fakeLogs) DeleteLogGroup(_ context.Context, in *cloudwatchlogs.DeleteLogGroupInput, _ ...func(*cloudwatchlogs.Options)) (*cloudwatchlogs.DeleteLogGroupOutput, error) {
-	return &cloudwatchlogs.DeleteLogGroupOutput{}, f.remove("DeleteLogGroup", "logs:log-group", aws.ToString(in.LogGroupName))
 }
 
 type fakeS3 struct{ *fake }

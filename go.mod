@@ -8,7 +8,6 @@ require (
 	github.com/aws/aws-sdk-go-v2/config v1.34.3
 	github.com/aws/aws-sdk-go-v2/feature/ec2/imds v1.20.17
 	github.com/aws/aws-sdk-go-v2/service/cloudtrail v1.67.3
-	github.com/aws/aws-sdk-go-v2/service/cloudwatchlogs v1.96.1
 	github.com/aws/aws-sdk-go-v2/service/docdb v1.61.3
 	github.com/aws/aws-sdk-go-v2/service/ec2 v1.358.0
 	github.com/aws/aws-sdk-go-v2/service/elasticache v1.68.3

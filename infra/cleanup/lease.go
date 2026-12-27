@@ -148,3 +148,9 @@ func busy(err error) bool {
 func deleteAfter(value string) []iamtypes.Tag {
 	return []iamtypes.Tag{{Key: aws.String(core.TagDeleteAfter), Value: aws.String(value)}}
 }
+
+// awsError is an error that AWS put inside an answer, made to look like the others.
+type awsError struct{ code, message string }
+
+func (e *awsError) Error() string     { return e.code + ": " + e.message }
+func (e *awsError) ErrorCode() string { return e.code }

@@ -88,7 +88,6 @@ resource "aws_iam_role_policy" "lease" {
           "fis:TagResource",
           "iam:TagInstanceProfile",
           "iam:TagRole",
-          "logs:TagResource",
           "memorydb:TagResource",
           "rds:AddTagsToResource",
           "ssm:AddTagsToResource",

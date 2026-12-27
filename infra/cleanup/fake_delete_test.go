@@ -35,10 +35,6 @@ func (f fakeRDS) DeleteDBParameterGroup(_ context.Context, in *rds.DeleteDBParam
 	return &rds.DeleteDBParameterGroupOutput{}, f.remove("DeleteDBParameterGroup", "rds:pg", aws.ToString(in.DBParameterGroupName))
 }
 
-func (f fakeRDS) DeleteDBClusterParameterGroup(_ context.Context, in *rds.DeleteDBClusterParameterGroupInput, _ ...func(*rds.Options)) (*rds.DeleteDBClusterParameterGroupOutput, error) {
-	return &rds.DeleteDBClusterParameterGroupOutput{}, f.remove("DeleteDBClusterParameterGroup", "rds:cluster-pg", aws.ToString(in.DBClusterParameterGroupName))
-}
-
 type fakeElastiCache struct{ *fake }
 
 func (f fakeElastiCache) DeleteReplicationGroup(_ context.Context, in *elasticache.DeleteReplicationGroupInput, _ ...func(*elasticache.Options)) (*elasticache.DeleteReplicationGroupOutput, error) {
@@ -61,14 +57,6 @@ func (f fakeElastiCache) DeleteCacheParameterGroup(_ context.Context, in *elasti
 	return &elasticache.DeleteCacheParameterGroupOutput{}, f.remove("DeleteCacheParameterGroup", "elasticache:parametergroup", aws.ToString(in.CacheParameterGroupName))
 }
 
-func (f fakeElastiCache) DeleteUserGroup(_ context.Context, in *elasticache.DeleteUserGroupInput, _ ...func(*elasticache.Options)) (*elasticache.DeleteUserGroupOutput, error) {
-	return &elasticache.DeleteUserGroupOutput{}, f.remove("DeleteUserGroup", "elasticache:usergroup", aws.ToString(in.UserGroupId))
-}
-
-func (f fakeElastiCache) DeleteUser(_ context.Context, in *elasticache.DeleteUserInput, _ ...func(*elasticache.Options)) (*elasticache.DeleteUserOutput, error) {
-	return &elasticache.DeleteUserOutput{}, f.remove("DeleteUser", "elasticache:user", aws.ToString(in.UserId))
-}
-
 type fakeMemoryDB struct{ *fake }
 
 func (f fakeMemoryDB) DeleteCluster(_ context.Context, in *memorydb.DeleteClusterInput, _ ...func(*memorydb.Options)) (*memorydb.DeleteClusterOutput, error) {
@@ -85,12 +73,4 @@ func (f fakeMemoryDB) DeleteSubnetGroup(_ context.Context, in *memorydb.DeleteSu
 
 func (f fakeMemoryDB) DeleteParameterGroup(_ context.Context, in *memorydb.DeleteParameterGroupInput, _ ...func(*memorydb.Options)) (*memorydb.DeleteParameterGroupOutput, error) {
 	return &memorydb.DeleteParameterGroupOutput{}, f.remove("DeleteParameterGroup", "memorydb:parametergroup", aws.ToString(in.ParameterGroupName))
-}
-
-func (f fakeMemoryDB) DeleteACL(_ context.Context, in *memorydb.DeleteACLInput, _ ...func(*memorydb.Options)) (*memorydb.DeleteACLOutput, error) {
-	return &memorydb.DeleteACLOutput{}, f.remove("DeleteACL", "memorydb:acl", aws.ToString(in.ACLName))
-}
-
-func (f fakeMemoryDB) DeleteUser(_ context.Context, in *memorydb.DeleteUserInput, _ ...func(*memorydb.Options)) (*memorydb.DeleteUserOutput, error) {
-	return &memorydb.DeleteUserOutput{}, f.remove("DeleteUser", "memorydb:user", aws.ToString(in.UserName))
 }

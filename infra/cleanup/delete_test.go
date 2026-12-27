@@ -148,10 +148,10 @@ func (s strictEC2) RevokeSecurityGroupEgress(_ context.Context, in *ec2.RevokeSe
 }
 
 // Two groups whose rules name each other, as the runner's and the database's do,
-// an endpoint that AWS refuses to delete once, and a gateway.
+// and a gateway.
 func TestANetworkGoesByAWSsRules(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		f := &fake{fail: map[string][]error{"DeleteVpcEndpoints": {apiError("OperationNotPermitted")}}}
+		f := &fake{}
 		mk := func(kind, id string, uses ...*fakeThing) *fakeThing {
 			thing := f.make(kind, id, "aurora", from(-time.Hour))
 			thing.uses = uses
@@ -162,23 +162,14 @@ func TestANetworkGoesByAWSsRules(t *testing.T) {
 		mk("ec2:security-group-rule", "sgr-1", runner, database).tags["side"] = "out"
 		mk("ec2:security-group-rule", "sgr-2", database, runner).tags["side"] = "in"
 		mk("ec2:internet-gateway", "igw-1", vpc)
-		mk("ec2:vpc-endpoint", "vpce-1", vpc)
 		c := f.clients()
 		c.ec2 = strictEC2{c.ec2, f}
 
-		left, err := deleteExpired(t.Context(), c, t.Output())
-		if err != nil {
-			t.Fatal(err)
-		}
-		if left == 0 {
-			t.Error("an endpoint that AWS refused to delete counts as gone")
-		}
-		time.Sleep(15 * time.Minute)
 		if _, err := deleteExpired(t.Context(), c, t.Output()); err != nil {
 			t.Fatal(err)
 		}
 		for _, thing := range f.things {
-			t.Errorf("%s is still there after two passes", thing.arn)
+			t.Errorf("%s is still there", thing.arn)
 		}
 	})
 }

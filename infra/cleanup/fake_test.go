@@ -50,7 +50,7 @@ var throttled = apiError("ThrottlingException")
 func (f *fake) clients() *clients {
 	return &clients{tagging: fakeTagging{f}, iam: fakeIAM{f},
 		ec2: fakeEC2{f}, rds: fakeRDS{f}, elasticache: fakeElastiCache{f}, memorydb: fakeMemoryDB{f},
-		fis: fakeFIS{f}, s3: fakeS3{f}, ssm: fakeSSM{f}, logs: fakeLogs{f}}
+		fis: fakeFIS{f}, s3: fakeS3{f}, ssm: fakeSSM{f}}
 }
 
 // add puts a thing in our project, in a stack, with a deadline.

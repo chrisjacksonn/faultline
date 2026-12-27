@@ -25,9 +25,8 @@ const (
 	orderServers  = iota // database instances and nodes
 	orderClusters        // what's left of a cluster once its instances are going
 	orderSnapshots
-	orderGroups  // subnet, parameter and user groups
-	orderUsers   // which are in the groups
-	orderStorage // buckets, parameters, log groups and templates
+	orderGroups  // subnet and parameter groups
+	orderStorage // buckets, parameters and templates
 
 	// The network, from the inside out.
 	orderRules
@@ -41,8 +40,9 @@ const (
 	orderIdentities // roles and instance profiles, once nothing runs as them
 )
 
-// kinds lists everything that can be deleted, by resource kind. Aurora, RDS and
-// DocumentDB share one API and one kind of ARN.
+// kinds lists everything that can be deleted, by resource kind: what our Terraform
+// makes, and what AWS makes along with it, such as nodes and snapshots. Aurora, RDS
+// and DocumentDB share one API and one kind of ARN.
 var kinds = map[string]kind{
 	"rds:db": {orderServers, func(c *clients, ctx context.Context, r resource) error {
 		_, err := c.rds.DeleteDBInstance(ctx, &rds.DeleteDBInstanceInput{DBInstanceIdentifier: aws.String(r.id), SkipFinalSnapshot: aws.Bool(true)})
@@ -74,10 +74,6 @@ var kinds = map[string]kind{
 		_, err := c.rds.DeleteDBParameterGroup(ctx, &rds.DeleteDBParameterGroupInput{DBParameterGroupName: aws.String(r.id)})
 		return err
 	}},
-	"rds:cluster-pg": {orderGroups, func(c *clients, ctx context.Context, r resource) error {
-		_, err := c.rds.DeleteDBClusterParameterGroup(ctx, &rds.DeleteDBClusterParameterGroupInput{DBClusterParameterGroupName: aws.String(r.id)})
-		return err
-	}},
 
 	"elasticache:replicationgroup": {orderServers, func(c *clients, ctx context.Context, r resource) error {
 		_, err := c.elasticache.DeleteReplicationGroup(ctx, &elasticache.DeleteReplicationGroupInput{ReplicationGroupId: aws.String(r.id)})
@@ -100,14 +96,6 @@ var kinds = map[string]kind{
 		_, err := c.elasticache.DeleteCacheParameterGroup(ctx, &elasticache.DeleteCacheParameterGroupInput{CacheParameterGroupName: aws.String(r.id)})
 		return err
 	}},
-	"elasticache:usergroup": {orderGroups, func(c *clients, ctx context.Context, r resource) error {
-		_, err := c.elasticache.DeleteUserGroup(ctx, &elasticache.DeleteUserGroupInput{UserGroupId: aws.String(r.id)})
-		return err
-	}},
-	"elasticache:user": {orderUsers, func(c *clients, ctx context.Context, r resource) error {
-		_, err := c.elasticache.DeleteUser(ctx, &elasticache.DeleteUserInput{UserId: aws.String(r.id)})
-		return err
-	}},
 
 	"memorydb:cluster": {orderServers, func(c *clients, ctx context.Context, r resource) error {
 		_, err := c.memorydb.DeleteCluster(ctx, &memorydb.DeleteClusterInput{ClusterName: aws.String(r.id)})
@@ -123,14 +111,6 @@ var kinds = map[string]kind{
 	}},
 	"memorydb:parametergroup": {orderGroups, func(c *clients, ctx context.Context, r resource) error {
 		_, err := c.memorydb.DeleteParameterGroup(ctx, &memorydb.DeleteParameterGroupInput{ParameterGroupName: aws.String(r.id)})
-		return err
-	}},
-	"memorydb:acl": {orderGroups, func(c *clients, ctx context.Context, r resource) error {
-		_, err := c.memorydb.DeleteACL(ctx, &memorydb.DeleteACLInput{ACLName: aws.String(r.id)})
-		return err
-	}},
-	"memorydb:user": {orderUsers, func(c *clients, ctx context.Context, r resource) error {
-		_, err := c.memorydb.DeleteUser(ctx, &memorydb.DeleteUserInput{UserName: aws.String(r.id)})
 		return err
 	}},
 }

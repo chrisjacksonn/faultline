@@ -36,19 +36,6 @@ func init() {
 		// Rules go before their groups, because a group that another group's
 		// rule names can't be deleted.
 		"ec2:security-group-rule": {orderRules, deleteRule},
-		"ec2:vpc-endpoint": {orderInterfaces, func(c *clients, ctx context.Context, r resource) error {
-			out, err := c.ec2.DeleteVpcEndpoints(ctx, &ec2.DeleteVpcEndpointsInput{VpcEndpointIds: []string{r.id}})
-			if err != nil {
-				return err
-			}
-			// This call reports failures in its answer.
-			for _, u := range out.Unsuccessful {
-				if u.Error != nil {
-					return &awsError{aws.ToString(u.Error.Code), aws.ToString(u.Error.Message)}
-				}
-			}
-			return nil
-		}},
 		"ec2:network-interface": {orderInterfaces, func(c *clients, ctx context.Context, r resource) error {
 			_, err := c.ec2.DeleteNetworkInterface(ctx, &ec2.DeleteNetworkInterfaceInput{NetworkInterfaceId: aws.String(r.id)})
 			return err
@@ -116,9 +103,3 @@ func deleteGateway(c *clients, ctx context.Context, r resource) error {
 	_, err = c.ec2.DeleteInternetGateway(ctx, &ec2.DeleteInternetGatewayInput{InternetGatewayId: aws.String(r.id)})
 	return err
 }
-
-// awsError is an error that AWS put inside an answer, made to look like the others.
-type awsError struct{ code, message string }
-
-func (e *awsError) Error() string     { return e.code + ": " + e.message }
-func (e *awsError) ErrorCode() string { return e.code }

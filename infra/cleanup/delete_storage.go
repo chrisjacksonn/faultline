@@ -5,7 +5,6 @@ import (
 	"fmt"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/service/cloudwatchlogs"
 	"github.com/aws/aws-sdk-go-v2/service/fis"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
@@ -14,15 +13,10 @@ import (
 
 func init() {
 	for name, k := range map[string]kind{
-		// The server writes to the bucket and the log groups, so they come after
-		// it. A group that it makes again is found by the next pass.
+		// The server writes to the bucket, so that comes after it.
 		"s3:bucket": {orderStorage, deleteBucket},
 		"ssm:parameter": {orderStorage, func(c *clients, ctx context.Context, r resource) error {
 			_, err := c.ssm.DeleteParameter(ctx, &ssm.DeleteParameterInput{Name: aws.String(r.id)})
-			return err
-		}},
-		"logs:log-group": {orderStorage, func(c *clients, ctx context.Context, r resource) error {
-			_, err := c.logs.DeleteLogGroup(ctx, &cloudwatchlogs.DeleteLogGroupInput{LogGroupName: aws.String(r.id)})
 			return err
 		}},
 		"fis:experiment-template": {orderStorage, func(c *clients, ctx context.Context, r resource) error {

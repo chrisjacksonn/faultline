@@ -15,7 +15,7 @@ const arn = "arn:aws:"
 func TestParseARN(t *testing.T) {
 	for in, want := range map[string]string{
 		arn + "rds:us-east-1:123456789012:db:faultline-mysql":                      "rds:db faultline-mysql",
-		arn + "rds:us-east-1:123456789012:cluster-pg:faultline-aurora":             "rds:cluster-pg faultline-aurora",
+		arn + "rds:us-east-1:123456789012:pg:faultline-mysql":                      "rds:pg faultline-mysql",
 		arn + "rds:us-east-1:123456789012:snapshot:rds:faultline-mysql-2027-01-02": "rds:snapshot rds:faultline-mysql-2027-01-02",
 		arn + "ec2:us-east-1:123456789012:security-group/sg-0abc":                  "ec2:security-group sg-0abc",
 		arn + "memorydb:us-east-1:123456789012:subnetgroup/faultline-m":            "memorydb:subnetgroup faultline-m",

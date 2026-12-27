@@ -2,13 +2,11 @@ package cleanup
 
 import (
 	"context"
-	"errors"
 	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/ec2"
 	ec2types "github.com/aws/aws-sdk-go-v2/service/ec2/types"
-	"github.com/aws/smithy-go"
 )
 
 type fakeEC2 struct{ *fake }
@@ -56,16 +54,6 @@ func (f fakeEC2) RevokeSecurityGroupEgress(_ context.Context, in *ec2.RevokeSecu
 		return nil, apiError("InvalidPermission.Malformed")
 	}
 	return &ec2.RevokeSecurityGroupEgressOutput{}, f.remove("RevokeSecurityGroupEgress", "ec2:security-group-rule", id)
-}
-
-func (f fakeEC2) DeleteVpcEndpoints(_ context.Context, in *ec2.DeleteVpcEndpointsInput, _ ...func(*ec2.Options)) (*ec2.DeleteVpcEndpointsOutput, error) {
-	out := &ec2.DeleteVpcEndpointsOutput{}
-	if err := f.remove("DeleteVpcEndpoints", "ec2:vpc-endpoint", in.VpcEndpointIds[0]); err != nil {
-		var api smithy.APIError
-		errors.As(err, &api)
-		out.Unsuccessful = []ec2types.UnsuccessfulItem{{Error: &ec2types.UnsuccessfulItemError{Code: aws.String(api.ErrorCode())}}}
-	}
-	return out, nil
 }
 
 // A gateway is attached to the first thing that it uses.
