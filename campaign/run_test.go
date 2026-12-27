@@ -31,36 +31,6 @@ func job(t *testing.T, target core.Target, in core.Injector) Job {
 	return Job{Run: b.Run(1, "test"), Target: target, Injector: in, LogPath: filepath.Join(t.TempDir(), "run.jsonl")}
 }
 
-// hangingReads is a database whose first few reads never answer.
-type hangingReads struct {
-	*fake.DB
-	left atomic.Int32
-}
-
-func (h *hangingReads) ReadBack(ctx context.Context, keys []string) (map[string]string, error) {
-	if !slices.Equal(keys, []string{ownerKey}) && h.left.Add(-1) >= 0 {
-		<-ctx.Done()
-		return nil, ctx.Err()
-	}
-	return h.DB.ReadBack(ctx, keys)
-}
-
-func TestReadThatHangsIsTriedAgain(t *testing.T) {
-	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		db := &hangingReads{DB: fake.NewDB(fake.Faults{}, 1)}
-		db.left.Store(3)
-		start := time.Now()
-		res, err := RunOnce(t.Context(), job(t, db, db.Injector()))
-		if err != nil || res.Outcome != core.Valid {
-			t.Fatalf("got %s (%s) and %v, want a valid run", res.Outcome, res.Reason, err)
-		}
-		if took := time.Since(start); took > 6*time.Minute {
-			t.Errorf("three reads that hung made the run take %s", took)
-		}
-	})
-}
-
 // TestOneCrash runs one pretend crash all the way through for every fault: write,
 // crash, recover, read back twice, judge. The checker only sees the log, and it
 // has to find exactly the writes that the pretend database knows it lost. Time is

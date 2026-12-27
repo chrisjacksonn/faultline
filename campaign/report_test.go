@@ -216,13 +216,40 @@ func TestReportPointsAtRunsToLookAt(t *testing.T) {
 	}
 }
 
-// DESIGN.md says that a late write is reported but isn't lost.
-func TestReportShowsLateWrites(t *testing.T) {
-	r := made("elasticache", "redis", 1, core.Valid, 5*sec, 0)
-	r.Judged.Late = 37
-	got := command(t, "report", saved(t, r))
-	if want := "- elasticache redis, Failover: 37 late writes"; !strings.Contains(got, want) {
-		t.Errorf("no %q in:\n%s", want, got)
+// Each case is something that the report of these runs has to show.
+func TestReportShows(t *testing.T) {
+	t.Parallel()
+	// DESIGN.md says that a late write is reported but isn't lost.
+	late := made("elasticache", "redis", 1, core.Valid, 5*sec, 0)
+	late.Judged.Late = 37
+	// A stuck run has no lost writes, so this line is the only place where anybody can
+	// see that confirmed writes were gone when it was read back.
+	stuck := made("aurora", "default", 1, core.Stuck, 0, 0)
+	stuck.Missing, stuck.Log = 3, "a.jsonl.gz"
+	// AWS's page says that a confirmed write can get lost on this setup. A "yes" there
+	// would be a claim about AWS that is wrong.
+	unpromised := made("elasticache", "valkey-async", 1, core.Valid, 5*sec, 3)
+	unpromised.Run.Info.Promise = core.Promise{Kept: false, Words: "may be lost", Source: "https://docs.aws.amazon.com/lost"}
+	// A run that broke before it began knows nothing about the database, and it mustn't
+	// hide what the other runs of its row recorded.
+	broken := made("aurora", "default", 1, core.Invalid, 0, 0)
+	promised := made("aurora", "default", 2, core.Valid, 5*sec, 0)
+	promised.Run.Info.Promise = core.Promise{Kept: true, Source: "https://docs.aws.amazon.com/kept"}
+
+	for name, c := range map[string]struct {
+		runs []core.Result
+		want string
+	}{
+		"late writes":                       {[]core.Result{late}, "- elasticache redis, Failover: 37 late writes"},
+		"what a stuck run misses":           {[]core.Result{stuck}, "- aurora-default-failover-0001: 3 confirmed writes missing in a run that can't be judged, log a.jsonl.gz"},
+		"that AWS promises nothing":         {[]core.Result{unpromised}, "| 3 lost in 1 crash | 20 | [no](https://docs.aws.amazon.com/lost) |"},
+		"the promise that only one run has": {[]core.Result{broken, promised}, "[yes](https://docs.aws.amazon.com/kept)"},
+		// A | in a name would otherwise start a new column of the Markdown table.
+		"a pipe inside its cell": {[]core.Result{made("aurora", "a|b", 1, core.Valid, sec, 0)}, `| aurora | a\|b | 1 |`},
+	} {
+		if got := command(t, "report", saved(t, c.runs...)); !strings.Contains(got, c.want) {
+			t.Errorf("%s: no %q in:\n%s", name, c.want, got)
+		}
 	}
 }
 
@@ -264,25 +291,6 @@ func TestReportSkipsNoFolder(t *testing.T) {
 	}
 	if code, out, _ := cli(t.Context(), Parts{}, "report", linked, t.TempDir()); code != 1 || out != "" {
 		t.Errorf("one of two folders is empty: exit %d with:\n%s", code, out)
-	}
-}
-
-// A run that broke before it began knows nothing about the database, and it
-// mustn't hide what the other runs of its row recorded.
-func TestReportTakesThePromiseFromAnyRun(t *testing.T) {
-	broken := made("aurora", "default", 1, core.Invalid, 0, 0)
-	fine := made("aurora", "default", 2, core.Valid, 5*sec, 0)
-	fine.Run.Info.Promise = core.Promise{Kept: true, Source: "https://docs.aws.amazon.com/kept"}
-	if got := command(t, "report", saved(t, broken, fine)); !strings.Contains(got, "[yes](https://docs.aws.amazon.com/kept)") {
-		t.Errorf("a valid run knows what AWS promises, but:\n%s", got)
-	}
-}
-
-// A | in a name would otherwise start a new column of the Markdown table.
-func TestReportKeepsAPipeInsideItsCell(t *testing.T) {
-	got := command(t, "report", saved(t, made("aurora", "a|b", 1, core.Valid, sec, 0)))
-	if !strings.Contains(got, `| aurora | a\|b | 1 |`) {
-		t.Errorf("the setup broke the table:\n%s", got)
 	}
 }
 
@@ -425,30 +433,6 @@ func TestReportKeepsCrashTypesApart(t *testing.T) {
 		if !strings.Contains(section, row) || strings.Count(section, "| aurora |") != 1 {
 			t.Errorf("under %q there should be only %s, but there is:\n%s", title, row, section)
 		}
-	}
-}
-
-// TestReportShowsWhatAStuckRunMisses: confirmed writes were gone when a stuck run
-// was read back. A stuck run has no lost writes, so this line is the only place
-// where anybody can see it.
-func TestReportShowsWhatAStuckRunMisses(t *testing.T) {
-	t.Parallel()
-	stuck := made("aurora", "default", 1, core.Stuck, 0, 0)
-	stuck.Missing, stuck.Log = 3, "a.jsonl.gz"
-	got := command(t, "report", saved(t, stuck))
-	if want := "- aurora-default-failover-0001: 3 confirmed writes missing in a run that can't be judged, log a.jsonl.gz"; !strings.Contains(got, want) {
-		t.Errorf("no %q in:\n%s", want, got)
-	}
-}
-
-// TestReportSaysWhenAWSPromisesNothing: AWS's page says that a confirmed write can
-// get lost on this setup. A "yes" there would be a claim about AWS that is wrong.
-func TestReportSaysWhenAWSPromisesNothing(t *testing.T) {
-	t.Parallel()
-	r := made("elasticache", "valkey-async", 1, core.Valid, 5*sec, 3)
-	r.Run.Info.Promise = core.Promise{Kept: false, Words: "may be lost", Source: "https://docs.aws.amazon.com/lost"}
-	if got := command(t, "report", saved(t, r)); !strings.Contains(got, "| 3 lost in 1 crash | 20 | [no](https://docs.aws.amazon.com/lost) |") {
-		t.Errorf("no \"no\" next to the lost writes in:\n%s", got)
 	}
 }
 

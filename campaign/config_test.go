@@ -86,70 +86,68 @@ func TestBadConfigsAreRefused(t *testing.T) {
 	}
 }
 
-// A parameter only exists on AWS. Without a region the tool would take the
-// database to be somewhere else: no check of its own network, so losing it looks
-// like downtime, and no cleanup deadline.
-func TestConfigFromAWSNeedsItsRegionAndTLS(t *testing.T) {
-	for want, change := range map[string][2]string{
-		"no region": {`"region":"us-east-1",`, ""},
-		"TLS":       {`"tls":true,`, ""},
+// Without a region the tool would take the database to be somewhere else: no check of
+// its own network, so losing it looks like downtime, and no cleanup deadline. Without
+// TLS the login isn't encrypted.
+func TestConfigOnAWSNeedsItsRegionAndTLS(t *testing.T) {
+	t.Parallel()
+	const region, tls = `"region":"us-east-1",`, `"tls":true,`
+	// A file can name the server in any way. A region is then all that says it's on AWS.
+	const onAWS, byIP, byName = "db.cluster-c1x2y3z4.us-east-1.rds.amazonaws.com:5432", "10.0.3.7:5432", "db.example:5432"
+	for name, c := range map[string]struct {
+		fromSSM                 bool // a parameter only exists on AWS
+		endpoint, without, want string
+	}{
+		"from SSM, no region":                         {true, byName, region, "no region"},
+		"from SSM, no TLS":                            {true, byName, tls, "TLS"},
+		"a file with an address on AWS, no region":    {false, onAWS, region, "no region"},
+		"a file with an address on AWS, no TLS":       {false, onAWS, tls, "TLS"},
+		"a file with an IP and a region, no TLS":      {false, byIP, tls, "TLS"},
+		"a file with another name and region, no TLS": {false, byName, tls, "TLS"},
 	} {
-		config := strings.Replace(auroraConfig, change[0], change[1], 1)
-		if config == auroraConfig {
-			t.Fatalf("the config has no %s", change[0])
+		config := strings.Replace(auroraConfig, byName, c.endpoint, 1)
+		if !strings.Contains(config, c.without) {
+			t.Fatalf("the config has no %s", c.without)
 		}
-		_, err := loadConfig(t.Context(), "ssm:p", auroraBatch, parameter{"p", config, types.ParameterTypeSecureString})
-		if err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "hunter2") {
-			t.Errorf("without %s the error is %v", change[0], err)
+		config = strings.Replace(config, c.without, "", 1)
+		from := "ssm:p"
+		if !c.fromSSM {
+			from = filepath.Join(t.TempDir(), "config.json")
+			if err := os.WriteFile(from, []byte(config), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		_, err := loadConfig(t.Context(), from, auroraBatch, parameter{"p", config, types.ParameterTypeSecureString})
+		if err == nil || !strings.Contains(err.Error(), c.want) || strings.Contains(err.Error(), "hunter2") {
+			t.Errorf("%s: the error is %v, want one about %q", name, err, c.want)
 		}
 	}
 }
 
-// Errors are what people paste into a bug report, so giving --config the JSON
-// itself in place of a file name mustn't repeat it.
-func TestConfigOnTheCommandLineIsNotPrinted(t *testing.T) {
+// Errors are what people paste into a bug report, and on the runner they go in the
+// journal. It's easy to put a login in the wrong place on the command line.
+func TestNoErrorRepeatsALogin(t *testing.T) {
+	t.Parallel()
+	const url = "postgres://someone:hunter2@db.example:5432/faultline"
 	parts := Parts{Targets: map[string]core.NewFunc{"aurora": fake.New}, params: parameter{}}
-	for _, from := range []string{auroraConfig, "ssm:" + auroraConfig} {
-		code, out, errs := cli(t.Context(), parts, "run", "--target", "aurora", "--config", from, "--out", t.TempDir())
-		if code != 1 || !strings.Contains(errs, "file name") || strings.Contains(out+errs, "hunter2") {
-			t.Errorf("exit %d with %q", code, errs)
-		}
-	}
-}
-
-// Without a region the tool wouldn't check its own network or move the cleanup
-// deadline. An address on AWS needs one, and TLS, also when it's read from a file.
-func TestAFileForAWSNeedsItsRegionAndTLSToo(t *testing.T) {
-	t.Parallel()
-	onAWS := strings.Replace(auroraConfig, "db.example", "db.cluster-c1x2y3z4.us-east-1.rds.amazonaws.com", 1)
-	for what, field := range map[string]string{"region": `"region":"us-east-1",`, "TLS": `"tls":true,`} {
-		config := strings.Replace(onAWS, field, "", 1)
-		if config == onAWS {
-			t.Fatalf("the config has no %s", field)
-		}
-		file := filepath.Join(t.TempDir(), "config.json")
-		if err := os.WriteFile(file, []byte(config), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if cfg, err := loadConfig(t.Context(), file, auroraBatch, nil); err == nil {
-			t.Errorf("a file for AWS without its %s was accepted, with region %q and TLS %t", what, cfg.Region, cfg.TLS)
-		}
-	}
-}
-
-// internal/core says that only a database on AWS has a region, and that TLS is always on
-// there. A file can name the server by its IP address or by a name of its owner's, and then
-// the region is all that says it's on AWS. Without TLS the login isn't encrypted.
-func TestAConfigWithARegionNeedsTLS(t *testing.T) {
-	t.Parallel()
-	for _, endpoint := range []string{"10.0.3.7:5432", "db.example:5432"} {
-		config := strings.Replace(strings.Replace(auroraConfig, `"tls":true,`, "", 1), "db.example:5432", endpoint, 1)
-		file := filepath.Join(t.TempDir(), "config.json")
-		if err := os.WriteFile(file, []byte(config), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if cfg, err := loadConfig(t.Context(), file, auroraBatch, nil); err == nil {
-			t.Errorf("%s in %s was accepted, with TLS %t", cfg.Endpoint, cfg.Region, cfg.TLS)
+	for name, c := range map[string]struct {
+		args []string
+		says string // what the error has to talk about, if that matters
+	}{
+		"the JSON in place of a file name":       {[]string{"--target", "aurora", "--config", auroraConfig}, "file name"},
+		"the JSON as the name of a parameter":    {[]string{"--target", "aurora", "--config", "ssm:" + auroraConfig}, "file name"},
+		"the JSON without --config":              {[]string{"--target", "aurora", auroraConfig}, ""},
+		"a URL with the login as the config":     {[]string{"--target", "aurora", "--config", url}, ""},
+		"a URL as the target":                    {[]string{"--target", url}, ""},
+		"a URL as the setup":                     {[]string{"--target", "aurora", "--setup", url}, ""},
+		"the config as the plan":                 {[]string{"--plan", auroraConfig}, ""},
+		"password=, which PostgreSQL also takes": {[]string{"password=hunter2"}, ""},
+		"user:password, which curl takes":        {[]string{"someone:hunter2"}, ""},
+		"password@host as a stray word":          {[]string{"hunter2@db.example"}, ""},
+	} {
+		code, out, errs := cli(t.Context(), parts, append([]string{"run", "--out", t.TempDir()}, c.args...)...)
+		if code != 1 || !strings.Contains(errs, c.says) || strings.Contains(out+errs, "hunter2") {
+			t.Errorf("%s: exit %d with %q", name, code, errs)
 		}
 	}
 }
@@ -169,59 +167,12 @@ func TestAStrayWordIsRefused(t *testing.T) {
 	}
 }
 
-// JSON and a URL aren't the only ways to write a login. PostgreSQL's own tools also take
-// password=..., and curl takes user:password. An error doesn't repeat those either.
-func TestAStrayLoginIsNotPrinted(t *testing.T) {
-	t.Parallel()
-	for _, login := range []string{"password=hunter2", "someone:hunter2", "hunter2@db.example"} {
-		if code, out, errs := cli(t.Context(), Parts{}, "run", "--out", t.TempDir(), login); code == 0 || strings.Contains(out+errs, "hunter2") {
-			t.Errorf("%s: exit %d with %q", login, code, errs)
-		}
-	}
-}
-
 // Scripts tell a mistake in the command line apart by its exit code.
 func TestAnUnknownCommandExitsWith2(t *testing.T) {
 	t.Parallel()
 	code, out, errs := cli(t.Context(), Parts{}, "rnu")
 	if code != 2 || out != "" || !strings.Contains(errs, "usage:") {
 		t.Errorf("exit %d with %q and %q", code, out, errs)
-	}
-}
-
-// Two easy mistakes put a password where an error would repeat it: forgetting
-// --config in front of the JSON, and giving it a URL like other database tools take.
-func TestAMisplacedConfigIsNotPrinted(t *testing.T) {
-	t.Parallel()
-	parts := Parts{Targets: map[string]core.NewFunc{"aurora": fake.New}}
-	for name, args := range map[string][]string{
-		"the JSON without --config": {auroraConfig},
-		"a URL with the login":      {"--config", "postgres://someone:hunter2@db.example:5432/faultline"},
-	} {
-		args = append([]string{"run", "--target", "aurora", "--out", t.TempDir()}, args...)
-		code, out, errs := cli(t.Context(), parts, args...)
-		if code == 0 || strings.Contains(out+errs, "hunter2") {
-			t.Errorf("%s: exit %d with %q", name, code, errs)
-		}
-	}
-}
-
-// --config and stray arguments aren't repeated if they may hold the login. It can end up
-// in the flags next to them just as easily: other database tools take a URL as their
-// target, and a plan is a file of JSON too. On the runner all of this goes in the journal.
-func TestALoginInAnotherFlagIsNotPrinted(t *testing.T) {
-	t.Parallel()
-	parts := Parts{Targets: map[string]core.NewFunc{"aurora": fake.New}}
-	const url = "postgres://someone:hunter2@db.example:5432/faultline"
-	for name, args := range map[string][]string{
-		"a URL as the target":    {"--target", url},
-		"a URL as the setup":     {"--target", "aurora", "--setup", url},
-		"the config as the plan": {"--plan", auroraConfig},
-	} {
-		code, out, errs := cli(t.Context(), parts, append([]string{"run", "--out", t.TempDir()}, args...)...)
-		if code == 0 || strings.Contains(out+errs, "hunter2") {
-			t.Errorf("%s: exit %d with %q", name, code, errs)
-		}
 	}
 }
 

@@ -1,7 +1,6 @@
 package campaign
 
 import (
-	"bytes"
 	"context"
 	"os"
 	"path/filepath"
@@ -9,7 +8,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"testing/synctest"
 	"time"
 
 	"github.com/chrisjacksonn/faultline/internal/core"
@@ -54,12 +52,37 @@ func TestDecidePutsWarningsUnderTheAnswer(t *testing.T) {
 	}
 }
 
-func TestDecideNeedsBothSides(t *testing.T) {
-	one := saved(t, made("aurora", "default", 1, core.Valid, sec, 0))
-	for _, args := range [][]string{{one}, {one, t.TempDir()}} {
-		var out, errs bytes.Buffer
-		if code := Main(context.Background(), Parts{}, append([]string{"decide"}, args...), &out, &errs); code != 1 || out.Len() > 0 {
-			t.Errorf("decide %d folders: exit %d, out %q, errors %q", len(args), code, &out, &errs)
+// decide gives no answer rather than one that only comes from the wrong folders.
+func TestDecideRefuses(t *testing.T) {
+	t.Parallel()
+	run := func(target, setup string, n int, outcome core.Outcome) string {
+		return saved(t, made(target, setup, n, outcome, 5*sec, 0))
+	}
+	aurora := run("aurora", "default", 1, core.Valid)
+	valkey := run("elasticache", "valkey", 1, core.Valid)
+	lossy := saved(t, made("mysql", "default", 1, core.Valid, 5*sec, 7))
+	noValidAurora := run("aurora", "default", 1, core.Invalid)
+	noValidMySQL := run("mysql", "default", 1, core.Invalid)
+	two := saved(t, made("aurora", "default", 1, core.Valid, 5*sec, 0), made("mysql", "default", 1, core.Valid, 5*sec, 0))
+	for name, folders := range map[string][]string{
+		"only one folder":      {aurora},
+		"three folders":        {valkey, lossy, noValidAurora},
+		"an empty folder as A": {t.TempDir(), lossy},
+		"an empty folder as B": {aurora, t.TempDir()},
+		// A STOP says that both databases were measured and are alike.
+		"no valid run on A":        {noValidAurora, valkey},
+		"no valid run on B":        {aurora, noValidMySQL},
+		"no valid run on any side": {noValidAurora, noValidMySQL},
+		"every run got stuck":      {run("aurora", "default", 1, core.Stuck), run("mysql", "default", 1, core.Stuck)},
+		// One wrong folder name is enough to compare a database with itself.
+		"the same folder twice":      {aurora, aurora},
+		"a folder and one inside it": {aurora, filepath.Join(aurora, "results")},
+		"one run on both sides":      {two, filepath.Join(two, "results", "mysql-default")},
+		// They share no run, and they're alike, of course.
+		"two sessions of one database": {aurora, run("aurora", "default", 2, core.Valid)},
+	} {
+		if code, out, _ := cli(t.Context(), Parts{}, append([]string{"decide"}, folders...)...); code != 1 || out != "" {
+			t.Errorf("%s: decide exits with %d and says:\n%s", name, code, out)
 		}
 	}
 }
@@ -78,36 +101,6 @@ func TestDecideCountsStuckAndInvalidRuns(t *testing.T) {
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("no %q in:\n%s", want, got)
-		}
-	}
-}
-
-// A STOP says that both databases were measured and are alike.
-func TestDecideNeedsAValidRunOnBothSides(t *testing.T) {
-	broken := func(target string) string {
-		return saved(t, made(target, "default", 1, core.Invalid, 0, 0), made(target, "default", 2, core.Invalid, 0, 0))
-	}
-	stuck := func(target string) string {
-		return saved(t, made(target, "default", 1, core.Stuck, 0, 0))
-	}
-	fine := saved(t, made("aurora", "default", 1, core.Valid, 5*sec, 0))
-	for name, sides := range map[string][2]string{
-		"no run on either side":      {broken("aurora"), broken("mysql")},
-		"no run of one of the sides": {fine, broken("mysql")},
-		"every run got stuck":        {stuck("aurora"), stuck("mysql")},
-	} {
-		if code, out, _ := cli(t.Context(), Parts{}, "decide", sides[0], sides[1]); code != 1 || out != "" {
-			t.Errorf("%s: decide exits with %d and says:\n%s", name, code, out)
-		}
-	}
-}
-
-// One wrong folder name is enough to compare a database with itself.
-func TestDecideNeedsTwoDatabases(t *testing.T) {
-	dir := saved(t, made("aurora", "default", 1, core.Valid, 5*sec, 0))
-	for _, other := range []string{dir, filepath.Join(dir, "results")} {
-		if code, out, _ := cli(t.Context(), Parts{}, "decide", dir, other); code != 1 || out != "" {
-			t.Errorf("run 1 was compared with itself, exit %d:\n%s", code, out)
 		}
 	}
 }
@@ -190,39 +183,6 @@ func TestDecideWarns(t *testing.T) {
 	}
 }
 
-// The tool was killed after a run and before its result was saved. The log shows
-// lost writes, so with it the answer would be GO. decide has to say that a run is
-// missing from its STOP.
-func TestDecideMentionsALogWithoutAResult(t *testing.T) {
-	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		a, b := t.TempDir(), t.TempDir()
-		for _, args := range [][]string{{"--out", a}, {"--out", b}, {"--setup", "undo", "--out", a}} {
-			if code, _, errs := cli(t.Context(), pretend(), append([]string{"run"}, args...)...); code != 0 {
-				t.Fatal(errs)
-			}
-		}
-		if got := command(t, "decide", a, b); !strings.HasPrefix(got, "GO\n") {
-			t.Fatalf("a run lost writes, but:\n%s", got)
-		}
-		results, err := filepath.Glob(filepath.Join(a, "results", "fake-undo-failover", "*.json"))
-		if err != nil || len(results) != 1 {
-			t.Fatal(results, err)
-		}
-		if err := os.Remove(results[0]); err != nil {
-			t.Fatal(err)
-		}
-		killed := strings.TrimSuffix(filepath.Base(results[0]), ".json")
-		if got := command(t, "report", a); !strings.Contains(got, killed+": no result") {
-			t.Errorf("the report doesn't name it:\n%s", got)
-		}
-		code, got, errs := cli(t.Context(), Parts{}, "decide", a, b)
-		if code == 0 && !strings.Contains(got, killed) && !strings.Contains(got, "without a result") {
-			t.Errorf("a run that lost writes isn't counted, and decide only says:\n%s%s", got, errs)
-		}
-	})
-}
-
 // TestDecidePutsLostWritesOnTheRightSide: only A lost writes, and it had a stuck
 // run too. Nobody knows what a stuck run lost, so it's no crash without a loss.
 func TestDecidePutsLostWritesOnTheRightSide(t *testing.T) {
@@ -259,44 +219,12 @@ func TestDecideSaysWhichSideHasALogWithoutAResult(t *testing.T) {
 	}
 }
 
-// One folder is inside the other here, so a run is on both sides, and only one of them
-// has another database too.
-func TestDecideRefusesARunOnBothSides(t *testing.T) {
-	t.Parallel()
-	all := saved(t, made("aurora", "default", 1, core.Valid, 5*sec, 0), made("mysql", "default", 1, core.Valid, 5*sec, 0))
-	if code, out, _ := cli(t.Context(), Parts{}, "decide", all, filepath.Join(all, "results", "mysql-default")); code != 1 || out != "" {
-		t.Errorf("exit %d with:\n%s", code, out)
-	}
-}
-
-// decide gives no answer if either side measured nothing or is empty, or if it's
-// given a third folder. A GO with no downtime on side A says so right under it.
-func TestDecideLooksAtEveryFolder(t *testing.T) {
+// A GO with no downtime on side A says so right under it.
+func TestDecideSaysASideMeasuredNoDowntime(t *testing.T) {
 	t.Parallel()
 	nothing := saved(t, made("aurora", "default", 1, core.Invalid, 0, 0))
-	fine := saved(t, made("elasticache", "valkey", 1, core.Valid, 5*sec, 0))
 	lossy := saved(t, made("mysql", "default", 1, core.Valid, 5*sec, 7))
-	for name, folders := range map[string][]string{
-		"A measured nothing": {nothing, fine},
-		"A is empty":         {t.TempDir(), lossy},
-		"there are three":    {fine, lossy, nothing},
-	} {
-		if code, out, _ := cli(t.Context(), Parts{}, append([]string{"decide"}, folders...)...); code != 1 || out != "" {
-			t.Errorf("%s: decide exits with %d and says:\n%s", name, code, out)
-		}
-	}
 	if got := command(t, "decide", nothing, lossy); !strings.HasPrefix(got, "GO\nWarning: A side has no failovers") {
 		t.Errorf("only B has a downtime, and there's no warning under the answer:\n%s", got)
-	}
-}
-
-// Two sessions of one database share no run, because every run has a name of its own.
-// They're alike, of course, so a STOP would only mean that a folder name was wrong.
-func TestDecideRefusesTwoSessionsOfOneDatabase(t *testing.T) {
-	t.Parallel()
-	first := saved(t, made("aurora", "default", 1, core.Valid, 5*sec, 0))
-	second := saved(t, made("aurora", "default", 2, core.Valid, 5*sec, 0))
-	if code, out, _ := cli(t.Context(), Parts{}, "decide", first, second); code == 0 {
-		t.Errorf("both sides are the same database, and decide says:\n%s", out)
 	}
 }

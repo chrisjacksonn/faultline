@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -231,24 +232,6 @@ type cantSetUp struct{ *fake.DB }
 
 func (cantSetUp) SetUp(context.Context) error { return errTellsAll }
 
-// TestARunThatCannotStartKeepsTheSecrets: the tool prints why a run didn't start
-// and tries again. On AWS that line ends up in the journal of the server.
-func TestARunThatCannotStartKeepsTheSecrets(t *testing.T) {
-	t.Parallel()
-	file := secretConfig(t, "fake")
-	synctest.Test(t, func(t *testing.T) {
-		parts := Parts{Targets: map[string]core.NewFunc{"fake": func(context.Context, core.Config) (core.Target, map[core.CrashType]core.Injector, error) {
-			db := fake.NewDB(fake.Faults{}, 1)
-			return cantSetUp{db}, map[core.CrashType]core.Injector{core.Failover: db.Injector()}, nil
-		}}}
-		code, out, errs := cli(t.Context(), parts, "run", "--config", file, "--out", t.TempDir())
-		if code != 1 || !strings.Contains(out, "didn't start") {
-			t.Fatalf("exit %d with %q and %q", code, out, errs)
-		}
-		saysNoSecret(t, "the output", out+errs)
-	})
-}
-
 // usedUp is a crash that AWS won't allow today, with everything private in its answer.
 type usedUp struct{ core.Injector }
 
@@ -271,44 +254,50 @@ func (n *notReady) Healthy(ctx context.Context) error {
 	return n.DB.Healthy(ctx)
 }
 
-// The lines about waiting and about a used up daily limit aren't the command's own
-// error, so they're cleaned separately. On AWS they end up in the server's journal.
-func TestLinesOnTheWayKeepTheSecrets(t *testing.T) {
-	t.Parallel()
-	config, plan := secretConfig(t, "fake"), planFile(t, `{"batches": [{"crash": "power-cut"}, {}]}`)
-	synctest.Test(t, func(t *testing.T) {
-		parts := Parts{Targets: map[string]core.NewFunc{"fake": func(context.Context, core.Config) (core.Target, map[core.CrashType]core.Injector, error) {
-			db := &notReady{DB: fake.NewDB(fake.Faults{}, 1)}
-			return db, map[core.CrashType]core.Injector{core.Failover: db.Injector(), core.PowerCut: usedUp{db.Injector()}}, nil
-		}}}
-		code, out, errs := cli(t.Context(), parts, "run", "--plan", plan, "--config", config, "--out", t.TempDir())
-		if code != 1 || !strings.Contains(out, " waits up to ") || !strings.Contains(out, " stops for now: ") {
-			t.Fatalf("exit %d with %q and %q", code, out, errs)
-		}
-		saysNoSecret(t, "the output", out+errs)
-	})
-}
-
 // neverReady is a database that doesn't get healthy, and says why with its address
 // and login.
 type neverReady struct{ *fake.DB }
 
 func (neverReady) Healthy(context.Context) error { return errTellsAll }
 
-// TestTheWaitForTheDatabaseKeepsTheSecrets: while the tool waits it prints what for, in
-// the database's own words. On AWS that line ends up in the journal of the server.
-func TestTheWaitForTheDatabaseKeepsTheSecrets(t *testing.T) {
+// The lines about a run that didn't start, about waiting and about a used up daily
+// limit aren't the command's own error, so they're cleaned separately. On AWS they end
+// up in the journal of the server.
+func TestLinesOnTheWayKeepTheSecrets(t *testing.T) {
 	t.Parallel()
-	file := secretConfig(t, "fake")
-	synctest.Test(t, func(t *testing.T) {
-		parts := Parts{Targets: map[string]core.NewFunc{"fake": func(context.Context, core.Config) (core.Target, map[core.CrashType]core.Injector, error) {
-			db := fake.NewDB(fake.Faults{}, 1)
-			return neverReady{db}, map[core.CrashType]core.Injector{core.Failover: db.Injector()}, nil
-		}}}
-		code, out, errs := cli(t.Context(), parts, "run", "--config", file, "--out", t.TempDir())
-		if code != 1 || !strings.Contains(out, "waits up to 30m0s for the database") {
-			t.Fatalf("exit %d with %q and %q", code, out, errs)
-		}
-		saysNoSecret(t, "the output", out+errs)
-	})
+	config, plan := secretConfig(t, "fake"), planFile(t, `{"batches": [{"crash": "power-cut"}, {}]}`)
+	for name, c := range map[string]struct {
+		database func(*fake.DB) core.Target
+		flags    []string
+		says     []string // the lines that show that the secrets had a chance to get out
+	}{
+		"a run that can't start": {
+			database: func(db *fake.DB) core.Target { return cantSetUp{db} },
+			says:     []string{"didn't start"},
+		},
+		"a wait that ends, and a used up limit": {
+			database: func(db *fake.DB) core.Target { return &notReady{DB: db} },
+			flags:    []string{"--plan", plan},
+			says:     []string{" waits up to ", " stops for now: "},
+		},
+		"a wait that never ends": {
+			database: func(db *fake.DB) core.Target { return neverReady{db} },
+			says:     []string{"waits up to 30m0s for the database"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				parts := Parts{Targets: map[string]core.NewFunc{"fake": func(context.Context, core.Config) (core.Target, map[core.CrashType]core.Injector, error) {
+					db := fake.NewDB(fake.Faults{}, 1)
+					return c.database(db), map[core.CrashType]core.Injector{core.Failover: db.Injector(), core.PowerCut: usedUp{db.Injector()}}, nil
+				}}}
+				code, out, errs := cli(t.Context(), parts, append([]string{"run", "--config", config, "--out", t.TempDir()}, c.flags...)...)
+				missing := slices.ContainsFunc(c.says, func(line string) bool { return !strings.Contains(out, line) })
+				if code != 1 || missing {
+					t.Fatalf("exit %d with %q and %q", code, out, errs)
+				}
+				saysNoSecret(t, "the output", out+errs)
+			})
+		})
+	}
 }

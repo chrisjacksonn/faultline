@@ -70,16 +70,16 @@ func TestAwayDuringReadBack(t *testing.T) {
 	})
 }
 
-// TestReadBackGetsNoAnswer has one read that never gets an answer, as happens when
-// the database is frozen and only its network still works. Every later read would
-// be fine.
+// TestReadBackGetsNoAnswer has three reads in a row that never get an answer, as
+// happens when the database is frozen and only its network still works. Every later
+// read would be fine, so the run may only be held up for a short while.
 func TestReadBackGetsNoAnswer(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		s := newScripted().downFor(5 * time.Second)
 		reads := 0
 		s.read = func(ctx context.Context) error {
-			if reads++; reads > 1 {
+			if reads++; reads > 3 {
 				return nil
 			}
 			<-ctx.Done()
@@ -90,6 +90,9 @@ func TestReadBackGetsNoAnswer(t *testing.T) {
 			t.Error("the run was still going after 6 hours, waiting for one read")
 		} else if out.res.Outcome != core.Valid {
 			t.Errorf("got %s: %s", out.res.Outcome, out.res.Reason)
+		}
+		if out.took > 6*time.Minute {
+			t.Errorf("three reads that hung made the run take %s", out.took)
 		}
 	})
 }
