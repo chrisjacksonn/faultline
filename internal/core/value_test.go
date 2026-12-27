@@ -24,12 +24,16 @@ func TestValue(t *testing.T) {
 	}
 	for _, bad := range []string{
 		"", "/", run, Key(run, 1, 2), Key(run, 1, 2) + "/", v[:len(v)-1], v + "0", " " + v, v + "\n",
-		strings.ToUpper(v), Value(run, Write{1, 2, 0}), Value(run, Write{1, 2, -4}),
+		strings.ToUpper(v), Value(run, Write{1, 2, -4}),
 		Value(run, Write{1, 3, 4}), Value(run, Write{11, 2, 4}), Value("other", id),
 	} {
 		if n, ok := WriteOf(run, 1, 2, bad); ok {
 			t.Errorf("WriteOf(%q) = %d, want nothing", bad, n)
 		}
+	}
+	// Nobody sends write 0, and the checker has to be able to say so.
+	if n, ok := WriteOf(run, 1, 2, Value(run, Write{1, 2, 0})); n != 0 || !ok {
+		t.Errorf("WriteOf of write 0 = %d, %v, want 0, true", n, ok)
 	}
 	// The checksum is right here, but Value never writes a number with a zero in front.
 	if _, ok := WriteOf(run, 1, 2, run+"/1/2/04/"+strings.Repeat("0", 8)); ok {

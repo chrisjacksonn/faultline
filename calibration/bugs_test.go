@@ -339,7 +339,7 @@ func judge(t *testing.T, d *database, log []byte, lost []core.Write) core.Result
 	for _, id := range lost {
 		gone[id] = true
 	}
-	confirmed, found := 0, 0
+	confirmed, found, late := 0, 0, 0
 	for _, v := range verdicts {
 		want := checker.Unknown
 		switch {
@@ -347,10 +347,16 @@ func judge(t *testing.T, d *database, log []byte, lost []core.Write) core.Result
 			want, confirmed, found = checker.Lost, confirmed+1, found+1
 		case said[v.Write]:
 			want, confirmed = checker.Confirmed, confirmed+1
+			if v.Class == checker.Late { // confirmed too, and found knows how many there should be
+				want, late = checker.Late, late+1
+			}
 		}
 		if v.Class != want {
 			t.Errorf("%+v is %s, want %s", v.Write, v.Class, want)
 		}
+	}
+	if late != res.Judged.Late {
+		t.Errorf("%d writes are called late, but the result says %d", late, res.Judged.Late)
 	}
 	if confirmed != len(d.said) || found != len(lost) || res.Judged.Lost != len(lost) {
 		t.Errorf("the log has %d of the %d confirmed writes and %d of the %d lost ones, and says %d are lost",

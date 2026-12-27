@@ -13,7 +13,8 @@ import (
 type Class string
 
 const (
-	Confirmed Class = "confirmed" // the database said yes, and the write isn't lost
+	Confirmed Class = "confirmed" // the database said yes, and no read found it gone
+	Late      Class = "late"      // the database said yes, and the write was gone for a while
 	Lost      Class = "lost"      // the database said yes, and the write is gone
 	Unknown   Class = "unknown"   // the database never said yes
 )

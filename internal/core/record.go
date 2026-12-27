@@ -137,7 +137,7 @@ func parse(line []byte) (Record, error) {
 	}
 	names, known := fields[rec.E]
 	if !known {
-		_ = json.Unmarshal(line, &rec) // it's only for people, so whatever fits is fine
+		_ = strict.Unmarshal(line, &rec) // it's only for people, so whatever fits is fine
 		return rec, nil
 	}
 	to := map[string]any{"t": &rec.T, "w": &rec.W, "k": &rec.K, "n": &rec.N, "p": &rec.P, "v": &rec.V, "s": &rec.S, "note": &rec.Note, "err": &rec.Err}

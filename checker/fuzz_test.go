@@ -37,7 +37,7 @@ func FuzzCheck(f *testing.F) {
 			for _, v := range verdicts {
 				count[v.Class]++
 			}
-			if len(verdicts) != res.Sent || count[Unknown] != res.Unknown || count[Confirmed]+count[Lost] != res.Confirmed || count[Lost] != res.Judged.Lost {
+			if len(verdicts) != res.Sent || count[Unknown] != res.Unknown || count[Confirmed]+count[Late]+count[Lost] != res.Confirmed || count[Late] != res.Judged.Late || count[Lost] != res.Judged.Lost {
 				t.Fatalf("the verdicts %v don't add up to %+v and %+v", count, res, res.Judged)
 			}
 		case core.Invalid, core.Stuck:

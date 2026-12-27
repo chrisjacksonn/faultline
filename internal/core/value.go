@@ -34,7 +34,9 @@ func Value(run string, id Write) string {
 
 // WriteOf returns the write number inside a value that was read back from writer
 // w's kth key. It returns false if the text isn't exactly what Value makes for
-// that key, which means the value is corrupted or belongs to another key.
+// that key, which means the value is corrupted or belongs to another key. Write 0
+// comes back as it is: nobody ever sends it, so finding it means a bug in the tool
+// and not a loss.
 func WriteOf(run string, w, k int, value string) (n int, ok bool) {
 	rest, ok := strings.CutPrefix(value, Key(run, w, k)+"/")
 	if !ok {
@@ -42,7 +44,7 @@ func WriteOf(run string, w, k int, value string) (n int, ok bool) {
 	}
 	num, _, _ := strings.Cut(rest, "/")
 	n, err := strconv.Atoi(num)
-	if err != nil || n < 1 || value != Value(run, Write{W: w, K: k, N: n}) {
+	if err != nil || n < 0 || value != Value(run, Write{W: w, K: k, N: n}) {
 		return 0, false
 	}
 	return n, true

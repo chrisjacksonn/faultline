@@ -60,13 +60,16 @@ func (c *check) judge(downtimes, totals []int64) (core.Result, []Verdict) {
 			// Numbers only go up, and a binary search stays quick however many
 			// writes one key got.
 			if _, ok := slices.BinarySearch(k.ok, n); ok {
-				v.Class = Confirmed
-				if n > k.found[c.last] {
+				switch {
+				case n > k.found[c.last]:
 					v.Class = Lost
 					lost = true
 					j.Lost++
-				} else if n > least {
+				case n > least:
+					v.Class = Late
 					j.Late++
+				default:
+					v.Class = Confirmed
 				}
 			}
 			verdicts = append(verdicts, v)
