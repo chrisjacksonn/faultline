@@ -34,7 +34,7 @@ type failover struct {
 
 func newFailover(t *Target, trail cloudTrail) *failover {
 	// One count for every cluster, because the limit doesn't care which.
-	count := limit.New(t.cfg.StateDir, "memorydb-failover", maxFailovers, limitWindow)
+	count := limit.New(t.cfg.StateDir, "memorydb-failover", maxFailovers)
 	return &failover{t: t, trail: trail, count: count}
 }
 
@@ -77,8 +77,7 @@ func (f *failover) Prepare(ctx context.Context) error {
 	return nil
 }
 
-// Fire sends FailoverShard once. It's counted before it's sent, so that a crash
-// of this program can't lose the count.
+// Fire sends FailoverShard once.
 func (f *failover) Fire(ctx context.Context) error {
 	f.fired = time.Now()
 	if err := f.count.Use(f.fired); err != nil {
@@ -97,11 +96,13 @@ func (f *failover) Fire(ctx context.Context) error {
 	var answer *awshttp.ResponseError
 	switch {
 	case errors.As(err, &limited):
-		return fmt.Errorf("%w: AWS refused: %w", core.ErrLimit, err)
+		err = fmt.Errorf("%w: AWS refused: %w", core.ErrLimit, err)
 	case errors.As(err, &answer) && answer.HTTPStatusCode() >= 400 && answer.HTTPStatusCode() < 500:
-		return fmt.Errorf("AWS refused the failover: %w", err)
+		err = fmt.Errorf("AWS refused the failover: %w", err)
+	default:
+		return nil // a lost answer leaves it open, and Proof finds out
 	}
-	// Anything else, such as a lost answer, leaves it open whether the failover
-	// is happening. Proof finds out.
-	return nil
+	// If this fails, the count is one too high, which only stops a batch early.
+	_ = f.count.GiveBack(f.fired)
+	return err
 }

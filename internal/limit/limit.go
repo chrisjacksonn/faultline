@@ -15,19 +15,21 @@ import (
 	"time"
 
 	"github.com/chrisjacksonn/faultline/internal/core"
+	"github.com/chrisjacksonn/faultline/internal/disk"
 )
+
+const day = 24 * time.Hour
 
 // File is the times a crash command was sent.
 type File struct {
-	path   string
-	max    int
-	window time.Duration
+	path string
+	max  int
 }
 
-// New allows max uses in any stretch of time as long as window. Everything that
-// uses the same folder and name shares one count.
-func New(dir, name string, max int, window time.Duration) *File {
-	return &File{path: filepath.Join(dir, name+".json"), max: max, window: window}
+// New allows max uses in any 24 hours. Everything that uses the same folder and
+// name shares one count.
+func New(dir, name string, max int) *File {
+	return &File{path: filepath.Join(dir, name+".json"), max: max}
 }
 
 // Check returns nil if there's room for one more. Otherwise the error wraps
@@ -37,13 +39,26 @@ func (f *File) Check(now time.Time) error {
 }
 
 // Use records one use at now, unless there's no room. Then it records nothing and
-// returns the same error as Check.
+// returns the same error as Check. It comes before the crash command is sent, so that
+// two clusters can't both have the last one of the day, and a crash of this program
+// can't lose the count.
 func (f *File) Use(now time.Time) error {
 	return f.locked(func(used []time.Time) ([]time.Time, error) {
 		if err := f.room(used, now); err != nil {
 			return nil, err
 		}
 		return append(used, now.UTC()), nil
+	})
+}
+
+// GiveBack takes back a use that Use recorded at this time, because AWS turned the
+// command down and nothing crashed.
+func (f *File) GiveBack(at time.Time) error {
+	return f.locked(func(used []time.Time) ([]time.Time, error) {
+		if i := slices.IndexFunc(used, at.Equal); i >= 0 {
+			used = slices.Delete(used, i, i+1)
+		}
+		return used, nil
 	})
 }
 
@@ -76,7 +91,7 @@ func (f *File) Merge(found []time.Time) error {
 func (f *File) room(used []time.Time, now time.Time) error {
 	var recent []time.Time
 	for _, t := range used {
-		if now.Sub(t) < f.window {
+		if now.Sub(t) < day {
 			recent = append(recent, t)
 		}
 	}
@@ -84,12 +99,12 @@ func (f *File) room(used []time.Time, now time.Time) error {
 		return nil
 	}
 	slices.SortFunc(recent, time.Time.Compare)
-	free := recent[len(recent)-f.max].Add(f.window)
+	free := recent[len(recent)-f.max].Add(day)
 	// The message has no fractions of a second, so round up, or it would name a
 	// time that's still too early.
 	free = free.Add(time.Second - time.Nanosecond).Truncate(time.Second)
-	return fmt.Errorf("%w: %d of %d in the last %s, the next one is allowed after %s",
-		core.ErrLimit, len(recent), f.max, f.window, free.UTC().Format(time.RFC3339))
+	return fmt.Errorf("%w: %d of %d in the last 24 hours, the next one is allowed after %s",
+		core.ErrLimit, len(recent), f.max, free.UTC().Format(time.RFC3339))
 }
 
 // locked reads the file, calls change, and saves what it returns, unless that's
@@ -153,26 +168,5 @@ func (f *File) save(used []time.Time) error {
 	if err != nil {
 		return err
 	}
-	tmp, err := os.Create(f.path + ".new")
-	if err != nil {
-		return err
-	}
-	defer tmp.Close()
-	if _, err := tmp.Write(append(data, '\n')); err != nil {
-		return err
-	}
-	// Without this, the new name can reach the disk before what's in the file.
-	if err := tmp.Sync(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp.Name(), f.path); err != nil {
-		return err
-	}
-	// The new name is written in the folder, so that has to be flushed too.
-	dir, err := os.Open(filepath.Dir(f.path))
-	if err != nil {
-		return err
-	}
-	defer dir.Close()
-	return dir.Sync()
+	return disk.Save(f.path, append(data, '\n'))
 }

@@ -29,7 +29,7 @@ type failover struct {
 }
 
 func newFailover(t *Target) *failover {
-	return &failover{t: t, count: limit.New(t.cfg.StateDir, "elasticache-test-failover", failoversADay, 24*time.Hour)}
+	return &failover{t: t, count: limit.New(t.cfg.StateDir, "elasticache-test-failover", failoversADay)}
 }
 
 func (f *failover) Prepare(ctx context.Context) error {
@@ -83,7 +83,7 @@ func failoversSince(ctx context.Context, api trailAPI, since time.Time) ([]time.
 
 func (f *failover) Fire(ctx context.Context) error {
 	f.fired = time.Now()
-	if err := f.count.Check(f.fired); err != nil {
+	if err := f.count.Use(f.fired); err != nil {
 		return err
 	}
 	_, err := f.t.aws.cache.TestFailover(ctx, &ec.TestFailoverInput{
@@ -96,15 +96,13 @@ func (f *failover) Fire(ctx context.Context) error {
 	var tooMany *types.APICallRateForCustomerExceededFault
 	switch {
 	case errors.As(err, &tooMany):
-		return fmt.Errorf("%w: %w", core.ErrLimit, err)
-	case refused(err):
-		return err
+		err = fmt.Errorf("%w: %w", core.ErrLimit, err)
+	case !refused(err):
+		return nil // a lost answer leaves it open, and Proof finds out
 	}
-	// Counted only now, because a refused call mustn't be and a count can't be
-	// taken back. If the tool dies before this, Prepare finds the call in
-	// CloudTrail. And the crash has been sent, so an error here can't stop it.
-	_ = f.count.Use(f.fired)
-	return nil
+	// If this fails, the count is one too high, which only stops a batch early.
+	_ = f.count.GiveBack(f.fired)
+	return err
 }
 
 func (f *failover) Proof(ctx context.Context) (string, error) {

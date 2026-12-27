@@ -16,6 +16,7 @@ import (
 	"sync"
 
 	"github.com/chrisjacksonn/faultline/internal/core"
+	"github.com/chrisjacksonn/faultline/internal/disk"
 )
 
 // File is a raw log on disk. It implements core.Log.
@@ -173,7 +174,7 @@ func Compress(path string) (gz, sum string, err error) {
 		return "", "", err
 	}
 	// The new name has to be on disk too before the original goes.
-	if err := syncPath(filepath.Dir(gz)); err != nil {
+	if err := disk.Sync(filepath.Dir(gz)); err != nil {
 		return "", "", err
 	}
 	return gz, sum, os.Remove(path)
@@ -232,7 +233,7 @@ func sumOfCopy(gz string, in io.Reader) (sum string, err error) {
 		return "", taken
 	}
 	h := sha256.Sum256(packed)
-	return hex.EncodeToString(h[:]), syncPath(gz)
+	return hex.EncodeToString(h[:]), disk.Sync(gz)
 }
 
 func mustNotExist(path string) error {
@@ -244,14 +245,4 @@ func mustNotExist(path string) error {
 		err = &fs.PathError{Op: "create", Path: path, Err: fs.ErrExist}
 	}
 	return err
-}
-
-// syncPath makes sure that a file, or the names in a folder, are on disk.
-func syncPath(path string) error {
-	f, err := os.Open(path)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	return f.Sync()
 }

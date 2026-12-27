@@ -31,7 +31,7 @@ type powercut struct {
 
 func newPowercut(t *Target) *powercut {
 	name := "elasticache-power-cut-" + t.cfg.Region
-	return &powercut{t: t, count: limit.New(t.cfg.StateDir, name, powerCutsADay, 24*time.Hour)}
+	return &powercut{t: t, count: limit.New(t.cfg.StateDir, name, powerCutsADay)}
 }
 
 func (p *powercut) Prepare(ctx context.Context) error {
@@ -124,7 +124,7 @@ func experimentsSince(ctx context.Context, api fisAPI, since time.Time) ([]time.
 
 func (p *powercut) Fire(ctx context.Context) error {
 	p.fired = time.Now()
-	if err := p.count.Check(p.fired); err != nil {
+	if err := p.count.Use(p.fired); err != nil {
 		return err
 	}
 	out, err := p.t.aws.fis.StartExperiment(ctx, &fis.StartExperimentInput{ExperimentTemplateId: &p.template},
@@ -132,16 +132,15 @@ func (p *powercut) Fire(ctx context.Context) error {
 	var tooMany *types.ServiceQuotaExceededException
 	switch {
 	case errors.As(err, &tooMany):
-		return fmt.Errorf("%w: %w", core.ErrLimit, err)
-	case refused(err):
-		return err
-	case err == nil && out.Experiment != nil:
-		p.id = aws.ToString(out.Experiment.Id)
+		err = fmt.Errorf("%w: %w", core.ErrLimit, err)
+	case !refused(err):
+		if err == nil && out.Experiment != nil {
+			p.id = aws.ToString(out.Experiment.Id)
+		}
+		return nil // as for a failover
 	}
-	// Counted after the answer, as for a failover. FIS lists the experiment, so
-	// Prepare finds it if the tool dies before this.
-	_ = p.count.Use(p.fired)
-	return nil
+	_ = p.count.GiveBack(p.fired)
+	return err
 }
 
 // Proof waits for the other node to take over. What the experiment says about

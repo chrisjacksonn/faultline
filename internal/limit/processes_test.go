@@ -26,7 +26,7 @@ func TestMain(m *testing.M) {
 // countSlowly counts one crash, and stops in the middle of that until its input
 // ends.
 func countSlowly(dir string) {
-	err := New(dir, "x", 2, 24*time.Hour).locked(func(used []time.Time) ([]time.Time, error) {
+	err := New(dir, "x", 2).locked(func(used []time.Time) ([]time.Time, error) {
 		fmt.Println("counting")
 		_, err := io.Copy(io.Discard, os.Stdin)
 		return append(used, start), err
@@ -66,7 +66,7 @@ func TestAnotherProcessIsCounting(t *testing.T) {
 				t.Fatalf("the other process said %q, %v", line, err)
 			}
 
-			f := New(dir, "x", 2, 24*time.Hour)
+			f := New(dir, "x", 2)
 			done := make(chan error, 1)
 			go func() { done <- f.Use(start) }()
 			select {

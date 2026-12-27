@@ -97,10 +97,11 @@ func TestPrepareNeedsAnswers(t *testing.T) {
 	}
 }
 
-// AWS may count a call that it refuses, so ours does too.
-func TestRefusedFailoverIsCounted(t *testing.T) {
+// Nothing crashed if AWS refuses, and one of only 5 a day must not be wasted on it.
+func TestRefusedFailoverIsNotCounted(t *testing.T) {
 	dir := t.TempDir()
 	in, f := pretend(t, dir, &fakeTrail{})
+	accept := f.failover
 	f.failover = func() error {
 		return &awshttp.ResponseError{ResponseError: &smithyhttp.ResponseError{
 			Response: &smithyhttp.Response{Response: &http.Response{StatusCode: 400}},
@@ -110,13 +111,19 @@ func TestRefusedFailoverIsCounted(t *testing.T) {
 	if err := in.Prepare(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	for i := range 5 {
+	for i := range 6 {
 		if err := in.Fire(t.Context()); err == nil || errors.Is(err, core.ErrLimit) {
-			t.Fatalf("Fire %d: %v", i+1, err)
+			t.Fatalf("refused failover %d: %v", i+1, err)
 		}
 	}
-	if err := in.Prepare(t.Context()); !errors.Is(err, core.ErrLimit) {
-		t.Errorf("Prepare after 5 refusals: %v", err)
+	f.failover = accept
+	for i := range 5 {
+		if err := in.Fire(t.Context()); err != nil {
+			t.Fatalf("failover %d after 6 refusals: %v", i+1, err)
+		}
+	}
+	if err := in.Fire(t.Context()); !errors.Is(err, core.ErrLimit) {
+		t.Errorf("a sixth one got %v, want ErrLimit", err)
 	}
 }
 

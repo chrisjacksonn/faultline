@@ -9,51 +9,15 @@ import (
 	"syscall"
 
 	"github.com/chrisjacksonn/faultline/internal/core"
+	"github.com/chrisjacksonn/faultline/internal/disk"
 )
 
-// save writes a result in one step: it's written under another name and then
-// renamed, so a kill or a full disk can't leave half a result file.
 func save(path string, res core.Result) error {
 	b, err := json.MarshalIndent(res, "", "  ")
 	if err != nil {
 		return err
 	}
-	tmp := path + ".tmp"
-	if err := writeToDisk(tmp, append(b, '\n')); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		return err
-	}
-	return syncDir(filepath.Dir(path))
-}
-
-// writeToDisk writes a file and waits until it's really on the disk. Without
-// that, losing power right after the rename could leave an empty file.
-func writeToDisk(path string, b []byte) error {
-	f, err := os.Create(path)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	if _, err := f.Write(b); err != nil {
-		return err
-	}
-	if err := f.Sync(); err != nil {
-		return err
-	}
-	return f.Close()
-}
-
-// syncDir makes sure that a new name in a folder is on the disk too.
-func syncDir(path string) error {
-	d, err := os.Open(path)
-	if err != nil {
-		return err
-	}
-	defer d.Close()
-	return d.Sync()
+	return disk.Save(path, append(b, '\n'))
 }
 
 func readResult(path string) (res core.Result, err error) {

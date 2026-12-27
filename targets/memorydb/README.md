@@ -14,7 +14,7 @@ Setups: `default`.
 
 - **Write, open and read back** the way `targets/elasticache` does: plain connections, one dial and one try, `ROLE` to find the primary, one search that all the writers share, and a pipeline of `GET`s. The two folders don't share code, so that each can be read by itself. Reading back and `SetUp` go ahead only if exactly one node says it's the primary.
 - **`SetUp`** empties it and refuses to run unless `maxmemory_policy` is `noeviction` on both nodes.
-- **The limit:** count with `internal/limit` and refuse a sixth crash before asking AWS. Also look in CloudTrail for `FailoverShard` in the last 24 hours, because the file disappears with the server. The error says when the next one is allowed. A failover is counted as soon as it's sent, even if AWS then refuses it.
+- **The limit:** count with `internal/limit` and refuse a sixth crash before asking AWS. Also look in CloudTrail for `FailoverShard` in the last 24 hours, because the file disappears with the server. The error says when the next one is allowed. A failover is counted before it's sent. If AWS refuses it, nothing crashed and the count is given back.
 - **Proof:** the other node now says that it's the primary. AWS's events go in the note. Its documentation has two different wordings for them, so accept both.
 - **Healthy:** the cluster and both nodes are `available`, both answer, one is the primary and the other a replica whose link is up, and they're in different zones.
 - **Describe:** the version and most settings come from AWS's description of the running cluster, and `maxmemory_policy` comes from the database. It also quotes what AWS promises about confirmed writes, and says that a writer asks every node for its role.
