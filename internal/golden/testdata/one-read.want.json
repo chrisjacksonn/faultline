@@ -1,0 +1,12 @@
+{
+  "shows": "everything was read back only once",
+  "outcome": "invalid",
+  "confirmed": 0,
+  "unknown": 0,
+  "lost": 0,
+  "lost_keys": 0,
+  "late": 0,
+  "downtime": 0,
+  "worst": 0,
+  "lost_writes": null
+}

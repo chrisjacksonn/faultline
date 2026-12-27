@@ -26,7 +26,7 @@ One JSON object per line, and the file may be compressed with gzip. `t` is nanos
 | `unknown` | It failed or timed out | `w` `k` `n` `err` |
 | `crash` | The crash command is about to be sent | |
 | `crashed` | There's proof that the crash happened | `note` |
-| `read` | A key was read back | `p` (read 1 or 2) `w` `k` `v`. No `v` means the key wasn't there |
+| `read` | A key was read back | `p` (1 for the first read, 2 for the second, and so on) `w` `k` `v`. No `v` means the key wasn't there |
 | `beat` | Once a second, if the tool can reach a server that isn't the database | |
 | `end` | The run is over | `s`: `done`, `stuck` or `failed`, and `err` |
 
@@ -59,8 +59,8 @@ Writes 1, 2 and 4 were confirmed. Write 3 is unknown, and it was saved after all
 
 - **Confirmed:** the write has an `ok` line.
 - **Unknown:** the write has an `unknown` line. It's never lost, because the database never promised anything.
-- **Lost:** the write was confirmed and is gone on the second read. For each key, take `n` from the value of the second read, or 0 if the key is missing or the value isn't `id/w/k/n/c` with that key and the right checksum. Every confirmed write on that key with a higher `n` is lost.
-- **Late:** the write was confirmed, gone on the first read by the same rule, and back on the second. It's reported but it isn't lost.
+- **Lost:** the write was confirmed and is gone on the last read. For each key, take `n` from the value of that read, or 0 if the key is missing or the value isn't `id/w/k/n/c` with that key and the right checksum. Every confirmed write on that key with a higher `n` is lost.
+- **Late:** the write was confirmed, gone on an earlier read by the same rule, and back on the last one. It's reported but it isn't lost.
 
 ## Downtime
 
@@ -76,7 +76,7 @@ A run is **invalid** if something other than the database went wrong. It's never
 4. `end` says `failed`, because the tool gave up.
 5. There's no `crash` line, or an `unknown` line comes before it.
 6. There's no `crashed` line.
-7. A key that was written is missing from one of the two reads, or the second read begins less than `settings.reread` after the last line of the first.
+7. There are fewer than 2 reads, a key that was written is missing from one of them, or a read begins less than `settings.reread` after the last line of the one before.
 8. A writer has no `ok` before the `crash` line, or none after it, or its last write is unknown.
 
 A run is **stuck** if `end` says `stuck` and reasons 1 to 5 don't apply. The database didn't settle within 15 minutes of the crash command. That's a real result, so it counts as the longest downtime there is, but it can't say anything about lost writes. Every other run is **valid**.

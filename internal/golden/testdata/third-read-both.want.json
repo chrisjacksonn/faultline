@@ -1,0 +1,18 @@
+{
+  "shows": "on one key, one write was only gone for a while and a newer one for good",
+  "outcome": "valid",
+  "confirmed": 12,
+  "unknown": 3,
+  "lost": 1,
+  "lost_keys": 1,
+  "late": 1,
+  "downtime": 5500000000,
+  "worst": 7500000000,
+  "lost_writes": [
+    {
+      "w": 3,
+      "k": 2,
+      "n": 5
+    }
+  ]
+}

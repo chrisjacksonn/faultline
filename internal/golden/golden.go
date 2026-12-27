@@ -6,6 +6,7 @@ package golden
 import (
 	"bytes"
 	"encoding/json"
+	"maps"
 	"slices"
 	"time"
 
@@ -41,7 +42,7 @@ type scene struct {
 	reads   map[[3]int]*string // pass, writer, key
 	hide    map[[3]int]bool    // read lines to leave out
 	noBeat  func(ms int) bool
-	readAt  [3]int // when read 1 and read 2 happen
+	readAt  []int // when each read happens; the first one is at index 1
 	endAt   int
 	end     *core.Record
 	raw     func([]byte) []byte
@@ -73,6 +74,18 @@ func (s *scene) found(p, w, k, n int) {
 
 func (s *scene) text(p, w, k int, v string) { s.reads[[3]int{p, w, k}] = &v }
 
+// readAgain adds one more read that finds the same as the last one.
+func (s *scene) readAgain(ms int) {
+	last := len(s.readAt) - 1
+	for id, v := range maps.Clone(s.reads) {
+		if id[0] == last {
+			s.reads[[3]int{last + 1, id[1], id[2]}] = v
+		}
+	}
+	s.readAt = append(s.readAt, ms)
+	s.endAt = ms + 1000
+}
+
 // drop removes the lines that match.
 func (s *scene) drop(match func(core.Record) bool) { s.recs = slices.DeleteFunc(s.recs, match) }
 
@@ -82,7 +95,7 @@ func (s *scene) drop(match func(core.Record) bool) { s.recs = slices.DeleteFunc(
 // seconds, writer 2 at 15 and writer 3 at 17, so they were down for 4.5, 5.5 and
 // 7.5 seconds.
 func normal() *scene {
-	s := &scene{id: "fake-default-failover-0001", writers: 3, reads: map[[3]int]*string{}, hide: map[[3]int]bool{}, readAt: [3]int{0, 20_000, 80_000}, endAt: 81_000}
+	s := &scene{id: "fake-default-failover-0001", writers: 3, reads: map[[3]int]*string{}, hide: map[[3]int]bool{}, readAt: []int{0, 20_000, 80_000}, endAt: 81_000}
 	s.at(10_000, core.Record{E: core.EvCrash})
 	s.at(13_000, core.Record{E: core.EvCrashed, Note: "the pretend database went down and came back"})
 	for w, back := range map[int]int{1: 14_000, 2: 15_000, 3: 17_000} {
@@ -165,6 +178,19 @@ func Cases() []Case {
 		{"late-one", "only the newer write was missing on the first read", late(1), func(s *scene) {
 			s.found(1, 3, 2, 4)
 		}},
+		{"third-read-late", "gone on the second read and back on the third is late, because the last read decides", late(2), func(s *scene) {
+			s.readAgain(140_000)
+			s.found(2, 3, 2, 0)
+		}},
+		{"third-read-lost", "there twice and gone on the third read is lost", lost(1, core.Write{W: 3, K: 2, N: 4}, core.Write{W: 3, K: 2, N: 5}), func(s *scene) {
+			s.readAgain(140_000)
+			s.found(3, 3, 2, 0)
+		}},
+		{"third-read-both", "on one key, one write was only gone for a while and a newer one for good", with(lost(1, core.Write{W: 3, K: 2, N: 5}), func(w *Want) { w.Late = 1 }), func(s *scene) {
+			s.readAgain(140_000)
+			s.found(1, 3, 2, 0)
+			s.found(3, 3, 2, 4)
+		}},
 		{"corrupted", "one wrong letter means nothing that was sent came back", lost(1, core.Write{W: 1, K: 1, N: 1}, core.Write{W: 1, K: 1, N: 2}), func(s *scene) {
 			v := []byte(core.Value(s.id, core.Write{W: 1, K: 1, N: 2}))
 			v[0] ^= 1
@@ -232,7 +258,7 @@ func Cases() []Case {
 			// Writer 1 stops again for 20 seconds after it came back.
 			s.send(34_500, 1, 2, 6)
 			s.ok(34_510, 1, 2, 6)
-			s.readAt, s.endAt = [3]int{0, 40_000, 100_000}, 101_000
+			s.readAt, s.endAt = []int{0, 40_000, 100_000}, 101_000
 		}},
 		{"in-flight", "a write that was sent before the crash command and confirmed after it ends one gap and begins the next", with(fine, func(w *Want) {
 			w.Confirmed++
@@ -335,12 +361,30 @@ func Cases() []Case {
 			s.ok(17_010, 3, 2, 4)
 		}},
 		{"half-read", "one key has no second read", invalid, func(s *scene) { s.hide[[3]int{2, 1, 1}] = true }},
+		{"half-third-read", "one key has no third read, although the others do", invalid, func(s *scene) {
+			s.readAgain(140_000)
+			s.hide[[3]int{3, 1, 1}] = true
+		}},
+		{"one-read", "everything was read back only once", invalid, func(s *scene) {
+			for id := range s.reads {
+				s.hide[id] = id[0] == 2
+			}
+		}},
+		{"skipped-read", "there's a read 1 and a read 3 but no read 2", invalid, func(s *scene) {
+			s.readAgain(140_000)
+			for id := range s.reads {
+				s.hide[id] = id[0] == 2
+			}
+		}},
 		{"read-twice", "one key was read twice in the same pass", invalid, func(s *scene) {
 			v := core.Value(s.id, core.Write{W: 1, K: 1, N: 2})
 			s.at(20_500, core.Record{E: core.EvRead, P: 1, W: 1, K: 1, V: &v})
 		}},
 		{"reread-too-soon", "the second read came 59 seconds after the first instead of 60", invalid, func(s *scene) {
 			s.readAt[2] = 79_000
+		}},
+		{"third-too-soon", "the third read came 59 seconds after the second", invalid, func(s *scene) {
+			s.readAgain(139_000)
 		}},
 		{"write-after-read", "something was written after the first read", invalid, func(s *scene) {
 			s.send(25_000, 1, 2, 6)
@@ -459,7 +503,7 @@ func example() Case {
 }
 
 // bytes puts the lines in order of time and adds the start line, a beat every
-// second, both reads, and the end line.
+// second, the reads, and the end line.
 func (s *scene) bytes() []byte {
 	for id, v := range s.reads {
 		if !s.hide[id] {

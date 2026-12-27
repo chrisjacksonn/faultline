@@ -63,11 +63,13 @@ type keyID struct{ w, k int }
 
 // key is everything the log says about one key.
 type key struct {
-	writes []int   // the write numbers sent to it, in order
-	ok     []int   // the ones that were confirmed
-	closed bool    // it had an unknown write, so nothing may be written to it again
-	read   [3]bool // whether read 1 and read 2 have a line for it
-	found  [3]int  // the write each read found, 0 if it's missing or damaged
+	writes []int // the write numbers sent to it, in order
+	ok     []int // the ones that were confirmed
+	closed bool  // it had an unknown write, so nothing may be written to it again
+
+	// found is the write each read found, 0 if the key was missing or damaged.
+	// A read that has no line for this key isn't in here.
+	found map[int]int
 }
 
 // writer is everything the log says about one writer.
@@ -84,6 +86,7 @@ type check struct {
 	writers map[int]*writer
 	keys    map[keyID]*key
 	reads   []core.Record
+	last    int // the number of the last read
 	beats   []int64
 	crash   []int64 // when the crash command was sent, once if all is well
 	crashed []int64 // when the crash was proven, once if all is well
@@ -140,7 +143,7 @@ func (c *check) send(r core.Record) {
 	id := keyID{r.W, r.K}
 	k := c.keys[id]
 	if k == nil {
-		k = &key{}
+		k = &key{found: map[int]int{}}
 		c.keys[id] = k
 	}
 	if k.closed {
@@ -189,7 +192,7 @@ func (c *check) finish() (core.Result, []Verdict) {
 			c.invalid("write %d of writer %d has no result", w.last.N, i)
 		}
 	}
-	read1, read2 := c.readBack()
+	spans := c.readBack()
 	switch {
 	case len(c.crash) > 1:
 		c.invalid("there are two crash lines")
@@ -212,13 +215,19 @@ func (c *check) finish() (core.Result, []Verdict) {
 	if len(c.crashed) == 0 {
 		c.invalid("nothing proves that the crash happened")
 	}
+	if c.last < 2 {
+		c.invalid("everything has to be read back twice, but there were %d reads", c.last)
+	}
 	for id, k := range c.keys {
-		if !k.read[1] || !k.read[2] {
-			c.invalid("key %d of writer %d wasn't read back twice", id.k, id.w)
+		if len(k.found) != c.last {
+			c.invalid("key %d of writer %d is in %d of the %d reads", id.k, id.w, len(k.found), c.last)
 		}
 	}
-	if wait := time.Duration(read2 - read1); wait < c.res.Run.Settings.Reread {
-		c.invalid("the second read began %s after the first one ended, not %s", wait, c.res.Run.Settings.Reread)
+	for p, s := range spans {
+		before, ok := spans[p-1]
+		if wait := time.Duration(s.from - before.to); ok && wait < c.res.Run.Settings.Reread {
+			c.invalid("read %d began %s after the one before it ended, not %s", p, wait, c.res.Run.Settings.Reread)
+		}
 	}
 	if n := c.res.Run.Settings.Writers; n < 1 || len(c.writers) != n {
 		c.invalid("%d writers wrote something, but the run has %d", len(c.writers), n)
@@ -238,37 +247,44 @@ func (c *check) finish() (core.Result, []Verdict) {
 	return c.judge(downtimes)
 }
 
-// readBack takes in what the two reads found. It returns when read 1 ended and
-// when read 2 began.
-func (c *check) readBack() (read1, read2 int64) {
+// span is when a read began and ended.
+type span struct{ from, to int64 }
+
+// readBack takes in what each read found, and returns when it happened.
+func (c *check) readBack() map[int]span {
+	spans := map[int]span{}
 	for _, r := range c.reads {
 		k := c.keys[keyID{r.W, r.K}]
 		switch {
 		case k == nil:
 			c.invalid("key %d of writer %d was read back, but nobody wrote it", r.K, r.W)
 			continue
-		case r.P < 1 || r.P > 2 || k.read[r.P]:
-			c.invalid("read %d of key %d of writer %d comes twice, or isn't read 1 or 2", r.P, r.K, r.W)
+		case r.P < 1:
+			c.invalid("key %d of writer %d has a read number %d", r.K, r.W, r.P)
 			continue
 		case r.T < c.wrote:
 			c.invalid("something was written after reading back had begun")
 		}
-		k.read[r.P] = true
-		if r.P == 1 {
-			read1 = max(read1, r.T)
-		} else if read2 == 0 || r.T < read2 {
-			read2 = r.T
-		}
-		if r.V == nil {
+		if _, twice := k.found[r.P]; twice {
+			c.invalid("read %d has key %d of writer %d twice", r.P, r.K, r.W)
 			continue
 		}
-		n, ok := core.WriteOf(c.res.Run.ID, r.W, r.K, *r.V)
-		if ok && !slices.Contains(k.writes, n) {
-			c.invalid("key %d of writer %d holds write %d, but the log never sent that there", r.K, r.W, n)
+		c.last = max(c.last, r.P)
+		s, ok := spans[r.P]
+		if !ok {
+			s = span{r.T, r.T}
+		}
+		spans[r.P] = span{min(s.from, r.T), max(s.to, r.T)}
+		n := 0
+		if r.V != nil {
+			n, ok = core.WriteOf(c.res.Run.ID, r.W, r.K, *r.V)
+			if ok && !slices.Contains(k.writes, n) {
+				c.invalid("key %d of writer %d holds write %d, but the log never sent that there", r.K, r.W, n)
+			}
 		}
 		k.found[r.P] = n
 	}
-	return read1, read2
+	return spans
 }
 
 // silence looks for a stretch without a beat, from the start of the run to its
@@ -306,16 +322,19 @@ func (c *check) judge(downtimes []int64) (core.Result, []Verdict) {
 	j := &core.Judged{Downtime: core.Median(downtimes), Worst: slices.Max(downtimes), Writers: downtimes}
 	verdicts := make([]Verdict, 0, c.res.Sent)
 	for id, k := range c.keys {
-		lost := false
+		lost, least := false, k.found[c.last]
+		for _, n := range k.found {
+			least = min(least, n)
+		}
 		for _, n := range k.writes {
 			v := Verdict{core.Write{W: id.w, K: id.k, N: n}, Unknown}
 			if slices.Contains(k.ok, n) {
 				v.Class = Confirmed
-				if n > k.found[2] {
+				if n > k.found[c.last] {
 					v.Class = Lost
 					lost = true
 					j.Lost++
-				} else if n > k.found[1] {
+				} else if n > least {
 					j.Late++
 				}
 			}

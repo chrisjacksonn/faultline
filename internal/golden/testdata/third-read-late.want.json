@@ -1,0 +1,12 @@
+{
+  "shows": "gone on the second read and back on the third is late, because the last read decides",
+  "outcome": "valid",
+  "confirmed": 12,
+  "unknown": 3,
+  "lost": 0,
+  "lost_keys": 0,
+  "late": 2,
+  "downtime": 5500000000,
+  "worst": 7500000000,
+  "lost_writes": null
+}

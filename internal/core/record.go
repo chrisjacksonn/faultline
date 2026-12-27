@@ -30,7 +30,7 @@ const (
 
 // How a run ended, in the S field of the end line.
 const (
-	EndDone   = "done"   // everything was read back twice
+	EndDone   = "done"   // everything was read back at least twice
 	EndStuck  = "stuck"  // the database didn't come back in time
 	EndFailed = "failed" // the tool gave up; Err says why
 )
@@ -42,7 +42,7 @@ type Record struct {
 	W    int      `json:"w,omitempty"`    // writer, from 1
 	K    int      `json:"k,omitempty"`    // that writer's key number, from 1
 	N    int      `json:"n,omitempty"`    // that writer's write number, from 1
-	P    int      `json:"p,omitempty"`    // which read: 1 or 2
+	P    int      `json:"p,omitempty"`    // which read, from 1
 	V    *string  `json:"v,omitempty"`    // value read back; no v means the key wasn't there
 	S    string   `json:"s,omitempty"`    // how the run ended
 	Note string   `json:"note,omitempty"` // free text for people

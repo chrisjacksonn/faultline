@@ -54,9 +54,9 @@ type Result struct {
 // Judged is what a valid run found. An invalid or stuck run has none, so nobody
 // can mistake "we don't know" for "nothing was lost".
 type Judged struct {
-	Lost       int     `json:"lost"`                  // confirmed writes that were gone on the second read
+	Lost       int     `json:"lost"`                  // confirmed writes that were gone on the last read
 	LostKeys   int     `json:"lost_keys"`             // how many keys they were on
-	Late       int     `json:"late"`                  // confirmed writes gone on the first read but back on the second
+	Late       int     `json:"late"`                  // confirmed writes gone on an earlier read but back on the last
 	Downtime   int64   `json:"downtime"`              // the median writer's downtime, in nanoseconds
 	Worst      int64   `json:"worst"`                 // the longest downtime of any writer
 	Writers    []int64 `json:"writers"`               // every writer's downtime, writer 1 first
