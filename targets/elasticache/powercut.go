@@ -124,7 +124,7 @@ func experimentsSince(ctx context.Context, api fisAPI, since time.Time) ([]time.
 
 func (p *powercut) Fire(ctx context.Context) error {
 	p.fired = time.Now()
-	if err := p.count.Use(p.fired); err != nil {
+	if err := p.count.Check(p.fired); err != nil {
 		return err
 	}
 	out, err := p.t.aws.fis.StartExperiment(ctx, &fis.StartExperimentInput{ExperimentTemplateId: &p.template},
@@ -138,6 +138,9 @@ func (p *powercut) Fire(ctx context.Context) error {
 	case err == nil && out.Experiment != nil:
 		p.id = aws.ToString(out.Experiment.Id)
 	}
+	// Counted after the answer, as for a failover. FIS lists the experiment, so
+	// Prepare finds it if the tool dies before this.
+	_ = p.count.Use(p.fired)
 	return nil
 }
 

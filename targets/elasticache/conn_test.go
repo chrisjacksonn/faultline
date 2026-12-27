@@ -2,10 +2,22 @@ package elasticache
 
 import (
 	"context"
+	"crypto/tls"
+	"errors"
+	"fmt"
+	"io"
+	"log"
 	"net"
+	"net/http/httptest"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/redis/go-redis/v9"
+	"github.com/redis/go-redis/v9/logging"
+
+	"github.com/chrisjacksonn/faultline/internal/core"
 )
 
 // A dial that fails must not be made again, and with TLS on nothing may go out
@@ -70,5 +82,57 @@ func TestParseState(t *testing.T) {
 	}
 	if _, err := parseState([]any{"master"}, "cluster_state:ok"); err == nil {
 		t.Error("CLUSTER INFO without an epoch was accepted")
+	}
+}
+
+// The config's TLS setting has to reach the connection, and a server whose
+// certificate nobody signed isn't the database.
+func TestTheCertificateIsChecked(t *testing.T) {
+	stranger := httptest.NewUnstartedServer(nil)
+	stranger.Config.ErrorLog = log.New(io.Discard, "", 0)
+	stranger.StartTLS()
+	defer stranger.Close()
+	target, _, err := New(t.Context(), core.Config{Setup: "valkey", TLS: true,
+		IDs: map[string]string{"nodes": stranger.Listener.Addr().String()}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	_, err = target.Open(ctx)
+	if wrong := new(tls.CertificateVerificationError); !errors.As(err, &wrong) {
+		t.Errorf("Open said %v", err)
+	}
+}
+
+// printed keeps what the driver would write to stderr.
+type printed struct {
+	mu    sync.Mutex
+	lines []string
+}
+
+func (p *printed) Printf(_ context.Context, format string, v ...any) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.lines = append(p.lines, fmt.Sprintf(format, v...))
+}
+
+// The driver prints the address of a server that it can't reach, and that would
+// be on the screen and in the runner's own log after every crash.
+func TestTheDriverPrintsNoAddresses(t *testing.T) {
+	p := &printed{}
+	redis.SetLogger(p)
+	defer logging.Disable()
+	target, _, err := New(t.Context(), core.Config{Setup: "valkey", IDs: map[string]string{"nodes": "127.0.0.1:1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := target.Open(t.Context()); err == nil {
+		t.Fatal("something answered where nothing listens")
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if len(p.lines) > 0 {
+		t.Errorf("it printed %q", p.lines)
 	}
 }

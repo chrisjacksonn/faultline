@@ -453,6 +453,32 @@ func TestPowerCutLimit(t *testing.T) {
 	})
 }
 
+// AWS turns a crash command down while it's changing the group, and a new tag is
+// enough for that. Such a call crashed nothing, and Prepare doesn't count the
+// ones that it finds in CloudTrail, so a full day's crashes have to be left.
+func TestARefusedCommandIsNotCounted(t *testing.T) {
+	for crash, aDay := range map[core.CrashType]int{core.Failover: failoversADay, core.PowerCut: powerCutsADay} {
+		t.Run(string(crash), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				p := newPretend()
+				_, injectors := p.target(t, t.TempDir())
+				in := injectors[crash]
+
+				p.fireErr = answered(400, errors.New("the group is being modified"))
+				if _, err := crashOnce(t, in); err == nil || errors.Is(err, core.ErrLimit) {
+					t.Fatalf("a command that AWS turned down: %v", err)
+				}
+				p.fireErr = nil
+				for n := 1; n <= aDay; n++ {
+					if _, err := crashOnce(t, in); err != nil {
+						t.Fatalf("crash %d of the %d that AWS allows: %v", n, aDay, err)
+					}
+				}
+			})
+		})
+	}
+}
+
 func TestHealthyAsksAWSToo(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		for name, spoil := range map[string]func(*pretend){

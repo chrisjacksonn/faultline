@@ -6,6 +6,7 @@ import (
 	"context"
 	"net"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -19,7 +20,8 @@ import (
 )
 
 // rebooter is the pretend AWS in front of a real server. A reboot kills the
-// container and starts it again, and then the address seems to lead elsewhere.
+// container and starts it again, and then the address seems to lead elsewhere,
+// and the primary and the standby have swapped zones.
 type rebooter struct {
 	*pretend
 	server *dockertest.Container
@@ -30,6 +32,7 @@ func (r rebooter) RebootDBInstance(context.Context, *rds.RebootDBInstanceInput, 
 	r.server.Kill()
 	r.moved.Store(true)
 	r.server.StartAgain()
+	r.inst.AvailabilityZone, r.inst.SecondaryAvailabilityZone = r.inst.SecondaryAvailabilityZone, r.inst.AvailabilityZone
 	r.event(0, "Multi-AZ instance failover completed")
 	return &rds.RebootDBInstanceOutput{}, nil
 }
@@ -59,12 +62,16 @@ func checkWholeRun(t *testing.T, server *dockertest.Container) {
 
 	settings := core.Quick()
 	settings.WarmUp, settings.Settle, settings.Reread = time.Second, 2*time.Second, time.Second
+	// The killed server can take half a minute to come back when this computer
+	// is busy, which is all the time that Quick gives it.
+	settings.GiveUp = 3 * time.Minute
 	batch := core.Batch{Target: "mysql", Setup: "default", Crash: core.Failover, Count: 1, Settings: settings}
+	path := filepath.Join(t.TempDir(), "run.jsonl")
 	res, err := campaign.RunOnce(t.Context(), campaign.Job{
 		Run:      batch.Run(1, "test"),
 		Target:   db,
 		Injector: &failover{t: db},
-		LogPath:  filepath.Join(t.TempDir(), "run.jsonl"),
+		LogPath:  path,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -77,6 +84,15 @@ func checkWholeRun(t *testing.T, server *dockertest.Container) {
 	}
 	if !strings.HasPrefix(res.Run.Info.Engine, "MySQL 8.4.") {
 		t.Errorf("engine is %q", res.Run.Info.Engine)
+	}
+	// The run waits for the standby before it reads everything back again. If
+	// that's never healthy, the run only goes on because it gives up.
+	recs, err := core.ReadLogFile(path + ".gz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(recs, func(r core.Record) bool { return strings.Contains(r.Note, "standby are healthy") }) {
+		t.Error("the standby was never healthy after the crash")
 	}
 	t.Logf("%d confirmed, %d unknown, down for %s", res.Confirmed, res.Unknown, time.Duration(res.Judged.Downtime))
 }

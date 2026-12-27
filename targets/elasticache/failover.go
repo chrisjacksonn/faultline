@@ -83,7 +83,7 @@ func failoversSince(ctx context.Context, api trailAPI, since time.Time) ([]time.
 
 func (f *failover) Fire(ctx context.Context) error {
 	f.fired = time.Now()
-	if err := f.count.Use(f.fired); err != nil {
+	if err := f.count.Check(f.fired); err != nil {
 		return err
 	}
 	_, err := f.t.aws.cache.TestFailover(ctx, &ec.TestFailoverInput{
@@ -100,6 +100,10 @@ func (f *failover) Fire(ctx context.Context) error {
 	case refused(err):
 		return err
 	}
+	// Counted only now, because a refused call mustn't be and a count can't be
+	// taken back. If the tool dies before this, Prepare finds the call in
+	// CloudTrail. And the crash has been sent, so an error here can't stop it.
+	_ = f.count.Use(f.fired)
 	return nil
 }
 

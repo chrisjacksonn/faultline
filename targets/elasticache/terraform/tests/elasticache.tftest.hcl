@@ -102,6 +102,16 @@ run "the_five_setups" {
     ]
     error_message = "Only the calls that AWS can't narrow may be allowed on everything."
   }
+
+  assert {
+    condition = length(local.databases) == 5 && alltrue([for name, d in local.databases :
+      d.setup == var.clusters[name] &&
+      d.ids.group == aws_elasticache_replication_group.this[name].replication_group_id &&
+      d.endpoint == "${aws_elasticache_replication_group.this[name].configuration_endpoint_address}:6379" &&
+      alltrue([for zone in module.runner.zones : d.ids["template-${zone}"] == aws_fis_experiment_template.power_cut["${name}/${zone}"].id])
+    ])
+    error_message = "Every batch gets its own cluster and that cluster's own power cuts."
+  }
 }
 
 run "a_setup_that_does_not_exist" {

@@ -2,6 +2,7 @@ package elasticache
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -59,6 +60,110 @@ func TestACallEndsWhenItsContextIsCancelled(t *testing.T) {
 		}
 		if late := time.Since(start) - 500*time.Millisecond; late > time.Second {
 			t.Errorf("%s came back %s after its context was cancelled", name, late.Round(100*time.Millisecond))
+		}
+	}
+}
+
+// A key that expires would look like a lost write an hour later, and one that is
+// only written if it isn't there yet would keep its first value. The driver can also
+// ask a server for notices that make it reconnect somewhere else by itself.
+func TestAWriteIsAPlainSet(t *testing.T) {
+	node := startScripted(t, goodPrimary)
+	s, err := connect(t, node).Open(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for _, v := range []string{"v1", "v2"} {
+		if err := s.Write(t.Context(), "k", v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	node.mu.Lock()
+	defer node.mu.Unlock()
+	var sets []string
+	for _, c := range node.sent {
+		switch name, _, _ := strings.Cut(c, " "); name {
+		case "set":
+			sets = append(sets, c)
+		case "hello", "role", "cluster":
+		default:
+			t.Errorf("it also sent %q", c)
+		}
+	}
+	if want := []string{"set k v1", "set k v2"}; !slices.Equal(sets, want) {
+		t.Errorf("two writes sent %q", sets)
+	}
+}
+
+// The answer that all writers share can be 0.1 seconds old. A server that was
+// demoted since then has to be noticed on the new connection.
+func TestOpenAsksAgainOnItsOwnConnection(t *testing.T) {
+	server := startScripted(t, func(command string) string {
+		if command == "role" {
+			return replicaRole
+		}
+		return goodPrimary(command)
+	})
+	target := connect(t, server)
+	target.finder.probe = func(context.Context, node) (state, error) { return state{primary: true, epoch: 1}, nil }
+	if s, err := target.Open(t.Context()); err == nil {
+		s.Close()
+		t.Error("Open worked on a server that has just been demoted")
+	}
+}
+
+// The lookup makes 10 connections a second to every node for as long as an outage
+// lasts. If they stayed open, the tool would run out of them before the database
+// is back, and that would count as downtime.
+func TestNoConnectionStaysOpen(t *testing.T) {
+	primary := startScripted(t, goodPrimary)
+	replica := startScripted(t, func(command string) string {
+		if command == "role" {
+			return replicaRole
+		}
+		return goodPrimary(command)
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+
+	target := connect(t, primary)
+	s, err := target.Open(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, call := range map[string]func(context.Context) error{
+		"Write":    func(ctx context.Context) error { return s.Write(ctx, "k", "v") },
+		"SetUp":    target.SetUp,
+		"ReadBack": func(ctx context.Context) error { _, err := target.ReadBack(ctx, []string{"k"}); return err },
+		"Describe": func(ctx context.Context) error { _, err := target.Describe(ctx); return err },
+		"Healthy":  connect(t, primary, replica).Healthy,
+	} {
+		if err := call(ctx); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if err := s.Close(); err != nil {
+		t.Error(err)
+	}
+	// A connection that turns out to lead to a replica is no use to a writer.
+	wrong := connect(t, replica)
+	wrong.finder.probe = func(context.Context, node) (state, error) { return state{primary: true, epoch: 1}, nil }
+	if _, err := wrong.Open(ctx); err == nil {
+		t.Error("Open worked on a replica")
+	}
+
+	for name, node := range map[string]*scripted{"primary": primary, "replica": replica} {
+		open := func() int {
+			node.mu.Lock()
+			defer node.mu.Unlock()
+			return node.open
+		}
+		for ctx.Err() == nil && open() > 0 {
+			time.Sleep(10 * time.Millisecond)
+		}
+		if n := open(); n > 0 {
+			t.Errorf("%d connections to the %s were never closed", n, name)
 		}
 	}
 }

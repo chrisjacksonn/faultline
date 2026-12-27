@@ -189,3 +189,29 @@ func TestAPromotionIsSeenWhileTheOtherNodeIsSilent(t *testing.T) {
 		time.Sleep(probeTimeout)
 	})
 }
+
+// Two nodes call themselves the primary, and the old one is always quicker to
+// say so. It can win once. By the next try the writers have heard from the new
+// one, and must never go back.
+func TestWritersLearnAboutTheNewPrimary(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p, list := pair()
+		p.set("b", state{primary: true, epoch: 2}, false)
+		f := newFinder(list, func(ctx context.Context, n node) (state, error) {
+			if n.name == "b" {
+				time.Sleep(10 * time.Millisecond)
+			}
+			return p.probe(ctx, n)
+		})
+		if _, err := f.primary(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		for range 3 {
+			time.Sleep(2 * reuse)
+			if n, err := f.primary(t.Context()); err != nil || n.name != "b" {
+				t.Errorf("got %q, %v", n.name, err)
+			}
+		}
+		time.Sleep(probeTimeout)
+	})
+}

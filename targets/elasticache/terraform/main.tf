@@ -77,15 +77,9 @@ locals {
   })
 }
 
-data "aws_region" "current" {}
-
-data "aws_caller_identity" "current" {}
-
-module "runner" {
-  source       = "../../../infra/runner"
-  stack        = var.stack
-  db_port      = local.port
-  crash_policy = local.crash_policy
+# What the tool on the runner is told about each cluster. It's a local so that a
+# test can read it.
+locals {
   databases = {
     for name, c in local.clusters : name => {
       target   = "elasticache"
@@ -97,6 +91,18 @@ module "runner" {
       )
     }
   }
+}
+
+data "aws_region" "current" {}
+
+data "aws_caller_identity" "current" {}
+
+module "runner" {
+  source       = "../../../infra/runner"
+  stack        = var.stack
+  db_port      = local.port
+  crash_policy = local.crash_policy
+  databases    = local.databases
 }
 
 resource "aws_elasticache_subnet_group" "this" {
