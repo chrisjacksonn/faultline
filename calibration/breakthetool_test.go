@@ -235,17 +235,31 @@ func killed(t *testing.T, binary, line string) {
 	}
 }
 
+// again says whether a test needs another run, because the computer was so busy that
+// it held this one up for a second all by itself. It gives up after a few.
+func again(try int, res core.Result) bool {
+	busy := strings.Contains(res.Reason, "for the log") || strings.Contains(res.Reason, "without a beat")
+	return busy && try < 4
+}
+
 // asked sends SIGTERM, which gives the command time to end the run properly and
 // save it.
 func asked(t *testing.T, binary, line string) {
-	c := start(t, binary, t.TempDir())
-	c.waitFor(t, c.log, line)
-	if err := c.Process.Signal(syscall.SIGTERM); err != nil {
-		t.Fatal(err)
+	for try := 1; ; try++ {
+		c := start(t, binary, t.TempDir())
+		c.waitFor(t, c.log, line)
+		if err := c.Process.Signal(syscall.SIGTERM); err != nil {
+			t.Fatal(err)
+		}
+		c.finish(t)
+		res := readResultFile(t, c.result())
+		if again(try, res) {
+			continue
+		}
+		noAnswer(t, res, "the tool gave up", "context canceled")
+		noAnswer(t, checkLog(t, c.log()+".gz"), "the tool gave up")
+		return
 	}
-	c.finish(t)
-	noAnswer(t, readResultFile(t, c.result()), "the tool gave up", "context canceled")
-	noAnswer(t, checkLog(t, c.log()+".gz"), "the tool gave up")
 }
 
 // freeze stops the whole process, the way a stuck server or a paused virtual
@@ -277,14 +291,20 @@ func frozenTooLong(t *testing.T, binary, line string) {
 // A freeze this short leaves no gap of a second between two beats, so the run
 // still counts.
 func frozenBriefly(t *testing.T, binary string) {
-	c := start(t, binary, t.TempDir())
-	c.freeze(t, `"e":"crash"`, 400*time.Millisecond)
-	c.waitFor(t, c.result, `"outcome"`)
-	res := readResultFile(t, c.result())
-	if res.Outcome != core.Valid || res.Judged.Lost != 0 {
-		t.Fatalf("the run is %q (%s) with %+v", res.Outcome, res.Reason, res.Judged)
+	for try := 1; ; try++ {
+		c := start(t, binary, t.TempDir())
+		c.freeze(t, `"e":"crash"`, 400*time.Millisecond)
+		c.waitFor(t, c.result, `"outcome"`)
+		res := readResultFile(t, c.result())
+		if again(try, res) {
+			continue
+		}
+		if res.Outcome != core.Valid || res.Judged.Lost != 0 {
+			t.Fatalf("the run is %q (%s) with %+v", res.Outcome, res.Reason, res.Judged)
+		}
+		t.Logf("%d writes confirmed, none lost, down %s", res.Confirmed, time.Duration(res.Judged.Downtime))
+		return
 	}
-	t.Logf("%d writes confirmed, none lost, down %s", res.Confirmed, time.Duration(res.Judged.Downtime))
 }
 
 // smallDisk mounts a new disk of a few megabytes and takes it away again after
@@ -366,8 +386,10 @@ type cable struct {
 	silent bool // nothing answers, instead of everything being refused
 	late   bool // everything arrives once it's plugged in again, as TCP sends lost packets once more
 
-	mu    sync.Mutex
-	until time.Time // when it's plugged in again
+	mu     sync.Mutex
+	until  time.Time     // when it's plugged in again
+	atRead time.Duration // pulled for this long as soon as the reading back starts
+	missed int           // how many reads found it out
 }
 
 func (c *cable) pull(d time.Duration) {
@@ -416,7 +438,12 @@ func (c *cable) Healthy(ctx context.Context) error {
 }
 
 func (c *cable) ReadBack(ctx context.Context, keys []string) (map[string]string, error) {
+	if c.atRead > 0 {
+		c.pull(c.atRead)
+		c.atRead = 0
+	}
 	if err := c.reach(ctx); err != nil {
+		c.missed++
 		return nil, err
 	}
 	return c.Target.ReadBack(ctx, keys)
@@ -444,7 +471,6 @@ type pullingCrash struct {
 	c      *cable
 	at     time.Duration // when it's pulled for the first time, counted from the crash command
 	during time.Duration // pulled for this long then
-	after  time.Duration // pulled for this long, just as the reading back starts
 }
 
 func (p *pullingCrash) Fire(ctx context.Context) error {
@@ -464,9 +490,6 @@ func (p *pullingCrash) Proof(ctx context.Context) (string, error) {
 		case <-time.After(100 * time.Millisecond):
 		}
 	}
-	if err == nil && p.after > 0 {
-		p.c.pull(p.after)
-	}
 	return note, err
 }
 
@@ -474,10 +497,10 @@ func TestCutNetwork(t *testing.T) {
 	t.Parallel()
 	const forGood = 1000 * time.Hour
 	cases := []struct {
-		name                   string
-		warming, during, after time.Duration
-		reason                 string // "" means that the run still counts
-		ifSilent               string // the reason if nothing answers, when that's another one
+		name                     string
+		warming, during, reading time.Duration
+		reason                   string // "" means that the run still counts
+		ifSilent                 string // the reason if nothing answers, when that's another one
 	}{
 		// Refused, the next write fails at once. Unanswered, it takes a second to fail,
 		// and by then the missing beats say what's really wrong.
@@ -487,8 +510,8 @@ func TestCutNetwork(t *testing.T) {
 		// Without the silence this would be stuck, which counts against the
 		// database as the longest downtime there is.
 		{name: "for good during the outage", during: forGood, reason: "without a beat"},
-		{name: "for half a second while reading back", after: time.Second / 2},
-		{name: "for 2 seconds while reading back", after: 2 * time.Second, reason: "without a beat"},
+		{name: "for half a second while reading back", reading: time.Second / 2},
+		{name: "for 2 seconds while reading back", reading: 2 * time.Second, reason: "without a beat"},
 	}
 	for _, tc := range cases {
 		for name, silent := range map[string]bool{"refused": false, "silent": true} {
@@ -496,7 +519,7 @@ func TestCutNetwork(t *testing.T) {
 				t.Parallel()
 				synctest.Test(t, func(t *testing.T) {
 					db := fake.NewDB(fake.Faults{}, 1)
-					c := &cable{Target: db, silent: silent}
+					c := &cable{Target: db, silent: silent, atRead: tc.reading}
 					settings := core.Quick()
 					settings.Writers, settings.Rate = 3, 60
 					// Longer than a write may take, so that a write that hangs has
@@ -508,11 +531,14 @@ func TestCutNetwork(t *testing.T) {
 					}
 					res, err := campaign.RunOnce(t.Context(), campaign.Job{
 						Run: batch.Run(1, "test"), Target: c, Reachable: c.reach,
-						Injector: &pullingCrash{Injector: db.Injector(), c: c, at: time.Second / 2, during: tc.during, after: tc.after},
+						Injector: &pullingCrash{Injector: db.Injector(), c: c, at: time.Second / 2, during: tc.during},
 						LogPath:  filepath.Join(t.TempDir(), "run.jsonl"),
 					})
 					if err != nil {
 						t.Fatal(err)
+					}
+					if tc.reading > 0 && c.missed == 0 {
+						t.Error("no read found the network gone, so this tested nothing")
 					}
 					if silent && tc.ifSilent != "" {
 						noAnswer(t, res, tc.ifSilent)

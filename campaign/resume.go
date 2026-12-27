@@ -62,6 +62,9 @@ func (o *batch) load(out string) error {
 		if err != nil {
 			return fmt.Errorf("reading the result %s: %w", e.Name(), err)
 		}
+		if err := o.compressLate(&res); err != nil {
+			return fmt.Errorf("compressing the log of %s: %w", id, err)
+		}
 		// Downtimes can only be compared between runs that waited and gave up the
 		// same way, so a changed plan needs a folder of its own.
 		if res.Outcome != core.Invalid && res.Run.Settings != o.Settings {
@@ -120,6 +123,23 @@ func (b *batch) judgeLate() error {
 		}
 	}
 	return nil
+}
+
+// compressLate makes up for a log that couldn't be compressed after its run, because
+// the disk was full for example. Only compressed logs are copied off the server.
+func (b *batch) compressLate(res *core.Result) error {
+	if res.LogSHA256 != "" {
+		return nil
+	}
+	again, err := judgeLeft(filepath.Join(b.logs, res.Run.ID+".jsonl"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil // the log is gone, and it can't be made up for
+	}
+	if err != nil {
+		return err
+	}
+	res.Log, res.LogSHA256 = again.Log, again.LogSHA256
+	return save(filepath.Join(b.results, res.Run.ID+".json"), *res)
 }
 
 // judgeLeft judges a log that was left behind. The tool may have been killed before,

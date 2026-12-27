@@ -188,9 +188,10 @@ func (r *run) Append(rec core.Record) error {
 // network works, until stop is called. The network checks may overlap, so one
 // that got lost on the way doesn't hold up the others. The lines come from one
 // goroutine that takes the time just before it writes, so a stalled log leaves a
-// gap too.
+// gap too. A run that was asked to stop can take seconds to end, and it's no freeze,
+// so the beats go on until then.
 func (r *run) beat(ctx context.Context) (stop func()) {
-	ctx, cancel := context.WithCancel(ctx)
+	ctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	works := make(chan struct{}, 1)
 	var wg sync.WaitGroup
 	check := func() {
@@ -388,14 +389,16 @@ func (r *run) warmUp(ctx context.Context, g *writer.Group) error {
 		if err := r.trouble(sts); err != nil {
 			return err
 		}
-		since, ok := clean(sts)
+		if ctx.Err() != nil { // which also makes the writes on their way fail
+			return ctx.Err()
+		}
 		for _, st := range sts {
 			if st.LastUnknown != 0 {
 				return errors.New("a write failed before the crash")
 			}
 		}
 		now := r.clock.Now()
-		if ok && now-since >= int64(s.WarmUp) {
+		if since, ok := clean(sts); ok && now-since >= int64(s.WarmUp) {
 			return nil
 		}
 		if now > int64(s.WarmUp+s.GiveUp) {
