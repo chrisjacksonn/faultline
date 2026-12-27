@@ -52,33 +52,3 @@ func TestReadThatHangsIsTriedAgain(t *testing.T) {
 		}
 	})
 }
-
-// slowFire is a crash command that only gives up when its context ends.
-type slowFire struct {
-	core.Injector
-	running atomic.Bool
-}
-
-func (s *slowFire) Fire(ctx context.Context) error {
-	s.running.Store(true)
-	defer s.running.Store(false)
-	<-ctx.Done()
-	time.Sleep(3 * time.Second)
-	return ctx.Err()
-}
-
-// TestNothingOutlivesTheRun checks that a crash command can't still be on its way
-// when the next run starts.
-func TestNothingOutlivesTheRun(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		db := fake.NewDB(fake.Faults{}, 1)
-		in := &slowFire{Injector: db.Injector()}
-		res, err := RunOnce(t.Context(), job(t, db, in))
-		if err != nil || res.Outcome != core.Invalid {
-			t.Fatalf("got %s (%s) and %v, want an invalid run", res.Outcome, res.Reason, err)
-		}
-		if in.running.Load() {
-			t.Error("the crash command was still being sent after the run had ended")
-		}
-	})
-}

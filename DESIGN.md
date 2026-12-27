@@ -8,7 +8,7 @@ Faultline writes to a database, crashes it on purpose, and answers two questions
 2. Start 20 writers. Each has its own connection and its own keys, and sends at most 50 writes a second. It writes one key 5 times, with a new value each time, then moves on to a new key.
 3. After 10 seconds of clean writing, send the crash command, and keep writing.
 4. A write that fails or takes longer than 1 second is unknown. Its writer drops the connection, tries to open a new one every 0.1 seconds, and carries on with a new key. That way a late write can't land on top of a confirmed one.
-5. Stop writing once there's proof that the crash happened and every writer has gone 30 seconds without an unknown write.
+5. Stop writing once there's proof that the crash happened and every writer has gone 30 seconds without an unknown write. After 15 minutes, stop anyway. If some writer hasn't had a write confirmed for 30 seconds by then, the run is stuck.
 6. Read every key back. Wait 60 seconds and read every key again, in case the failover undoes itself.
 7. Judge the log, save a small summary, and move the cleanup deadline of everything on AWS to 4 hours from now.
 

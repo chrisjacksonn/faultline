@@ -52,6 +52,7 @@ type DB struct {
 	faults    Faults
 	rng       *rand.Rand
 	life      int // goes up whenever every connection is dropped
+	crashes   int // how often it was crashed
 	downUntil time.Time
 	rows      map[string]string
 	previous  map[string]string   // the value each key had before the one it has now
@@ -240,6 +241,7 @@ func (db *DB) crash() {
 	}
 	db.downUntil = time.Now().Add(db.faults.DownFor)
 	db.life++
+	db.crashes++
 }
 
 // goBack sets about one key in twenty back to the value it had before, and always
@@ -340,11 +342,17 @@ func (s *session) confirm(key, value string) bool {
 }
 
 // Injector returns the crash. The pretend database calls it a failover.
-func (db *DB) Injector() core.Injector { return &injector{db} }
+func (db *DB) Injector() core.Injector { return &injector{db: db} }
 
-type injector struct{ db *DB }
+type injector struct {
+	db     *DB
+	before int // how often it had been crashed before this one
+}
 
-func (in *injector) Prepare(context.Context) error { return nil }
+func (in *injector) Prepare(context.Context) error {
+	in.before = in.db.crashed()
+	return nil
+}
 
 func (in *injector) Fire(context.Context) error {
 	in.db.crash()
@@ -352,7 +360,7 @@ func (in *injector) Fire(context.Context) error {
 }
 
 func (in *injector) Proof(ctx context.Context) (string, error) {
-	for in.db.Healthy(ctx) != nil {
+	for in.db.crashed() == in.before || in.db.Healthy(ctx) != nil {
 		select {
 		case <-ctx.Done():
 			return "", ctx.Err()
@@ -360,4 +368,10 @@ func (in *injector) Proof(ctx context.Context) (string, error) {
 		}
 	}
 	return "the pretend database went down and came back", nil
+}
+
+func (db *DB) crashed() int {
+	db.mu.Lock()
+	defer db.mu.Unlock()
+	return db.crashes
 }

@@ -264,3 +264,27 @@ func TestNew(t *testing.T) {
 		}
 	}
 }
+
+// TestNoProofWithoutACrash checks that the proof doesn't believe a crash that
+// never came, because core.Injector says that it never guesses.
+func TestNoProofWithoutACrash(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		in := NewDB(Faults{}, 1).Injector()
+		for range 2 {
+			if err := in.Prepare(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+			if note, err := in.Proof(ctx); err == nil {
+				t.Errorf("nobody crashed it, but the proof says that %s", note)
+			}
+			cancel()
+			if err := in.Fire(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := in.Proof(t.Context()); err != nil {
+				t.Errorf("it was crashed, but the proof says %v", err)
+			}
+		}
+	})
+}

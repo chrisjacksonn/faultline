@@ -35,6 +35,7 @@ const (
 	netTimeout  = time.Second // for one check of the tool's own network
 	pollEvery   = 20 * time.Millisecond
 	readChunk   = 500
+	fireTimeout = 30 * time.Second // for an answer to the crash command
 	readTimeout = 30 * time.Second // for one try at one chunk
 	prepTimeout = 5 * time.Minute  // for everything before the writers start
 )
@@ -226,6 +227,16 @@ func clean(sts []writer.Status) (since int64, ok bool, err error) {
 	return since, ok, nil
 }
 
+// writing says whether every writer has had a write confirmed after this time.
+func writing(sts []writer.Status, after int64) bool {
+	for _, st := range sts {
+		if st.LastOK <= after {
+			return false
+		}
+	}
+	return true
+}
+
 func (r *run) warmUp(ctx context.Context, g *writer.Group) error {
 	s := r.Run.Settings
 	for {
@@ -253,10 +264,12 @@ func (r *run) warmUp(ctx context.Context, g *writer.Group) error {
 }
 
 // crash sends the crash command, then waits until there's proof that it worked
-// and every writer has gone Settle without an unknown write.
+// and every writer has gone Settle without an unknown write. After GiveUp it's
+// enough that they're all writing. A database that hiccups now and then is back,
+// and calling it stuck would count as the longest downtime there is.
 func (r *run) crash(ctx context.Context, g *writer.Group, sent int64) error {
 	s := r.Run.Settings
-	ctx, cancel := context.WithTimeout(ctx, s.GiveUp)
+	proving, cancel := context.WithTimeout(ctx, s.GiveUp)
 	type outcome struct {
 		note string
 		err  error
@@ -265,11 +278,17 @@ func (r *run) crash(ctx context.Context, g *writer.Group, sent int64) error {
 	var wg sync.WaitGroup
 	defer func() { cancel(); wg.Wait() }() // a crash command must never outlive its run
 	wg.Go(func() {
-		if err := r.Injector.Fire(ctx); err != nil {
+		// A command that gets no answer may still have worked. The server that was
+		// asked can be the one that crashed, so from then on it's up to the proof.
+		fire, stop := context.WithTimeout(proving, fireTimeout)
+		err := r.Injector.Fire(fire)
+		silent := fire.Err() != nil
+		stop()
+		if err != nil && !silent {
 			proof <- outcome{err: fmt.Errorf("sending the crash command: %w", err)}
 			return
 		}
-		note, err := r.Injector.Proof(ctx)
+		note, err := r.Injector.Proof(proving)
 		if err != nil {
 			err = fmt.Errorf("proving the crash: %w", err)
 		}
@@ -278,23 +297,27 @@ func (r *run) crash(ctx context.Context, g *writer.Group, sent int64) error {
 
 	proven := int64(0)
 	for {
-		since, ok, err := clean(g.Status())
+		sts := g.Status()
+		since, ok, err := clean(sts)
 		if err != nil {
 			return err
 		}
 		now := r.clock.Now()
-		if ok && proven > 0 && now-max(since, proven) >= int64(s.Settle) {
+		late := now - sent - int64(s.GiveUp) // how far it is past the limit
+		switch {
+		case ok && proven > 0 && (now-max(since, proven) >= int64(s.Settle) || late >= 0):
 			return nil
-		}
-		if now-sent > int64(s.GiveUp) {
-			if ok && proven == 0 {
-				return errors.New("every writer is fine but nothing proves that the crash happened")
-			}
+		case late < 0: // it still has time
+		case !writing(sts, now-int64(s.Settle)):
+			return errStuck
+		case proven == 0:
+			return errors.New("the database takes writes, but nothing proves that the crash happened")
+		case late > int64(s.Settle): // it never had a moment when nobody was in trouble
 			return errStuck
 		}
 		select {
 		case p := <-proof:
-			if p.err != nil && ctx.Err() == nil {
+			if p.err != nil && proving.Err() == nil {
 				return p.err
 			}
 			if p.err == nil {
@@ -303,6 +326,8 @@ func (r *run) crash(ctx context.Context, g *writer.Group, sent int64) error {
 					return err
 				}
 			}
+		case <-ctx.Done():
+			return ctx.Err()
 		case <-time.After(pollEvery):
 		}
 	}
