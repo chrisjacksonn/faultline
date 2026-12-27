@@ -24,7 +24,7 @@ var (
 func TestReportAndSiteAgree(t *testing.T) {
 	two := made("aurora", "default", 2, core.Valid, 7*sec, 2)
 	two.Judged.Total = 11 * sec
-	two.Judged.Late = 3
+	two.Judged.Late, two.Run.Settings.Writers = 3, 10
 	broken := made("mysql", "default", 2, core.Invalid, 0, 0)
 	broken.Missing, broken.Reason = 4, "the disk was full"
 	first := made("aurora", "default", 1, core.Valid, 4*sec+sec/2, 0)
@@ -66,6 +66,7 @@ func TestReportAndSiteAgree(t *testing.T) {
 	}
 	for _, both := range []string{
 		"Confirmed writes were missing from runs that can't be judged. That isn't a result, and a person has to look at their logs.",
+		"Warning: these runs didn't all use the same settings, so their downtimes can't be compared.",
 		"3 late writes",
 		broken.Run.ID + ", invalid: the disk was full",
 	} {

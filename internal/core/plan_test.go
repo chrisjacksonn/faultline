@@ -25,7 +25,6 @@ func TestBatch(t *testing.T) {
 		"too many paid writes":    func(b *Batch) { b.Settings.Rate = MaxPaidRate + 1 },
 		"no writers":              func(b *Batch) { b.Settings.Writers = 0 },
 		"less than a write each":  func(b *Batch) { b.Settings.Rate = b.Settings.Writers - 1 },
-		"a short second read":     func(b *Batch) { b.Settings.Reread = time.Minute - 1 },
 		"no write timeout":        func(b *Batch) { b.Settings.WriteTimeout = 0 },
 		"settling too soon":       func(b *Batch) { b.Settings.Settle = b.Settings.WriteTimeout },
 		"giving up before it can": func(b *Batch) { b.Settings.GiveUp = b.Settings.Settle },
@@ -78,6 +77,44 @@ func TestRunIDs(t *testing.T) {
 		if n, ours := b.Number(id); ours {
 			t.Errorf("%s counts as run %d of %s", id, n, b.Name())
 		}
+	}
+}
+
+// DESIGN.md says how long a write may take, when a writer tries again and when a run
+// is stuck. A plan with other waits would measure something else under the same name:
+// with 10 seconds for a write, half a second of silence is reported as 10.
+func TestRealDatabasesKeepTheWaits(t *testing.T) {
+	for _, target := range []string{"aurora", "mysql", "docdb", "memorydb", "elasticache"} {
+		for name, change := range map[string]func(*Settings){
+			"write timeout": func(s *Settings) { s.WriteTimeout *= 2 },
+			"open timeout":  func(s *Settings) { s.OpenTimeout *= 2 },
+			"retry pause":   func(s *Settings) { s.RetryPause *= 2 },
+			"warm up":       func(s *Settings) { s.WarmUp *= 2 },
+			"settle":        func(s *Settings) { s.Settle *= 2 },
+			"give up":       func(s *Settings) { s.GiveUp *= 2 },
+			"reread":        func(s *Settings) { s.Reread-- },
+		} {
+			s := Defaults()
+			if change(&s); s.Validate(target) == nil {
+				t.Errorf("%s: another %s was allowed", target, name)
+			}
+		}
+	}
+}
+
+// The other tests compare with the constants, so they'd go along with any number.
+func TestTheBillStaysSmall(t *testing.T) {
+	for _, target := range []string{"aurora", "docdb"} {
+		s := Defaults()
+		if s.Rate = 1000; s.Validate(target) != nil {
+			t.Errorf("%s: 1,000 writes a second were refused", target)
+		}
+		if s.Rate = 1001; s.Validate(target) == nil {
+			t.Errorf("%s: 1,001 writes a second were allowed", target)
+		}
+	}
+	if CleanupAfter != 4*time.Hour {
+		t.Errorf("a finished crash gives its stack %s to live, want 4 hours", CleanupAfter)
 	}
 }
 

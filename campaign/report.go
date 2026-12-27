@@ -120,7 +120,7 @@ func writeReport(w io.Writer, results []core.Result) {
 	if pretend {
 		fmt.Fprintln(w, "\nRows for the target \"fake\" come from a pretend database in memory, not from a real one.")
 	}
-	if mixedSettings(results) {
+	if !core.SameSettings(results) {
 		fmt.Fprintln(w, "\nWarning: these runs didn't all use the same settings, so their downtimes can't be compared.")
 	}
 	var late []string
@@ -203,18 +203,6 @@ func writeList(w io.Writer, title, intro string, lines []string) {
 	for _, line := range lines {
 		fmt.Fprintf(w, "- %s\n", strings.ReplaceAll(line, "\n", " "))
 	}
-}
-
-// mixedSettings says whether the runs behind the downtimes waited or gave up in
-// different ways. Invalid runs have no downtime, so they don't matter here.
-func mixedSettings(results []core.Result) bool {
-	measured := map[core.Settings]bool{}
-	for _, r := range results {
-		if r.Outcome != core.Invalid {
-			measured[r.Run.Settings] = true
-		}
-	}
-	return len(measured) > 1
 }
 
 // writeLeftLogs names the logs that have no result. The tool was killed during

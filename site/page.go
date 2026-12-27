@@ -27,6 +27,7 @@ type page struct {
 	Crashes []crashTable
 	Bad     []string // every stuck and invalid run, with why
 	Pretend bool     // some numbers come from the pretend database
+	Mixed   bool     // some runs used other settings
 	Setups  []setup
 	Replay  *replay // nil without a log
 }
@@ -91,6 +92,7 @@ func (p *page) addResults(results []core.Result) {
 	for _, crash := range slices.Sorted(maps.Keys(byCrash)) {
 		p.Crashes = append(p.Crashes, *byCrash[crash])
 	}
+	p.Mixed = !core.SameSettings(results)
 	for _, r := range results {
 		if r.Outcome != core.Valid {
 			p.Bad = append(p.Bad, fmt.Sprintf("%s, %s: %s", r.Run.ID, r.Outcome, r.Reason))

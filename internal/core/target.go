@@ -8,7 +8,9 @@ import (
 )
 
 // Config says which database to test and how to reach it. It holds a password
-// and an address, so it prints as neither.
+// and an address, and printing it shows neither. But don't print a struct that has
+// one in a private field, because fmt can't call String there, and don't turn one
+// into JSON.
 type Config struct {
 	Target   string            `json:"target"`           // folder name under targets, or "fake"
 	Setup    string            `json:"setup"`            // "default", or one of the target's other setups

@@ -77,7 +77,11 @@ func (s Settings) Validate(target string) error {
 	need(s.Settle > s.WriteTimeout, "settle (%s) has to be longer than the write timeout (%s)", s.Settle, s.WriteTimeout)
 	need(s.GiveUp > s.Settle, "give up (%s) has to be longer than settle (%s)", s.GiveUp, s.Settle)
 	if target != "fake" {
-		need(s.Reread >= time.Minute, "a real database needs 60 seconds between the two reads, got %s", s.Reread)
+		// They decide what counts as down, stuck or lost, and a table of results
+		// doesn't show them.
+		waits := Defaults()
+		waits.Writers, waits.Rate, waits.WritesPerKey = s.Writers, s.Rate, s.WritesPerKey
+		need(s == waits, "on a real database every timeout and wait has to be the one in DESIGN.md")
 	}
 	if chargesPerWrite[target] {
 		need(s.Rate <= MaxPaidRate, "%s charges per write, so the most is %d writes a second, got %d", target, MaxPaidRate, s.Rate)

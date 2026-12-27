@@ -110,3 +110,32 @@ func TestDecide(t *testing.T) {
 		}
 	}
 }
+
+// Two setups of one database never share a row, and one setup always has the same one.
+func TestOneRowPerSetup(t *testing.T) {
+	run := func(setup string, down int64) Result {
+		r := result("elasticache", Failover, 0, down)
+		r.Run.Setup = setup
+		return r
+	}
+	rows := Table([]Result{run("redis", 28*sec), run("valkey", 12*sec), run("redis", 30*sec)})
+	if len(rows) != 2 || rows[0].Setup != "redis" || rows[0].Valid != 2 || rows[0].Median != 29*sec || rows[1].Setup != "valkey" || rows[1].Median != 12*sec {
+		t.Errorf("want 2 crashes of redis at 29 seconds and 1 of valkey at 12, got %+v", rows)
+	}
+}
+
+// Confirmed writes that were gone in a run nobody can judge are something to look
+// at, and never a lost write. Otherwise a broken tool could make the answer GO.
+func TestMissingIsNotLost(t *testing.T) {
+	for _, outcome := range []Outcome{Invalid, Stuck} {
+		bad := other("a", PowerCut, outcome)
+		bad.Missing = 4
+		results := []Result{result("a", PowerCut, 0, 5*sec), bad}
+		if row := Table(results)[0]; row.Lost != 0 || row.LossyRuns != 0 || row.Unclear != 1 {
+			t.Errorf("%s: the table says %d lost in %d crashes and %d to look at, want 0, 0 and 1", outcome, row.Lost, row.LossyRuns, row.Unclear)
+		}
+		if d := Decide(results, []Result{result("b", Failover, 0, 5*sec)}); d.Go || d.Lost != [2]int{} {
+			t.Errorf("%s: want stop with nothing lost, got %+v", outcome, d)
+		}
+	}
+}

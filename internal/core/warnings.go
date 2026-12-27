@@ -20,19 +20,25 @@ func warnings(sides [2][]Result, d Decision) (out []string) {
 		}
 	}
 	if d.Runs[0] > 0 && d.Runs[1] > 0 {
-		s := measured[0].Run.Settings
-		if slices.ContainsFunc(measured, func(r Result) bool { return r.Run.Settings != s }) {
+		if !SameSettings(measured) {
 			warn("The failovers didn't all use the same settings, so their downtimes can't be compared.")
 		}
-		// A server that refuses connections is noticed at once, and a silent one only
-		// when the first write times out.
-		blur := s.WriteTimeout + 2*s.RetryPause
-		apart := max(d.Medians[0], d.Medians[1]) - min(d.Medians[0], d.Medians[1])
-		if farApart(failovers(sides[0]), failovers(sides[1])) && apart < int64(blur) {
-			warn("The medians are less than %s apart, and that can come from how a server fails instead of how long it was down.", blur)
-		}
-		for _, other := range otherAnswers(sides) {
-			warn("The downtimes give another answer for %s alone.", other)
+		// If only a lost write made it GO, the downtimes didn't decide anything.
+		if far := farApart(failovers(sides[0]), failovers(sides[1])); far == d.Go {
+			// A server that refuses connections is noticed at once, and a silent one
+			// only when the first write times out. So a median this short can really be
+			// close to zero. Being shorter changes a STOP if it's the lower one, and a
+			// GO if it's the higher one.
+			s, median := measured[0].Run.Settings, min(d.Medians[0], d.Medians[1])
+			if far {
+				median = max(d.Medians[0], d.Medians[1])
+			}
+			if blur := s.WriteTimeout + 2*s.RetryPause; median < int64(blur) {
+				warn("A median under %s can come from how a server fails instead of how long it was down, and here that could change the answer.", blur)
+			}
+			for _, other := range otherAnswers(sides) {
+				warn("The downtimes give another answer for %s alone.", other)
+			}
 		}
 		if ways := finds(measured); ways != nil {
 			warn("Writers find the new server in different ways, which is part of the downtime: %s.", strings.Join(ways, "; "))
@@ -107,4 +113,17 @@ func some(ids []string) string {
 		return strings.Join(ids, ", ")
 	}
 	return fmt.Sprintf("%s and %d more", strings.Join(ids[:most], ", "), len(ids)-most)
+}
+
+// SameSettings says whether every run behind a downtime wrote, waited and gave up in
+// the same way. Otherwise their downtimes can't be compared. An invalid run has none,
+// so it doesn't matter here.
+func SameSettings(results []Result) bool {
+	settings := map[Settings]bool{}
+	for _, r := range results {
+		if r.Outcome != Invalid {
+			settings[r.Run.Settings] = true
+		}
+	}
+	return len(settings) <= 1
 }
