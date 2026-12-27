@@ -49,6 +49,15 @@ func startMongo(t *testing.T) *dockertest.Container {
 	}})
 }
 
+// setUp does what every run does first. Without it the first write also creates
+// the collection, which can take a replica set more than the second it has.
+func setUp(t *testing.T, target *target) {
+	t.Helper()
+	if err := target.SetUp(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestSharedChecks(t *testing.T) {
 	db := startMongo(t)
 	targettest.Run(t, targettest.Server{
@@ -60,6 +69,7 @@ func TestSharedChecks(t *testing.T) {
 func TestAKilledServer(t *testing.T) {
 	db := startMongo(t)
 	target := connectTo(t, standalone(db.Addr()))
+	setUp(t, target)
 	s := open(t, target)
 	if err := write(t, s, "k1", "before"); err != nil {
 		t.Fatal(err)
@@ -84,6 +94,7 @@ func TestAKilledServer(t *testing.T) {
 func TestASilentServer(t *testing.T) {
 	db := startMongo(t)
 	target := connectTo(t, standalone(db.Addr()))
+	setUp(t, target)
 	s := open(t, target)
 	db.Signal("SIGSTOP")
 	start := time.Now()

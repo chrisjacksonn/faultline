@@ -138,6 +138,26 @@ func TestReadBackNoticesThatThePrimaryMoved(t *testing.T) {
 	}
 }
 
+// The driver can hear of the new primary while a read is still on its way back
+// from the old one, which doesn't have the newest writes any more. There is a
+// primary afterwards, but it has to be the one that was read from.
+func TestReadBackNoticesThatTheDriverMovedOn(t *testing.T) {
+	t.Parallel()
+	c := newCluster(t)
+	c.lagging = true
+	target := onCluster(c)
+	if err := write(t, open(t, target), "k", "v"); err != nil {
+		t.Fatal(err)
+	}
+	c.onFind = func() {
+		c.failover(answers10107)
+		time.Sleep(3 * heartbeat)
+	}
+	if got, err := target.ReadBack(t.Context(), []string{"k"}); err == nil {
+		t.Errorf("got %v from the old primary, so a confirmed write looks lost", got)
+	}
+}
+
 // Given a moment, the driver would connect again by itself and confirm the next
 // write as if nothing had happened.
 func TestADroppedConnectionIsNeverReplaced(t *testing.T) {

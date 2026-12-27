@@ -16,7 +16,8 @@ import (
 const size = "db.t4g.medium"
 
 // price is what the default setup costs at list price in us-east-1, checked on
-// 2026-12-26 at https://aws.amazon.com/documentdb/pricing/.
+// 2026-12-26 at https://aws.amazon.com/documentdb/pricing/. It leaves out what
+// AWS charges for CPU above the baseline, which the README gives.
 var price = core.Price{
 	// Two instances at $0.07566, and the runner: a t4g.small ($0.0168), its
 	// public address ($0.005) and its 20 GB disk ($0.0022).

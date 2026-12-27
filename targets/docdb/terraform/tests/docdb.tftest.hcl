@@ -45,6 +45,15 @@ run "what_the_results_are_about" {
     condition     = aws_docdb_cluster.this.skip_final_snapshot && !aws_docdb_cluster.this.deletion_protection && aws_docdb_cluster.this.backup_retention_period == 1
     error_message = "terraform destroy has to work first time."
   }
+
+  assert {
+    condition = (
+      aws_docdb_cluster.this.preferred_backup_window == "19:00-19:30" &&
+      aws_docdb_cluster.this.preferred_maintenance_window == "mon:20:00-mon:20:30" &&
+      alltrue([for i in aws_docdb_cluster_instance.this : i.preferred_maintenance_window == "mon:20:00-mon:20:30"])
+    )
+    error_message = "The windows have to be the ones in the README, or AWS may restart something during a run."
+  }
 }
 
 run "the_runner_may_only_fail_over_and_look" {

@@ -163,6 +163,24 @@ func TestHealthyNeedsTheWholeCluster(t *testing.T) {
 	}
 }
 
+// The replica still has the value from the check before. That one doesn't show
+// that it's keeping up.
+func TestHealthyNeedsTheNewestValueOnTheReplica(t *testing.T) {
+	t.Parallel()
+	target, db, _ := onAWS(t)
+	if err := target.Healthy(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	db.mu.Lock()
+	db.lagging = true
+	db.mu.Unlock()
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	if err := target.Healthy(ctx); err == nil || !strings.Contains(err.Error(), "the replica is behind") {
+		t.Errorf("got %v from a replica that stopped following", err)
+	}
+}
+
 // AWS can be a step behind or ahead of the database.
 func TestHealthyNeedsAWSAndTheDatabaseToAgree(t *testing.T) {
 	target, db, api := onAWS(t)
@@ -186,6 +204,32 @@ func TestDescribe(t *testing.T) {
 	// Info is published, so it must not hold an address.
 	if s := fmt.Sprint(info); strings.Contains(s, ".fake") || strings.Contains(s, "27017") {
 		t.Errorf("an address in %s", s)
+	}
+}
+
+// AWS promises to keep what DocumentDB confirmed. Without this, a report on a lost
+// write would say that nobody ever promised to keep it.
+func TestAWSPromisesToKeepConfirmedWrites(t *testing.T) {
+	target, _, _ := onAWS(t)
+	info, err := target.Describe(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !info.Promise.Kept {
+		t.Errorf("got %+v", info.Promise)
+	}
+}
+
+// Nobody has seen yet what a real server says here.
+func TestAServerThatGivesNoVersion(t *testing.T) {
+	target, db, _ := onAWS(t)
+	db.unversioned = true
+	info, err := target.Describe(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Engine != "DocumentDB 8.0.3" {
+		t.Errorf("got %q, want the version that AWS gives", info.Engine)
 	}
 }
 

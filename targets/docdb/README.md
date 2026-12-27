@@ -24,6 +24,7 @@ Setups: `default`.
 - **Healthy:** the cluster and both instances are `available`, and one is the primary and the other a replica that's keeping up.
 - **Terraform:** exactly three subnets, engine 8.0.3, Standard storage, and `skip_final_snapshot = true`, without which destroy fails. Backups run 19:00 to 19:30 and maintenance on Mondays 20:00 to 20:30, both UTC. Don't run tests then.
 - **Price:** $0.151 an hour for both instances, and about $0.40 per million writes, because a small write costs about two I/Os: the document and its index.
+- **CPU above the baseline costs extra**, and neither that price nor `--max-usd` includes it. A `db.t4g.medium` may use 20% of each of its 2 vCPUs, and AWS charges $0.09 per vCPU-hour for more: at worst $0.144 an hour for each instance, and $0.064 for the runner, a `t4g.small` with the same kind of credits.
 
 ## How we'll know it works
 

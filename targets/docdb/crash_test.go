@@ -177,3 +177,75 @@ func TestTheSDKSendsTheFailoverOnce(t *testing.T) {
 		t.Errorf("the call was sent %d times", n)
 	}
 }
+
+// A failover that AWS accepted may never happen, and these look a little like one.
+func TestWhatIsNotAFailover(t *testing.T) {
+	t.Parallel()
+	for name, happens := range map[string]func(*cluster){
+		"the same primary comes back": func(c *cluster) {
+			c.setPrimary("nobody")
+			c.drop(instanceA)
+			// Long enough for one whole question to go without an answer.
+			time.AfterFunc(askTimeout+300*time.Millisecond, func() { c.setPrimary(instanceA) })
+		},
+		"the server stops saying which one it is": func(c *cluster) {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			c.nameless = true
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f, db, api := prepared(t)
+			api.failover = func() error { api.event(started); happens(db); return nil }
+			if note, err := fireAndProve(t, f, askTimeout+time.Second); !errors.Is(err, context.DeadlineExceeded) {
+				t.Errorf("proven by %q, %v", note, err)
+			}
+		})
+	}
+}
+
+// AWS can be a step behind. If the crash started from the instance that it names,
+// the other one would be the primary already, and prove a crash that nobody caused.
+func TestPrepareNeedsAWSAndTheDatabaseToAgree(t *testing.T) {
+	target, db, api := onAWS(t)
+	api.db = newCluster(t) // still says that instance 0 is the primary
+	db.failover(answers10107)
+	f := &failover{target: target}
+	if err := f.Prepare(t.Context()); err == nil || !strings.Contains(err.Error(), "AWS says faultline-docdb-0") {
+		t.Errorf("got %v", err)
+	}
+}
+
+// eventQuestions keeps what AWS was asked about events.
+type eventQuestions struct {
+	*fakeAWS
+	asked []*docdb.DescribeEventsInput
+}
+
+func (q *eventQuestions) DescribeEvents(ctx context.Context, in *docdb.DescribeEventsInput, o ...func(*docdb.Options)) (*docdb.DescribeEventsOutput, error) {
+	q.asked = append(q.asked, in)
+	return q.fakeAWS.DescribeEvents(ctx, in, o...)
+}
+
+// The crash before this one left the same events, and so do other clusters.
+func TestTheNoteOnlyHasEventsOfThisCrash(t *testing.T) {
+	f, _, api := prepared(t)
+	q := &eventQuestions{fakeAWS: api}
+	f.target.aws = q
+	before := time.Now()
+	if _, err := fireAndProve(t, f, 5*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if len(q.asked) == 0 {
+		t.Fatal("it never asked for events")
+	}
+	for _, in := range q.asked {
+		if aws.ToString(in.SourceIdentifier) != "faultline-docdb" || in.SourceType != types.SourceTypeDbCluster {
+			t.Errorf("asked about the %s %s", in.SourceType, aws.ToString(in.SourceIdentifier))
+		}
+		if since := before.Sub(aws.ToTime(in.StartTime)); since > time.Minute {
+			t.Errorf("asked for events from %s before the crash", since.Round(time.Second))
+		}
+	}
+}

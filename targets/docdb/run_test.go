@@ -41,6 +41,9 @@ func TestOneRunThroughAFailover(t *testing.T) {
 				api.event(started)
 				db.failover(old)
 				api.event(completed)
+				// A real one comes back as the replica. The run waits for that
+				// before it reads everything again.
+				time.AfterFunc(3*time.Second, db.wakeUp)
 				return nil
 			}
 			res := runOnce(t, target, &failover{target: target, eventWait: time.Second})

@@ -44,6 +44,9 @@ type cluster struct {
 	conns   map[net.Conn]string
 	lns     map[string]net.Listener
 	onFind  func() // runs before a find is answered, without the lock
+
+	nameless    bool // the instances don't say which address is theirs
+	unversioned bool // getEngineVersion doesn't give a version
 }
 
 func newCluster(t *testing.T) *cluster {
@@ -109,6 +112,13 @@ func (c *cluster) failover(old demotion) {
 	}
 }
 
+// wakeUp ends a silence. What arrived during it is never answered.
+func (c *cluster) wakeUp() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	clear(c.silent)
+}
+
 // drop closes the connections to one instance, or to both.
 func (c *cluster) drop(name string) {
 	c.mu.Lock()
@@ -119,6 +129,12 @@ func (c *cluster) drop(name string) {
 			delete(c.conns, conn)
 		}
 	}
+}
+
+func (c *cluster) setPrimary(name string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.writer = name
 }
 
 func (c *cluster) primaryNow() string {
@@ -243,10 +259,14 @@ func (c *cluster) answer(name string, cmd bson.Raw, docs []bson.Raw) bson.D {
 	primary := name == c.writer
 	switch first.Key() {
 	case "hello", "isMaster", "ismaster":
+		me := name
+		if c.nameless {
+			me = ""
+		}
 		return bson.D{
 			{Key: "isWritablePrimary", Value: primary}, {Key: "ismaster", Value: primary}, {Key: "secondary", Value: !primary},
 			{Key: "setName", Value: "rs0"}, {Key: "hosts", Value: bson.A{instanceA, instanceB}},
-			{Key: "me", Value: name}, {Key: "primary", Value: c.writer},
+			{Key: "me", Value: me}, {Key: "primary", Value: c.writer},
 			{Key: "maxBsonObjectSize", Value: int32(16 << 20)}, {Key: "maxMessageSizeBytes", Value: int32(48_000_000)},
 			{Key: "maxWriteBatchSize", Value: int32(100_000)}, {Key: "logicalSessionTimeoutMinutes", Value: int32(30)},
 			{Key: "minWireVersion", Value: int32(0)}, {Key: "maxWireVersion", Value: int32(21)},
@@ -300,6 +320,9 @@ func (c *cluster) answer(name string, cmd bson.Raw, docs []bson.Raw) bson.D {
 		clear(c.docs)
 		clear(c.behind)
 	case "getEngineVersion":
+		if c.unversioned {
+			return bson.D{ok}
+		}
 		return bson.D{{Key: "engineVersion", Value: "8.0.3+4.0.00000"}, ok}
 	}
 	return bson.D{ok}
