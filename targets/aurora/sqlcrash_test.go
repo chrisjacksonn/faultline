@@ -73,8 +73,10 @@ func TestFire(t *testing.T) {
 		"the connection is lost": {err: io.ErrUnexpectedEOF},
 		"admin shutdown":         {err: &pgconn.PgError{Code: "57P01"}},
 		"crash shutdown":         {err: &pgconn.PgError{Code: "57P02"}},
+		"the server panics":      {err: &pgconn.PgError{SeverityUnlocalized: "PANIC", Code: "XX000"}},
+		"the session is ended":   {err: &pgconn.PgError{SeverityUnlocalized: "FATAL", Code: "XX000"}},
 		"no answer at all":       {after: time.Hour},
-		"permission denied":      {err: &pgconn.PgError{Code: "42501"}, refused: true},
+		"permission denied":      {err: &pgconn.PgError{SeverityUnlocalized: "ERROR", Code: "42501"}, refused: true},
 		"no such function":       {err: &pgconn.PgError{Code: "42883"}, refused: true},
 		"nothing was sent":       {err: neverSent{errors.New("conn closed")}, refused: true},
 	} {

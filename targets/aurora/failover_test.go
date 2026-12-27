@@ -265,6 +265,54 @@ func TestFailoverProof(t *testing.T) {
 	}
 }
 
+// AWS can promote the reader and put the old writer back seconds later. The
+// cluster address takes up to 30 seconds to follow the first move, so Proof may
+// never see the reader take writes. It does see that PostgreSQL on the old writer
+// started after the command. The writers felt that, however long it took.
+func TestFailoverUndoneBeforeTheAddressMoved(t *testing.T) {
+	const note = "PostgreSQL restarted on aurora-1 and it takes writes, so the old writer came back" +
+		" (AWS events: Promoting previous primary again: aurora-1)"
+	for name, away := range map[string]time.Duration{
+		"10 seconds": 10 * time.Second,
+		"6 minutes":  6 * time.Minute,
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				start := time.Now()
+				back := start.Add(5*time.Second + away)
+				look := func(context.Context) (sighting, error) {
+					started := start.Add(-time.Hour)
+					switch {
+					case !time.Now().Before(back):
+						started = back
+					case time.Since(start) >= 5*time.Second:
+						return sighting{}, errors.New("connection refused")
+					}
+					return sighting{now: time.Now(), instance: "aurora-1", postmaster: started, oldest: started}, nil
+				}
+				api := &pretendRDS{writer: "aurora-1", events: []string{"Promoting previous primary again: aurora-1."}}
+				f := &failover{target: &target{cfg: core.Config{IDs: map[string]string{"cluster": "faultline"}}, rds: api}, look: look}
+				if err := f.Prepare(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				if err := f.Fire(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				ctx, cancel := context.WithTimeout(t.Context(), 15*time.Minute)
+				defer cancel()
+				got, err := f.Proof(ctx)
+				if got != note || err != nil {
+					t.Errorf("Proof = %q, %v", got, err)
+				}
+				// It keeps watching, in case the role is still about to move.
+				if took := time.Since(start); took != 5*time.Second+away+30*time.Second {
+					t.Errorf("took %s", took)
+				}
+			})
+		})
+	}
+}
+
 // The real SDK client, talking to a server on this computer, has to send the
 // command exactly once and tell a refusal from a broken answer.
 func TestFailoverThroughTheSDK(t *testing.T) {
@@ -301,6 +349,30 @@ func TestFailoverThroughTheSDK(t *testing.T) {
 			}
 			if calls.Load() != 1 {
 				t.Errorf("sent %d times", calls.Load())
+			}
+		})
+	}
+}
+
+// Without a login, or with nothing to connect to, the SDK sends nothing at all,
+// so there's no failover to wait for. If Fire kept that to itself, the run would
+// write for 5 more minutes and then blame AWS for a failover it was never asked
+// for.
+func TestFailoverThatWasNeverSent(t *testing.T) {
+	login := func(context.Context) (aws.Credentials, error) {
+		return aws.Credentials{AccessKeyID: "test", SecretAccessKey: "test"}, nil
+	}
+	noLogin := func(context.Context) (aws.Credentials, error) {
+		return aws.Credentials{}, errors.New("no login")
+	}
+	closed := httptest.NewServer(nil)
+	closed.Close()
+	for name, credentials := range map[string]aws.CredentialsProviderFunc{"no login": noLogin, "can't connect": login} {
+		t.Run(name, func(t *testing.T) {
+			client := rds.New(rds.Options{Region: "test", BaseEndpoint: &closed.URL, Credentials: credentials})
+			f := &failover{target: &target{rds: client}, reader: "aurora-2"}
+			if err := f.Fire(t.Context()); err == nil || !strings.Contains(err.Error(), "never sent") {
+				t.Errorf("Fire returned %v", err)
 			}
 		})
 	}

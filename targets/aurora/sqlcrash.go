@@ -70,6 +70,10 @@ func refusal(err error) error {
 	}
 	var answer *pgconn.PgError
 	if errors.As(err, &answer) {
+		// A server that's crashing can say so first, with any code at all.
+		if s := answer.SeverityUnlocalized; s == "FATAL" || s == "PANIC" {
+			return nil
+		}
 		// admin_shutdown and crash_shutdown: the server is going down.
 		if answer.Code == "57P01" || answer.Code == "57P02" {
 			return nil

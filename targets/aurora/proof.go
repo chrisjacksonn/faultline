@@ -35,15 +35,7 @@ func (t *target) look(ctx context.Context) (sighting, error) {
 // change says how the writer in now differs from the one seen before the crash,
 // or "" if nothing shows that anything happened.
 func change(before, now sighting) string {
-	// A crash usually restarts every process except the main one, so the start
-	// time of the main one isn't enough on its own.
-	restarted := ""
-	switch {
-	case now.postmaster.After(before.now):
-		restarted = "PostgreSQL restarted"
-	case now.oldest.After(before.now):
-		restarted = "PostgreSQL's background processes restarted"
-	}
+	restarted := restart(before, now)
 	switch {
 	case now.instance != before.instance:
 		note := fmt.Sprintf("the writer moved from %s to %s", before.instance, now.instance)
@@ -53,6 +45,19 @@ func change(before, now sighting) string {
 		return note
 	case restarted != "":
 		return restarted + " on " + now.instance
+	}
+	return ""
+}
+
+// restart says what has started again on the writer since before was seen, or "".
+func restart(before, now sighting) string {
+	// A crash usually restarts every process except the main one, so the start
+	// time of the main one isn't enough on its own.
+	switch {
+	case now.postmaster.After(before.now):
+		return "PostgreSQL restarted"
+	case now.oldest.After(before.now):
+		return "PostgreSQL's background processes restarted"
 	}
 	return ""
 }

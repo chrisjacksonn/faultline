@@ -136,3 +136,35 @@ func TestCrashTheServerRefuses(t *testing.T) {
 		t.Errorf("Fire returned %v", err)
 	}
 }
+
+// A server that crashes on purpose can say so first, with severity PANIC and any
+// code at all. Here PostgreSQL really panics, because it can't make its next WAL
+// file, and the code is the one for "permission denied".
+func TestAPanicIsNotARefusal(t *testing.T) {
+	t.Parallel()
+	p := startPostgres(t)
+	p.run(t, auroraFunctions...)
+	// The folder is put right again as soon as the backend is dead, so that
+	// PostgreSQL can recover.
+	p.run(t, `CREATE OR REPLACE FUNCTION aurora_inject_crash(kind text) RETURNS void LANGUAGE plpgsql AS $$
+		BEGIN
+			EXECUTE format('COPY (SELECT 1) TO PROGRAM %L', 'chmod 500 pg_wal; (while kill -0 '
+				|| pg_backend_pid() || '; do sleep 0.01; done; chmod 700 pg_wal) >/dev/null 2>&1 &');
+			FOR i IN 1..5 LOOP
+				PERFORM pg_switch_wal();
+				PERFORM pg_logical_emit_message(false, '', 'x', true);
+			END LOOP;
+		END $$`)
+	target, crash := injector(t, p.config(p.c.Addr()), core.InstanceCrash)
+	setUp(t, target)
+	s := open(t, target)
+	if err := crash.Prepare(within(t)); err != nil {
+		t.Fatal(err)
+	}
+	if err := crash.Fire(within(t)); err != nil {
+		t.Errorf("Fire returned %v", err)
+	}
+	if err := s.Write(within(t), "a", "x"); err == nil {
+		t.Error("a connection from before the crash still works, so nothing crashed")
+	}
+}

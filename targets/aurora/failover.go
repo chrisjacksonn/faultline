@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"strings"
 	"time"
 
@@ -25,10 +26,11 @@ const (
 
 // failover is FailoverDBCluster, from the writer to the reader.
 type failover struct {
-	target         *target
-	look           func(context.Context) (sighting, error)
-	writer, reader string // as they were in Prepare
-	fired          time.Time
+	target *target
+	look   func(context.Context) (sighting, error)
+	before sighting // the writer as Prepare saw it
+	reader string
+	fired  time.Time
 }
 
 func (f *failover) Prepare(ctx context.Context) error {
@@ -47,7 +49,7 @@ func (f *failover) Prepare(ctx context.Context) error {
 	if s.instance != c.writer {
 		return fmt.Errorf("the database says %s is the writer and the RDS API says %s", s.instance, c.writer)
 	}
-	f.writer, f.reader = c.writer, c.reader
+	f.before, f.reader = s, c.reader
 	return nil
 }
 
@@ -66,39 +68,73 @@ func (f *failover) Fire(ctx context.Context) error {
 	})
 	// A 4xx answer means AWS turned the request down. After a 5xx, a timeout or a
 	// dropped connection it may still happen.
+	status := 0 // of the answer, if one came
 	var answer interface{ HTTPStatusCode() int }
-	if errors.As(err, &answer) && answer.HTTPStatusCode() >= 400 && answer.HTTPStatusCode() < 500 {
+	if errors.As(err, &answer) {
+		status = answer.HTTPStatusCode()
+	}
+	switch {
+	case status >= 400 && status < 500:
 		return fmt.Errorf("AWS refused the failover: %w", err)
+	case status == 0 && err != nil && unsent(err):
+		return fmt.Errorf("the command was never sent: %w", err)
 	}
 	return nil
 }
 
+// unsent says whether a call that got no answer failed before any of it could
+// have left this computer.
+func unsent(err error) bool {
+	var network *net.OpError
+	if errors.As(err, &network) && network.Op == "dial" {
+		return true
+	}
+	// Otherwise it can only have arrived if it broke while it was being sent, or
+	// ran out of time. Anything else, such as a missing login, comes before that.
+	var sending interface{ ConnectionError() bool }
+	return !errors.As(err, &sending) && !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled)
+}
+
 // Proof waits until the server that takes writes is the other instance. The
 // database says so within seconds, while the RDS API can lag by minutes.
+//
+// AWS can also undo a failover before the cluster address has moved, and then
+// the other instance is never seen. The old writer restarting shows that one.
 func (f *failover) Proof(ctx context.Context) (string, error) {
+	writer := f.before.instance
 	started := time.Now()
-	var movedAt time.Time
+	var movedAt, restartedAt time.Time
 	note, stayed := "", false
 	err := waitFor(ctx, f.look, func(s sighting) bool {
-		moved := s.instance != f.writer
+		moved := s.instance != writer
+		how := restart(f.before, s)
 		switch {
-		case movedAt.IsZero() && moved:
-			movedAt = time.Now()
-			note = fmt.Sprintf("the writer moved from %s to %s", f.writer, s.instance)
-		case movedAt.IsZero():
-			// The old writer still takes writes. After long enough it's certain.
-			stayed = time.Since(started) >= neverHappened
-			return stayed
-		case !moved:
+		case !movedAt.IsZero() && !moved:
 			// It did fail over, and writers felt it, so this run counts.
-			note += fmt.Sprintf(", then went back to %s", f.writer)
+			note += fmt.Sprintf(", then went back to %s", writer)
 			return true
+		case !movedAt.IsZero():
+			return time.Since(movedAt) >= watchFor
+		case moved:
+			movedAt = time.Now()
+			note = fmt.Sprintf("the writer moved from %s to %s", writer, s.instance)
+			return false
+		case how != "":
+			// The database was away after our command, so this run counts even if
+			// the role never leaves. Watch a while, in case it's still about to.
+			if restartedAt.IsZero() {
+				restartedAt = time.Now()
+				note = fmt.Sprintf("%s on %s and it takes writes, so the old writer came back", how, writer)
+			}
+			return time.Since(restartedAt) >= watchFor
 		}
-		return time.Since(movedAt) >= watchFor
+		// The old writer still takes writes. After long enough it's certain.
+		stayed = time.Since(started) >= neverHappened
+		return stayed
 	})
 	switch {
 	case stayed:
-		return "", fmt.Errorf("%s still takes writes after %s, so the failover didn't happen%s", f.writer, neverHappened, f.events(ctx))
+		return "", fmt.Errorf("%s still takes writes after %s, so the failover didn't happen%s", writer, neverHappened, f.events(ctx))
 	case note == "":
 		return "", fmt.Errorf("the writer never moved: %w%s", err, f.events(ctx))
 	}
