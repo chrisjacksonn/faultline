@@ -130,14 +130,16 @@ func (g *Group) pause(ctx context.Context, d time.Duration) bool {
 
 func (g *Group) write(ctx context.Context, w int) {
 	s := g.run.Settings
-	every := time.Second * time.Duration(s.Writers) / time.Duration(s.Rate)
+	// Each writer gets a whole number of writes a second, and the gap between
+	// them is rounded up, so all of them together never go over Rate.
+	perSecond := time.Duration(s.Rate / s.Writers)
+	every := (time.Second + perSecond - 1) / perSecond
 	var (
-		conn  core.Session
-		dial  = dialer{w: w}
-		id    = core.Write{W: w, K: 1}
-		onKey int // writes sent to the current key
-		// Spread the writers out, so their writes don't all arrive together.
-		nextDue = time.Now().Add(every * time.Duration(w-1) / time.Duration(s.Writers))
+		conn    core.Session
+		dial    = dialer{w: w}
+		id      = core.Write{W: w, K: 1}
+		onKey   int       // writes sent to the current key
+		nextDue time.Time // zero until the first connection is there
 	)
 	defer func() {
 		if conn != nil {
@@ -151,6 +153,12 @@ func (g *Group) write(ctx context.Context, w int) {
 			if conn = g.connect(ctx, &dial); conn == nil {
 				return
 			}
+		}
+		// Spread the writers out, so their writes don't all arrive together.
+		// It counts from the first connection, because connecting to a real
+		// database takes longer than the gap between two writes.
+		if nextDue.IsZero() {
+			nextDue = time.Now().Add(every * time.Duration(w-1) / time.Duration(s.Writers))
 		}
 		if !g.pause(ctx, time.Until(nextDue)) {
 			return
