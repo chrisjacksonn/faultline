@@ -164,7 +164,15 @@ const (
 // deleted.
 const CleanupAfter = 4 * time.Hour
 
-// Lease moves the delete-after tag of one whole stack.
+// Lease is how long one whole stack may still live.
 type Lease interface {
+	// Left is the time until the cleanup deletes the stack.
+	Left(ctx context.Context) (time.Duration, error)
+
+	// Extend moves the delete-after tag of everything in the stack.
 	Extend(ctx context.Context, until time.Time) error
 }
+
+// MinLeft is how long a stack has to live for another crash to begin. If it's
+// deleted in the middle of a run, that looks like a database that never came back.
+const MinLeft = time.Hour
