@@ -15,7 +15,7 @@ import (
 )
 
 // run is the faultline run command.
-func (p Parts) run(ctx context.Context, args []string, stdout io.Writer) error {
+func (p Parts) run(ctx context.Context, args []string, stdout io.Writer) (err error) {
 	var b core.Batch
 	f := flag.NewFlagSet("faultline run", flag.ContinueOnError)
 	f.StringVar(&b.Target, "target", "fake", "which database")
@@ -24,6 +24,7 @@ func (p Parts) run(ctx context.Context, args []string, stdout io.Writer) error {
 	f.IntVar(&b.Copy, "copy", 0, "which one this is, if several with the same setup run side by side")
 	f.IntVar(&b.Count, "count", 1, "how many crashes")
 	out := f.String("out", "runs", "folder for the results and logs")
+	from := f.String("config", "", "how to reach the database: a JSON file, or ssm: and an encrypted parameter")
 	if err := f.Parse(args); err != nil {
 		return err
 	}
@@ -38,7 +39,13 @@ func (p Parts) run(ctx context.Context, args []string, stdout io.Writer) error {
 	if connect == nil {
 		return fmt.Errorf("there's no target called %q", b.Target)
 	}
-	target, injectors, err := connect(ctx, core.Config{Target: b.Target, Setup: b.Setup})
+	cfg, err := loadConfig(ctx, *from, b, p.params)
+	if err != nil {
+		return hideSecrets(err, nil) // AWS puts account numbers in its errors
+	}
+	secrets := secretsOf(cfg)
+	defer func() { err = hideSecrets(err, secrets) }()
+	target, injectors, err := connect(ctx, cfg)
 	if err != nil {
 		return err
 	}
@@ -61,7 +68,7 @@ func (p Parts) run(ctx context.Context, args []string, stdout io.Writer) error {
 		n := runs.next
 		res, err := RunOnce(ctx, Job{
 			Run: b.Run(n, version()), Target: target, Injector: injector,
-			LogPath: filepath.Join(runs.logs, b.RunID(n)+".jsonl"),
+			LogPath: filepath.Join(runs.logs, b.RunID(n)+".jsonl"), Secrets: secrets,
 		})
 		if err != nil {
 			return fmt.Errorf("%s: %w", b.RunID(n), err)

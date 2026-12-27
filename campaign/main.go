@@ -21,6 +21,8 @@ type Parts struct {
 	Targets  map[string]core.NewFunc
 	Lease    func(ctx context.Context, region, stack string) (core.Lease, error)
 	Commands map[string]Command // more subcommands, by name
+
+	params parameters // nil means the real SSM, and tests put a pretend one here
 }
 
 // Command is one subcommand. Run gets the arguments after its name.
