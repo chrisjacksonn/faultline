@@ -2,8 +2,8 @@ package eventlog
 
 import "testing"
 
-// Error messages in the shape AWS and the drivers write them, with made up names
-// and numbers.
+// Error messages in the shape AWS and the drivers write them, with made up names,
+// addresses, numbers and keys.
 var dirty = []struct{ in, want string }{
 	// Host names.
 	{
@@ -100,6 +100,12 @@ var harmless = []string{
 	"timed out",
 	"context deadline exceeded",
 	"the writer moved from instance 1 to instance 2",
+	"2 x db.t4g.medium in us-east-1",
+	"cache.m6g.large, valkey 9.0",
+	"Error 1129 (HY000): Host is blocked",
+	"ERROR: permission denied for function aurora_inject_crash (SQLSTATE 42501)",
+	"Promoting previous primary again",
+	"pg_postmaster_start_time() is 2027-01-02 15:04:05.123456+00",
 	"17.5.1.2",
 	"3.05.2.0",
 	"version 17.5.1.2",

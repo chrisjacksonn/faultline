@@ -14,11 +14,18 @@ func Scrub(s string) string
 
 - Survive the tool being killed at any moment. When `Append` returns nil, the whole line has been handed to the operating system with one system call. The worst a kill can do is leave a broken last line.
 - After the first error, write nothing more and return that error every time. A log with a hole in it is worse than one that stops.
-- Never overwrite a log that already exists.
+- Never overwrite a log that already exists, compressed or not.
 - Strip addresses and account numbers from every piece of text as the line is written, never afterwards. That means host names under `amazonaws.com`, `on.aws` and `api.aws`, IPv4 and IPv6 addresses, ARNs, 12 digit account numbers, organization IDs (`o-` and `p-`), access keys, and every secret passed to `Create`. AWS puts account numbers in its error messages, so `err` and `note` matter most.
 - Leave everything else alone. Keys, values, versions such as `17.5.1.2`, times and instance names like `instance 1` have to survive, because the checker reads some of them.
 - `Compress` leaves the original in place until the compressed copy is complete and on disk.
 - Keep up with 2,000 lines a second from 20 writers without slowing them down.
+
+## Choices worth knowing
+
+- A version such as `17.5.1.2` looks exactly like an IPv4 address. A private address or one with a port is always removed. Any other is kept only if it is the whole text, such as a setting's value, or comes right after a word like `version` or `PostgreSQL`.
+- A value that is exactly what the writer put in that key is never touched. A secret such as a user called `aurora` is part of the run's name, and changing the values would make every write look lost. For the same reason secrets aren't looked for in the run's ID, target and setup.
+- The start line is scrubbed by going through its JSON, so a field added to `core.RunInfo` later is covered too.
+- Bytes that aren't UTF-8 can't be written as JSON and become U+FFFD. A value like that is still not one that was sent, so the verdict is the same.
 
 ## How we'll know it works
 
@@ -26,3 +33,7 @@ func Scrub(s string) string
 - A file that takes half a line and then fails (a full disk) gives an error, no more lines, and a log that `core.ReadLog` reports as cut.
 - A table of real AWS error messages, with made up numbers, comes out clean, and a table of harmless text comes out unchanged.
 - Every line it writes reads back as the same record.
+
+## What only a real account can show
+
+- The error messages in the tests are written in the shape AWS and the drivers use, not copied from a real run. Read the raw logs of the first real runs by eye before publishing them, for anything private in a shape that isn't covered.
