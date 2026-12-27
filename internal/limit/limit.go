@@ -48,26 +48,29 @@ func (f *File) Use(now time.Time) error {
 }
 
 // Merge adds uses that were found somewhere else, such as in AWS's own records.
-// Ones within a minute of a use it already knows count as the same.
+// One that's less than a minute from a use it already knows is taken for that use.
+// Each known use can stand for only one of them, because two clusters can crash in
+// the same minute.
 func (f *File) Merge(found []time.Time) error {
 	return f.locked(func(used []time.Time) ([]time.Time, error) {
-		before := len(used)
+		slices.SortFunc(used, time.Time.Compare)
+		found = slices.SortedFunc(slices.Values(found), time.Time.Compare)
+		// Going through both in time order pairs up as many as can be paired, so
+		// getting the same list again adds nothing.
+		known, next := len(used), 0
 		for _, t := range found {
-			if !near(used[:before], t) {
+			// A use that's too old for this one is too old for the later ones too.
+			for next < known && t.Sub(used[next]) >= time.Minute {
+				next++
+			}
+			if next < known && used[next].Sub(t) < time.Minute {
+				next++
+			} else {
 				used = append(used, t.UTC())
 			}
 		}
 		return used, nil
 	})
-}
-
-func near(used []time.Time, t time.Time) bool {
-	for _, u := range used {
-		if u.Sub(t).Abs() < time.Minute {
-			return true
-		}
-	}
-	return false
 }
 
 func (f *File) room(used []time.Time, now time.Time) error {
@@ -82,46 +85,94 @@ func (f *File) room(used []time.Time, now time.Time) error {
 	}
 	slices.SortFunc(recent, time.Time.Compare)
 	free := recent[len(recent)-f.max].Add(f.window)
+	// The message has no fractions of a second, so round up, or it would name a
+	// time that's still too early.
+	free = free.Add(time.Second - time.Nanosecond).Truncate(time.Second)
 	return fmt.Errorf("%w: %d of %d in the last %s, the next one is allowed after %s",
 		core.ErrLimit, len(recent), f.max, f.window, free.UTC().Format(time.RFC3339))
 }
 
-// locked reads the file, calls change, and writes what it returns, unless that's
+// locked reads the file, calls change, and saves what it returns, unless that's
 // nil or an error. Nobody else can do the same in the meantime. A file that can't
 // be read is an error and never an empty count.
 func (f *File) locked(change func([]time.Time) ([]time.Time, error)) error {
-	if err := os.MkdirAll(filepath.Dir(f.path), 0o755); err != nil {
-		return err
-	}
-	lock, err := os.OpenFile(f.path+".lock", os.O_CREATE|os.O_RDWR, 0o644)
+	lock, err := f.lock()
 	if err != nil {
-		return err
+		return fmt.Errorf("locking %s: %w", f.path, err)
 	}
-	defer lock.Close()
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
-		return err
-	}
+	defer lock.Close() // which also unlocks it
 
-	var used []time.Time
-	data, err := os.ReadFile(f.path)
-	if err == nil {
-		err = json.Unmarshal(data, &used)
-	} else if errors.Is(err, fs.ErrNotExist) {
-		err = nil
-	}
+	used, err := f.read()
 	if err != nil {
-		return fmt.Errorf("reading how often the crash was used: %w", err)
+		return fmt.Errorf("reading how often the crash was used from %s: %w", f.path, err)
 	}
 	updated, err := change(used)
 	if err != nil || updated == nil {
 		return err
 	}
-	if data, err = json.MarshalIndent(updated, "", "  "); err != nil {
+	if err := f.save(updated); err != nil {
+		return fmt.Errorf("saving how often the crash was used in %s: %w", f.path, err)
+	}
+	return nil
+}
+
+// lock waits for the lock. It's on a file of its own, because saving puts a new
+// file in the place of the old one.
+func (f *File) lock() (*os.File, error) {
+	if err := os.MkdirAll(filepath.Dir(f.path), 0o755); err != nil {
+		return nil, err
+	}
+	lock, err := os.OpenFile(f.path+".lock", os.O_CREATE|os.O_RDWR, 0o644)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+		lock.Close()
+		return nil, err
+	}
+	return lock, nil
+}
+
+func (f *File) read() ([]time.Time, error) {
+	data, err := os.ReadFile(f.path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var used []time.Time
+	err = json.Unmarshal(data, &used)
+	return used, err
+}
+
+// save returns only once the new count is on the disk, because the crash is sent
+// right after it and the server could lose power.
+func (f *File) save(used []time.Time) error {
+	data, err := json.MarshalIndent(used, "", "  ")
+	if err != nil {
 		return err
 	}
-	tmp := f.path + ".new"
-	if err := os.WriteFile(tmp, append(data, '\n'), 0o644); err != nil {
+	tmp, err := os.Create(f.path + ".new")
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, f.path)
+	defer tmp.Close()
+	if _, err := tmp.Write(append(data, '\n')); err != nil {
+		return err
+	}
+	// Without this, the new name can reach the disk before what's in the file.
+	if err := tmp.Sync(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp.Name(), f.path); err != nil {
+		return err
+	}
+	// The new name is written in the folder, so that has to be flushed too.
+	dir, err := os.Open(filepath.Dir(f.path))
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	return dir.Sync()
 }
