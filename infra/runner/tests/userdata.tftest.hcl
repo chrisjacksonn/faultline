@@ -40,3 +40,22 @@ run "the_server_gets_its_scripts_and_no_secrets" {
     error_message = "EC2 takes 16 KB of user data at most."
   }
 }
+
+# The container tests put the files in place by hand, so only this one sees
+# whether the real server gets them.
+run "every_file_arrives_and_copying_starts" {
+  assert {
+    condition = alltrue([
+      for name in fileset(path.module, "server/*") : anytrue([
+        for f in yamldecode(aws_instance.runner.user_data).write_files :
+        basename(f.path) == basename(name) && f.content == file(name) && f.permissions == (startswith(f.content, "#!") ? "0755" : "0644")
+      ])
+    ])
+    error_message = "Every file in server/ has to end up on the server unchanged, and the scripts have to be executable."
+  }
+
+  assert {
+    condition     = contains(yamldecode(aws_instance.runner.user_data).runcmd, "systemctl enable --now faultline-sync.timer")
+    error_message = "Without the timer, a long batch leaves no logs in the bucket until it ends."
+  }
+}

@@ -41,6 +41,16 @@ run "only_the_runner_has_a_way_out" {
     condition     = aws_route_table_association.public.subnet_id == aws_subnet.public.id && !contains([for s in aws_subnet.db : s.id], aws_subnet.public.id)
     error_message = "Only the runner's subnet may have a route to the internet."
   }
+
+  assert {
+    condition = (
+      aws_vpc_security_group_ingress_rule.db_in.referenced_security_group_id == aws_security_group.runner.id &&
+      aws_vpc_security_group_ingress_rule.db_in.to_port == 5432 &&
+      aws_vpc_security_group_ingress_rule.db_in.cidr_ipv6 == null &&
+      aws_vpc_security_group_ingress_rule.db_in.prefix_list_id == null
+    )
+    error_message = "The runner is the only one that may reach the database, also over IPv6, and only on one port."
+  }
 }
 
 # infra/cleanup never touches the stack called cleanup, because that's its own. A

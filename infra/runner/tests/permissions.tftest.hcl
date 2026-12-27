@@ -46,3 +46,23 @@ run "the_server_may_do_its_job_and_nothing_else" {
     error_message = "The database's crash calls have to be allowed."
   }
 }
+
+# What a crash may call is checked in each database's folder.
+run "nothing_outside_this_stack" {
+  assert {
+    condition = alltrue(flatten([
+      for policy in [aws_iam_role_policy.runner.policy, aws_iam_role_policy.lease.policy] : [
+        for s in jsondecode(policy).Statement : [
+          for action in flatten([s.Action]) : anytrue([
+            can(regex("^arn:aws:s3:::faultline-test-logs(/|$)", s.Resource)),
+            s.Resource == "arn:aws:ssm:us-east-2:*:parameter/faultline/test/*",
+            try(s.Condition.StringEquals["aws:ResourceTag/stack"], "") == "test",
+            # AWS can't narrow these.
+            can(regex("^(ssm:UpdateInstanceInformation|ssmmessages:.+|ec2messages:.+|tag:GetResources|tag:TagResources|iam:List.+)$", action)),
+          ])
+        ]
+      ]
+    ]))
+    error_message = "Everything the server may do has to be limited to its own stack, except for the few calls that AWS can't narrow."
+  }
+}

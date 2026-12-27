@@ -42,6 +42,8 @@ func TestServer(t *testing.T) {
 	if want := "./logs/run-1.jsonl.gz\n./results/batch/run-1.json\n"; got != want {
 		t.Errorf("copied while the batch was running:\n%swant:\n%s", got, want)
 	}
+	// And there's a next round within a minute, because a batch can take hours.
+	s.waitFor(time.Minute, "systemctl list-timers faultline-sync.timer | grep -E 'UTC [0-9]+s left'")
 
 	// The end of a batch copies the rest, without waiting for the timer.
 	s.sh("systemctl stop faultline-sync.timer && touch /tmp/finish-main")

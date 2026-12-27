@@ -42,3 +42,37 @@ run "the_disk_and_interface_are_tagged" {
     error_message = "The network interface needs the same tags as everything else."
   }
 }
+
+run "session_manager_can_reach_it" {
+  command = plan
+
+  assert {
+    condition     = aws_instance.runner.associate_public_ip_address && aws_instance.runner.iam_instance_profile == aws_iam_instance_profile.runner.name
+    error_message = "Without a public address and its role, nobody can reach the server."
+  }
+}
+
+run "the_server_as_it_is_first_made" {
+  override_data {
+    target = data.aws_ssm_parameter.ami
+    values = { value = "ami-first" }
+  }
+
+  # An older server never runs a new script, because user data is for the first boot.
+  assert {
+    condition     = aws_instance.runner.user_data_replace_on_change
+    error_message = "A change in server/ needs a new server."
+  }
+}
+
+run "a_newer_image_leaves_it_alone" {
+  override_data {
+    target = data.aws_ssm_parameter.ami
+    values = { value = "ami-newer" }
+  }
+
+  assert {
+    condition     = nonsensitive(aws_instance.runner.ami) == "ami-first"
+    error_message = "Amazon publishes an image every few weeks, and that may not replace a server that's running a batch."
+  }
+}
