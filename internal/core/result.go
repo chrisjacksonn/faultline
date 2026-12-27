@@ -67,6 +67,7 @@ type Judged struct {
 	Worst      int64   `json:"worst"`                 // the longest downtime of any writer
 	Total      int64   `json:"total"`                 // the median writer's outages added up, if the database went away more than once
 	Writers    []int64 `json:"writers"`               // every writer's downtime, writer 1 first
+	Untouched  int     `json:"untouched"`             // writers with no unknown write after the crash command, which should be 0
 	LostWrites []Write `json:"lost_writes,omitempty"` // the first MaxLostWrites of them, in order
 }
 
@@ -109,6 +110,7 @@ type Row struct {
 	Lost      int       `json:"lost"`          // lost writes in the valid runs
 	LossyRuns int       `json:"lossy_runs"`    // valid runs that lost at least one write
 	Late      int       `json:"late"`          // late writes in the valid runs
+	Untouched int       `json:"untouched"`     // valid runs in which some writer never noticed the crash
 	Median    int64     `json:"median"`        // median of the runs' downtimes; Never if it falls on a stuck run
 	Worst     int64     `json:"worst"`         // longest downtime of any writer; Never if any run was stuck
 	Total     int64     `json:"total"`         // median of the runs' totals; Never if it falls on a stuck run
@@ -150,6 +152,9 @@ func Table(results []Result) []Row {
 			row.Late += r.Judged.Late
 			if r.Judged.Lost > 0 {
 				row.LossyRuns++
+			}
+			if r.Judged.Untouched > 0 {
+				row.Untouched++
 			}
 			row.Downtimes = append(row.Downtimes, r.Judged.Downtime)
 			totals[k] = append(totals[k], r.Judged.Total)

@@ -34,6 +34,7 @@ type Want struct {
 	Downtime   int64        `json:"downtime"`
 	Worst      int64        `json:"worst"`
 	Total      int64        `json:"total"`
+	Untouched  int          `json:"untouched"`
 	LostWrites []core.Write `json:"lost_writes"`
 	Missing    int          `json:"missing"`
 }
@@ -307,6 +308,21 @@ func Cases() []Case {
 			s.ok(510, 3, 1, 1)
 			s.send(9_500, 3, 1, 2)
 			s.ok(10_000, 3, 1, 2)
+		}},
+		{"untouched", "writer 2 never had an unknown write, so the crash didn't reach it", with(fine, func(w *Want) {
+			w.Unknown, w.Downtime, w.Total, w.Untouched = 2, 5490*ms, 4500*ms, 1
+		}), func(s *scene) {
+			// Its longest gap is 5.49 seconds, but there's no unknown write in it.
+			s.drop(func(r core.Record) bool { return r.W == 2 && r.N >= 3 })
+			s.send(14_990, 2, 2, 3)
+			s.ok(15_000, 2, 2, 3)
+			s.send(15_500, 2, 2, 4)
+			s.ok(15_510, 2, 2, 4)
+		}},
+		{"unknown-at-crash", "an unknown write at the very moment of the crash command isn't before it, and not after it either", with(fine, func(w *Want) { w.Untouched = 1 }), func(s *scene) {
+			s.drop(func(r core.Record) bool { return r.W == 2 && r.N == 3 })
+			s.send(9_600, 2, 1, 3)
+			s.unknown(10_000, 2, 1, 3)
 		}},
 		{"note", "lines with another e are skipped", fine, func(s *scene) {
 			s.at(12_000, core.Record{E: core.EvNote, W: 1, Err: "connection refused"})

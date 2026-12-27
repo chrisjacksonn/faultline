@@ -8,7 +8,7 @@ Faultline writes to a database, crashes it on purpose, and answers two questions
 2. Start 20 writers. Each has its own connection and its own keys, and sends at most 50 writes a second. It writes one key 5 times, with a new value each time, then moves on to a new key.
 3. After 10 seconds of clean writing, send the crash command, and keep writing.
 4. A write that fails or takes longer than 1 second is unknown. Its writer drops the connection, tries to open a new one every 0.1 seconds, and carries on with a new key. That way a late write can't land on top of a confirmed one.
-5. Stop writing once there's proof that the crash happened and every writer has gone 30 seconds without an unknown write. After 15 minutes, stop anyway. If some writer hasn't had a write confirmed for 30 seconds by then, the run is stuck.
+5. Stop writing once the crash is proven, every writer has noticed it, and they have all gone 30 seconds without an unknown write since. After 15 minutes, stop anyway. If some writer hasn't had a write confirmed for 30 seconds by then, the run is stuck.
 6. Read every key back. Wait until the standby is healthy again too, for at least 60 seconds and at most 15 minutes. Then read every key again, in case the failover undid itself. If a confirmed write is gone by then, read everything once more 60 seconds later, so that one stale answer can't look like a loss.
 7. Judge the log, save a small summary, and move the cleanup deadline of everything on AWS to 4 hours from now.
 
@@ -69,6 +69,8 @@ A newer write hides what became of the older ones on its key. So every key with 
 For each writer, line up the times of its `ok` lines and find the longest gap between two in a row that ends after the `crash` line. That's the writer's downtime. The crash's downtime is the median of its writers. With an even number of writers, that's the average of the middle two, rounded down. The longest one is reported next to it. A gap of about 20 milliseconds means nothing, because that's how far apart the writes are.
 
 A database can go away more than once. So for each writer, add up all gaps that end after the `crash` line and have an unknown write in them. The median of those totals is reported too.
+
+So is the number of writers without a single unknown write after the `crash` line. It should be 0, because a connection can't survive its server. If it isn't, the crash never reached them, or two servers were taking writes at once.
 
 ## Invalid runs and stuck runs
 

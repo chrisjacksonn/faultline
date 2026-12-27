@@ -307,6 +307,19 @@ func writing(sts []writer.Status, after int64) bool {
 	return true
 }
 
+// noticed says whether every writer has had an unknown write since the crash
+// command. A connection can't survive its server, so until then either the crash
+// hasn't reached them yet, whatever the proof says, or the old server is still
+// taking writes.
+func noticed(sts []writer.Status, sent int64) bool {
+	for _, st := range sts {
+		if st.LastUnknown < sent {
+			return false
+		}
+	}
+	return true
+}
+
 func (r *run) warmUp(ctx context.Context, g *writer.Group) error {
 	s := r.Run.Settings
 	for {
@@ -333,9 +346,9 @@ func (r *run) warmUp(ctx context.Context, g *writer.Group) error {
 	}
 }
 
-// crash sends the crash command, then waits until there's proof that it worked
-// and every writer has gone Settle without an unknown write. After GiveUp it's
-// enough that they're all writing. A database that hiccups now and then is back,
+// crash sends the crash command, then waits until there's proof that it worked,
+// every writer has noticed it, and they've all gone Settle without an unknown
+// write. After GiveUp it's enough that they're all writing. A database that hiccups now and then is back,
 // and calling it stuck would count as the longest downtime there is.
 func (r *run) crash(ctx context.Context, g *writer.Group, sent int64) error {
 	s := r.Run.Settings
@@ -375,7 +388,7 @@ func (r *run) crash(ctx context.Context, g *writer.Group, sent int64) error {
 		now := r.clock.Now()
 		late := now - sent - int64(s.GiveUp) // how far it is past the limit
 		switch {
-		case ok && proven > 0 && (now-max(since, proven) >= int64(s.Settle) || late >= 0):
+		case ok && proven > 0 && (late >= 0 || noticed(sts, sent) && now-max(since, proven) >= int64(s.Settle)):
 			return nil
 		case late < 0: // it still has time
 		case !writing(sts, now-int64(s.Settle)):

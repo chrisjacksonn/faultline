@@ -1,0 +1,16 @@
+{
+  "shows": "writer 2 never had an unknown write, so the crash didn't reach it",
+  "outcome": "valid",
+  "confirmed": 12,
+  "unknown": 2,
+  "keys": 6,
+  "lost": 0,
+  "lost_keys": 0,
+  "late": 0,
+  "downtime": 5490000000,
+  "worst": 7500000000,
+  "total": 4500000000,
+  "untouched": 1,
+  "lost_writes": null,
+  "missing": 0
+}

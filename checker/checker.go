@@ -80,6 +80,8 @@ type writer struct {
 	oks    []int64    // when each of its writes was confirmed
 	failed []bool     // whether an unknown write came just before each of oks
 	broken bool       // an unknown write came after the last of oks
+
+	trouble int64 // when its last unknown write failed, 0 if none did
 }
 
 type check struct {
@@ -178,7 +180,7 @@ func (c *check) result(r core.Record) {
 	k := c.keys[keyID{r.W, r.K}]
 	if r.E == core.EvUnknown {
 		k.closed = true
-		w.broken = true
+		w.broken, w.trouble = true, r.T
 		if c.unknown == 0 || r.T < c.unknown {
 			c.unknown = r.T
 		}
@@ -254,8 +256,15 @@ func (c *check) finish() (core.Result, []Verdict) {
 	downtimes, totals := make([]int64, len(c.writers)), make([]int64, len(c.writers))
 	for i := range downtimes {
 		w := c.writers[i+1]
-		if len(w.oks) == 0 || w.oks[0] >= c.crash[0] || w.oks[len(w.oks)-1] <= c.crash[0] || w.result != core.EvOK {
-			c.invalid("writer %d has no confirmed write before the crash command, or none after it, or stopped at an unknown one", i+1)
+		switch {
+		case len(w.oks) == 0 || w.oks[0] >= c.crash[0]:
+			c.invalid("writer %d has no confirmed write before the crash command", i+1)
+		case w.oks[len(w.oks)-1] <= c.crash[0]:
+			c.invalid("writer %d has no confirmed write after the crash command", i+1)
+		case w.result != core.EvOK:
+			c.invalid("the last write of writer %d is unknown, so nobody knows when it was back", i+1)
+		}
+		if c.reason != "" {
 			return c.unjudged(core.Invalid)
 		}
 		downtimes[i], totals[i] = w.downtime(c.crash[0])
@@ -354,6 +363,11 @@ func (w *writer) downtime(crash int64) (longest, total int64) {
 func (c *check) judge(downtimes, totals []int64) (core.Result, []Verdict) {
 	j := &core.Judged{Downtime: core.Median(downtimes), Worst: slices.Max(downtimes), Total: core.Median(totals), Writers: downtimes}
 	verdicts := make([]Verdict, 0, c.res.Sent)
+	for _, w := range c.writers {
+		if w.trouble <= c.crash[0] {
+			j.Untouched++
+		}
+	}
 	for id, k := range c.keys {
 		lost, least := false, k.found[c.last]
 		for _, n := range k.found {

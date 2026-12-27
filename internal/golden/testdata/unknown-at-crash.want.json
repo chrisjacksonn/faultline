@@ -1,0 +1,16 @@
+{
+  "shows": "an unknown write at the very moment of the crash command isn't before it, and not after it either",
+  "outcome": "valid",
+  "confirmed": 12,
+  "unknown": 3,
+  "keys": 6,
+  "lost": 0,
+  "lost_keys": 0,
+  "late": 0,
+  "downtime": 5500000000,
+  "worst": 7500000000,
+  "total": 5500000000,
+  "untouched": 1,
+  "lost_writes": null,
+  "missing": 0
+}

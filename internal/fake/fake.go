@@ -39,7 +39,7 @@ var Setups = map[string]Faults{
 }
 
 const (
-	latency   = time.Millisecond       // how long a write takes
+	latency   = time.Millisecond       // how long a write or the crash command takes
 	landAfter = 50 * time.Millisecond  // how long after recovery a delayed write lands
 	undoAfter = 100 * time.Millisecond // how long after the last read back the old server returns
 )
@@ -355,6 +355,7 @@ func (in *injector) Prepare(context.Context) error {
 }
 
 func (in *injector) Fire(context.Context) error {
+	time.Sleep(latency)
 	in.db.crash()
 	return nil
 }

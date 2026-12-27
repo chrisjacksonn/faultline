@@ -10,6 +10,7 @@
   "downtime": 5500000000,
   "worst": 7500000000,
   "total": 5500000000,
+  "untouched": 0,
   "lost_writes": null,
   "missing": 0
 }

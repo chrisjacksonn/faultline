@@ -206,7 +206,7 @@ func TestUnknown(t *testing.T) {
 				took <- time.Since(start)
 			}()
 			time.Sleep(latency / 2)
-			u.crash()
+			u.db.crash() // at once, because the command would take longer than the write
 			if <-took >= time.Second {
 				slow++
 			} else {

@@ -32,7 +32,7 @@ func TestGolden(t *testing.T) {
 			}
 			j := res.Judged
 			got := golden.Want{Outcome: res.Outcome, Confirmed: res.Confirmed, Unknown: res.Unknown, Keys: res.Keys, Lost: j.Lost,
-				LostKeys: j.LostKeys, Late: j.Late, Downtime: j.Downtime, Worst: j.Worst, Total: j.Total, LostWrites: j.LostWrites}
+				LostKeys: j.LostKeys, Late: j.Late, Downtime: j.Downtime, Worst: j.Worst, Total: j.Total, Untouched: j.Untouched, LostWrites: j.LostWrites}
 			if !reflect.DeepEqual(got, c.Want) {
 				t.Errorf("%s:\n got %+v\nwant %+v", c.Shows, got, c.Want)
 			}
