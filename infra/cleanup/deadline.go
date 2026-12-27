@@ -46,12 +46,22 @@ func (s stack) expired(now time.Time) bool {
 	return s.mistake == "" && !s.deadline.IsZero() && now.Sub(s.deadline) > grace
 }
 
-// deletable is what may be deleted now. A thing without a deadline of its own
-// is never deleted, even in a stack whose time is up.
+// inGrace says that the deadline has passed, but not by long enough yet.
+func (s stack) inGrace(now time.Time) bool {
+	return s.mistake == "" && !s.deadline.IsZero() && now.After(s.deadline) && !s.expired(now)
+}
+
+// deletable is what may be deleted now.
 func (s stack) deletable(now time.Time) []resource {
 	if !s.expired(now) {
 		return nil
 	}
+	return s.withDeadline()
+}
+
+// withDeadline is what goes when the stack's time is up. A thing without a
+// deadline of its own is never deleted.
+func (s stack) withDeadline() []resource {
 	var out []resource
 	for _, r := range s.resources {
 		if _, ok := r.tags[core.TagDeleteAfter]; ok {
@@ -102,6 +112,10 @@ func latestDeadline(resources []resource, now time.Time) (latest time.Time, mist
 		switch {
 		case err != nil:
 			return time.Time{}, fmt.Sprintf("%s has a %s that can't be read: %q", r, core.TagDeleteAfter, value)
+		// What Go writes for a time that was never set. It would also look like
+		// no deadline at all further on.
+		case t.IsZero():
+			return time.Time{}, fmt.Sprintf("%s has an empty %s: %s", r, core.TagDeleteAfter, value)
 		case t.After(now.Add(maxAhead)):
 			return time.Time{}, fmt.Sprintf("%s has a %s more than a day away: %s", r, core.TagDeleteAfter, value)
 		}

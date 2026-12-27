@@ -15,6 +15,11 @@ mock_provider "aws" {
 
 mock_provider "archive" {}
 
+override_data {
+  target = data.aws_region.current
+  values = { region = "us-east-2" }
+}
+
 run "runs_every_15_minutes_and_keeps_a_week_of_logs" {
   assert {
     condition     = aws_cloudwatch_event_rule.schedule.schedule_expression == "rate(15 minutes)"
@@ -127,5 +132,86 @@ run "the_lambda_can_do_its_work" {
   assert {
     condition     = aws_lambda_function.cleanup.timeout >= 120
     error_message = "A pass makes at least one call for everything there is, and AWS slows them down."
+  }
+}
+
+# The runs above say what the Lambda must not do, and a policy that allows
+# nothing passes all of those. Then every forgotten database stays.
+run "may_delete_everything_that_is_ours" {
+  assert {
+    condition = alltrue([
+      for a in local.delete_actions : anytrue([
+        for s in local.policy.Statement :
+        s.Effect == "Allow" && contains(flatten([s.Action]), a) && contains(flatten([s.Resource]), "*") &&
+        jsonencode(try(s.Condition, null)) == jsonencode({
+          StringEquals = { "aws:ResourceTag/project" = "faultline" }
+          Null         = { "aws:ResourceTag/delete-after" = "false" }
+        })
+      ])
+    ])
+    error_message = "A delete isn't allowed on our own things."
+  }
+  # S3 ignores the tags of a bucket, so a condition on them refuses everything.
+  assert {
+    condition = alltrue([
+      for a, arn in {
+        "s3:ListBucketVersions"  = "arn:aws:s3:::faultline-aurora-logs"
+        "s3:DeleteObject"        = "arn:aws:s3:::faultline-aurora-logs/runs/main/logs/1.jsonl.gz"
+        "s3:DeleteObjectVersion" = "arn:aws:s3:::faultline-aurora-logs/runs/main/logs/1.jsonl.gz"
+        "s3:DeleteBucket"        = "arn:aws:s3:::faultline-aurora-logs"
+        } : anytrue([
+          for s in local.policy.Statement :
+          s.Effect == "Allow" && contains(flatten([s.Action]), a) && try(s.Condition, null) == null &&
+          anytrue([for r in flatten([s.Resource]) : can(regex("^${replace(r, "*", ".*")}$", arn))])
+      ])
+    ])
+    error_message = "A bucket of ours can't be emptied and deleted."
+  }
+  assert {
+    condition = alltrue([
+      for a in distinct(flatten(local.policy.Statement[*].Action)) : anytrue([
+        for s in local.policy.Statement :
+        s.Effect == "Allow" && contains(flatten([s.Action]), a) && contains(flatten([s.Resource]), "*") && try(s.Condition, null) == null
+      ])
+      if can(regex("^(ec2|iam|tag):(Describe|Get|List)", a))
+    ])
+    error_message = "The Lambda can't see what there is, and it deletes nothing from half a list."
+  }
+  assert {
+    condition = alltrue([
+      for s in local.policy.Statement :
+      jsonencode(try(s.Condition, null)) == jsonencode({ StringEquals = { "aws:ResourceTag/stack" = "cleanup" } }) if s.Effect != "Allow"
+    ])
+    error_message = "More is denied than touching the cleanup itself."
+  }
+  # The log group that Lambda writes to has its name from the function.
+  assert {
+    condition = (
+      aws_cloudwatch_log_group.lambda.name == "/aws/lambda/${aws_lambda_function.cleanup.function_name}" &&
+      anytrue([
+        for s in local.policy.Statement :
+        s.Effect == "Allow" && contains(flatten([s.Action]), "logs:PutLogEvents") && contains(flatten([s.Resource]), "${aws_cloudwatch_log_group.lambda.arn}:*")
+      ])
+    )
+    error_message = "What the Lambda says ends up nowhere, or in a log that's kept forever."
+  }
+}
+
+# Starting a database makes it cost money again, so only one that's about to be
+# deleted may be started.
+run "only_starts_what_it_may_delete" {
+  assert {
+    condition = [
+      for s in local.policy.Statement : jsonencode(try(s.Condition, null))
+      if contains(flatten([s.Action]), "rds:StartDBCluster")
+    ] == [jsonencode(local.ours)]
+    error_message = "A stopped cluster has to be started to be deleted, and nothing else may be."
+  }
+}
+
+run "can_be_put_up_in_more_than_one_region" {
+  assert {
+    condition     = aws_iam_role.cleanup.name == "faultline-cleanup-us-east-2"
+    error_message = "Role names are shared by all regions, so this one has to say which region it's for."
   }
 }

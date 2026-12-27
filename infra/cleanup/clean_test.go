@@ -10,7 +10,10 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/iam"
+	"github.com/aws/aws-sdk-go-v2/service/rds"
+	tagging "github.com/aws/aws-sdk-go-v2/service/resourcegroupstaggingapi"
 )
 
 // make puts a thing of one kind in a stack, with the ARN AWS would give it.
@@ -391,4 +394,105 @@ func (g goingIAM) ListRoles(ctx context.Context, in *iam.ListRolesInput, _ ...fu
 
 func (g goingIAM) ListInstanceProfiles(ctx context.Context, in *iam.ListInstanceProfilesInput, _ ...func(*iam.Options)) (*iam.ListInstanceProfilesOutput, error) {
 	return g.before.ListInstanceProfiles(ctx, in)
+}
+
+// slowIAM takes its time over the tags of one instance profile.
+type slowIAM struct {
+	iamAPI
+	profile string
+	wait    func()
+}
+
+func (s slowIAM) ListInstanceProfileTags(ctx context.Context, in *iam.ListInstanceProfileTagsInput, _ ...func(*iam.Options)) (*iam.ListInstanceProfileTagsOutput, error) {
+	if aws.ToString(in.InstanceProfileName) == s.profile {
+		s.wait()
+	}
+	return s.iamAPI.ListInstanceProfileTags(ctx, in)
+}
+
+// A list says how things were when it was read. If the laptop goes to sleep
+// halfway through one, a batch on AWS goes on moving its deadline, and on waking
+// up the one in the list looks hours old.
+func TestADeadlineThatMovesWhileTheListIsRead(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := &fake{}
+		for _, stack := range []string{"aurora", "mysql"} {
+			f.make("rds:db", "faultline-"+stack, stack, from(4*time.Hour))
+			f.make("iam:role", "faultline-"+stack+"-runner", stack, from(4*time.Hour))
+			f.make("iam:instance-profile", "faultline-"+stack+"-runner", stack, from(4*time.Hour))
+		}
+		c := f.clients()
+		// By then everything in the aurora stack has been read.
+		c.iam = slowIAM{c.iam, "faultline-mysql-runner", func() {
+			for range 5 {
+				time.Sleep(time.Hour)
+				if err := extend(f, 4*time.Hour); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}}
+		if _, err := deleteExpired(t.Context(), c, t.Output()); err != nil {
+			t.Error(err)
+		}
+		if f.find("rds:db", "faultline-aurora") == nil {
+			t.Error("deleted a database that a batch is running on, with 4 hours left")
+		}
+	})
+}
+
+// silentRDS never answers about one database.
+type silentRDS struct {
+	rdsAPI
+	id string
+}
+
+func (s silentRDS) DeleteDBInstance(ctx context.Context, in *rds.DeleteDBInstanceInput, _ ...func(*rds.Options)) (*rds.DeleteDBInstanceOutput, error) {
+	if aws.ToString(in.DBInstanceIdentifier) == s.id {
+		<-ctx.Done()
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	return s.rdsAPI.DeleteDBInstance(ctx, in)
+}
+
+// The SDK waits for an answer as long as it's allowed to. The Lambda has 5 minutes,
+// so if nothing limits one call, the one that hangs uses up every run, and what
+// comes after it is never asked for.
+func TestACallWithoutAnAnswerDoesNotStopTheRest(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := &fake{}
+		f.make("rds:db", "silent", "mysql", from(-time.Hour))
+		f.make("rds:db", "costs-money", "mysql", from(-time.Hour))
+		c := f.clients()
+		c.rds = silentRDS{c.rds, "silent"}
+		for range 8 { // two hours of runs
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
+			deleteExpired(ctx, c, t.Output())
+			cancel()
+			time.Sleep(10 * time.Minute)
+		}
+		if f.find("rds:db", "costs-money") != nil {
+			t.Error("two hours later the second database is still there, because of the first")
+		}
+	})
+}
+
+// silentTagging never answers.
+type silentTagging struct{ taggingAPI }
+
+func (silentTagging) GetResources(ctx context.Context, _ *tagging.GetResourcesInput, _ ...func(*tagging.Options)) (*tagging.GetResourcesOutput, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+// On the laptop nothing else ends the wait, and sweep would hang.
+func TestAListWithoutAnAnswerEnds(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := (&fake{}).clients()
+		c.tagging = silentTagging{c.tagging}
+		if _, err := deleteExpired(t.Context(), c, t.Output()); err == nil || !strings.Contains(err.Error(), "deadline exceeded") {
+			t.Errorf("got %v", err)
+		}
+	})
 }

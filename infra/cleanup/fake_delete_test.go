@@ -19,6 +19,11 @@ func (f fakeRDS) DeleteDBCluster(_ context.Context, in *rds.DeleteDBClusterInput
 	return &rds.DeleteDBClusterOutput{}, f.remove("DeleteDBCluster", "rds:cluster", aws.ToString(in.DBClusterIdentifier))
 }
 
+// Nothing here is stopped, so there's nothing to start.
+func (f fakeRDS) StartDBCluster(context.Context, *rds.StartDBClusterInput, ...func(*rds.Options)) (*rds.StartDBClusterOutput, error) {
+	return nil, apiError("InvalidDBClusterStateFault")
+}
+
 func (f fakeRDS) DeleteDBSnapshot(_ context.Context, in *rds.DeleteDBSnapshotInput, _ ...func(*rds.Options)) (*rds.DeleteDBSnapshotOutput, error) {
 	return &rds.DeleteDBSnapshotOutput{}, f.remove("DeleteDBSnapshot", "rds:snapshot", aws.ToString(in.DBSnapshotIdentifier))
 }

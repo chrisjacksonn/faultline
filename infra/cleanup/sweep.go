@@ -26,11 +26,11 @@ var errExpired = errors.New("something is past its deadline: faultline sweep --d
 // sweep lists everything that's ours and, only if it's asked to, deletes what
 // is past its deadline.
 func sweep(ctx context.Context, c *clients, remove bool, out io.Writer) error {
-	all, err := c.list(ctx)
+	all, now, err := c.listAsOf(ctx)
 	if err != nil {
 		return scrubbed(err)
 	}
-	expired, mistakes := report(out, all, time.Now())
+	expired, mistakes := report(out, all, now)
 	if !remove {
 		if expired {
 			mistakes = append(mistakes, errExpired)
@@ -40,7 +40,9 @@ func sweep(ctx context.Context, c *clients, remove bool, out io.Writer) error {
 
 	giveUp := time.Now().Add(patience)
 	for {
-		left, err := deleteExpired(ctx, c, out)
+		left, soon, err := deletePass(ctx, c, out)
+		// What gets its 10 minutes is waited for too: it's still costing money.
+		left += soon
 		if left == 0 {
 			if err == nil {
 				fmt.Fprintln(out, "Nothing past its deadline is left.")

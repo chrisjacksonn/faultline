@@ -271,6 +271,26 @@ func TestExtendWorksWhileAnotherGroupRecovers(t *testing.T) {
 	})
 }
 
+// The other way round: a batch on the first group ends a crash while the batch on
+// the second one is warming up for its own. A new tag makes a group "modifying", and
+// until that's over AWS refuses to crash it, so that run is invalid. The rest of the
+// stack can carry the deadline just as well.
+func TestExtendDoesNotGetInTheWayOfAnotherBatch(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		busy := map[string]time.Time{}
+		l := caches(busy, "faultline-one", "faultline-two")
+		if err := afterACrash(t, l); err != nil {
+			t.Fatal(err)
+		}
+		if left, err := l.Left(t.Context()); left < core.CleanupAfter-10*time.Minute {
+			t.Errorf("only %s left, %v", left, err)
+		}
+		if wait := time.Until(busy["faultline-two"]); wait > 0 {
+			t.Errorf("AWS refuses to crash the second group for the next %s", wait)
+		}
+	})
+}
+
 // ownWords refuses some things with the code and the message of the service that
 // had them, as the tagging API does.
 type ownWords struct {
@@ -305,6 +325,16 @@ func TestExtendSkipsWhatIsGone(t *testing.T) {
 			"ResourceNotFoundException", "The specified log group does not exist."},
 		"a bucket": {arn + "s3:::faultline-old-logs",
 			"NoSuchBucket", "The specified bucket does not exist"},
+		// Taking a cluster off the ElastiCache list deletes its parameter. Systems
+		// Manager has no "not found" for tags, only this.
+		// https://docs.aws.amazon.com/systems-manager/latest/APIReference/API_AddTagsToResource.html
+		"a parameter": {arn + "ssm:us-east-1:123456789012:parameter/faultline/elasticache/redis-a",
+			"InvalidResourceId", "The resource ID isn't valid. Verify that you entered the correct ID and try again."},
+		// The runner may only tag what has its stack's tag, and what's gone has no tags.
+		// Karpenter has a policy like that, and EC2 told it that it wasn't authorized to
+		// end servers that were gone: https://github.com/aws/karpenter-provider-aws/pull/2253
+		"a disk, when the policy goes by tags": {arn + "ec2:us-east-1:123456789012:volume/vol-0123456789abcdef0",
+			"UnauthorizedOperation", "You are not authorized to perform this operation."},
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -425,6 +455,99 @@ func TestADeadlineThatShowsUpLateStillCounts(t *testing.T) {
 		}
 		if len(f.calls) > 0 {
 			t.Errorf("the stack has almost 4 hours left, and yet: %q", f.calls)
+		}
+	})
+}
+
+// The stack lives as long as the latest deadline in it, so one thing that moved is
+// enough, and nothing that moved is never enough. A role has a call of its own.
+func TestExtendWhenHardlyAnythingMoves(t *testing.T) {
+	refused := func(code, message string) taggingtypes.FailureInfo {
+		return taggingtypes.FailureInfo{ErrorCode: taggingtypes.ErrorCode(code), ErrorMessage: aws.String(message), StatusCode: 400}
+	}
+	busy := refused("InvalidDBClusterStateFault", "The cluster is being modified.")
+	gone := apiError("NoSuchEntity")
+	for name, c := range map[string]struct {
+		role    error // what AWS says about the role
+		cluster taggingtypes.FailureInfo
+		fine    bool
+	}{
+		"only the role, the cluster is busy":           {cluster: busy, fine: true},
+		"only the role, and only the message says why": {cluster: refused("InvalidParameterException", "Cluster not in available state to perform tagging operations."), fine: true},
+		"nothing, all of it is gone":                   {role: gone, cluster: refused("DBClusterNotFoundFault", "")},
+		"nothing, what isn't gone is busy":             {role: gone, cluster: busy},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := &fake{}
+				if c.role != nil {
+					f.fail = map[string][]error{"TagRole": {c.role}}
+				}
+				f.make("iam:role", "faultline-aurora-runner", "aurora", from(time.Hour))
+				cluster := f.make("rds:cluster", "faultline-aurora", "aurora", from(time.Hour))
+				clients := f.clients()
+				clients.tagging = ownWords{clients.tagging, map[string]taggingtypes.FailureInfo{cluster.arn: c.cluster}}
+				l := &lease{clients: clients, stack: "aurora"}
+				if err := l.Extend(t.Context(), time.Now().Add(4*time.Hour)); (err == nil) != c.fine {
+					t.Errorf("got %v, and the deadlines are %v", err, deadlines(f))
+				}
+			})
+		})
+	}
+}
+
+// Two batches on one stack can finish in the same second.
+func TestExtendTwiceToTheSameTime(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := &fake{}
+		aStack(f, from(time.Hour))
+		for range 2 {
+			if err := extend(f, 4*time.Hour); err != nil {
+				t.Errorf("the deadline is where it has to be, and yet: %v", err)
+			}
+		}
+	})
+}
+
+// askedTags writes down what it was asked to tag.
+type askedTags struct {
+	taggingAPI
+	asked *[]string
+}
+
+func (a askedTags) TagResources(ctx context.Context, in *tagging.TagResourcesInput, _ ...func(*tagging.Options)) (*tagging.TagResourcesOutput, error) {
+	*a.asked = append(*a.asked, in.ResourceARNList...)
+	return a.taggingAPI.TagResources(ctx, in)
+}
+
+// A node that's refused for being busy is no error any more, so nothing else
+// would say that the nodes are tagged one by one again.
+func TestExtendNeverTagsTheNodesOfAGroup(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l := caches(map[string]time.Time{}, "faultline-main")
+		var asked []string
+		l.clients.tagging = askedTags{l.clients.tagging, &asked}
+		if err := l.Extend(t.Context(), time.Now().Add(4*time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		for _, arn := range asked {
+			if parseARN(arn).kind == "elasticache:cluster" {
+				t.Errorf("tagged the node %s", arn)
+			}
+		}
+	})
+}
+
+// Leaving the groups alone only works if something else can carry the deadline.
+func TestExtendTagsAGroupWhenThereIsNothingElse(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := &fake{}
+		group := f.make("elasticache:replicationgroup", "faultline-one", "aurora", from(time.Hour))
+		if err := extend(f, 4*time.Hour); err != nil {
+			t.Fatal(err)
+		}
+		if got := group.tags["delete-after"]; got != from(4*time.Hour) {
+			t.Errorf("the group's deadline is %s", got)
 		}
 	})
 }

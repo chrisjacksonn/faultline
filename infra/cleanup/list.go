@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	awsmiddleware "github.com/aws/aws-sdk-go-v2/aws/middleware"
 	"github.com/aws/aws-sdk-go-v2/service/iam"
 	iamtypes "github.com/aws/aws-sdk-go-v2/service/iam/types"
 	tagging "github.com/aws/aws-sdk-go-v2/service/resourcegroupstaggingapi"
@@ -15,34 +17,54 @@ import (
 	"github.com/chrisjacksonn/faultline/internal/core"
 )
 
+// listTimeout is for all the calls of one list together.
+const listTimeout = 2 * time.Minute
+
 // list returns everything tagged project=faultline. It returns all of it or an
 // error: a deadline worked out from half a list could be too early.
 func (c *clients) list(ctx context.Context) ([]resource, error) {
-	tagged, err := c.listTagged(ctx)
+	all, _, err := c.listAsOf(ctx)
+	return all, err
+}
+
+// listAsOf is list, and says when that was how things were. Deadlines have to be
+// compared with that time, not with a later one: they can have moved since, for
+// one if the laptop slept halfway through the list.
+func (c *clients) listAsOf(ctx context.Context) ([]resource, time.Time, error) {
+	// Nor may a list wait for ever.
+	ctx, cancel := context.WithTimeout(ctx, listTimeout)
+	defer cancel()
+	tagged, asOf, err := c.listTagged(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("listing tagged resources: %w", err)
+		return nil, asOf, fmt.Errorf("listing tagged resources: %w", err)
 	}
 	// The tagging service doesn't list IAM roles and instance profiles.
 	roles, err := c.listRoles(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("listing IAM roles: %w", err)
+		return nil, asOf, fmt.Errorf("listing IAM roles: %w", err)
 	}
 	profiles, err := c.listProfiles(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("listing instance profiles: %w", err)
+		return nil, asOf, fmt.Errorf("listing instance profiles: %w", err)
 	}
-	return append(append(tagged, roles...), profiles...), nil
+	return append(append(tagged, roles...), profiles...), asOf, nil
 }
 
-func (c *clients) listTagged(ctx context.Context) ([]resource, error) {
+func (c *clients) listTagged(ctx context.Context) ([]resource, time.Time, error) {
 	pages := tagging.NewGetResourcesPaginator(c.tagging, &tagging.GetResourcesInput{
 		TagFilters: []taggingtypes.TagFilter{{Key: aws.String(core.TagProject), Values: []string{core.ProjectName}}},
 	})
 	var out []resource
-	for pages.HasMorePages() {
+	asOf := time.Now()
+	for first := true; pages.HasMorePages(); first = false {
 		page, err := pages.NextPage(ctx)
 		if err != nil {
-			return nil, err
+			return nil, asOf, err
+		}
+		// AWS's clock, if the answer has it. A laptop's can be hours off, and
+		// nobody notices, because the SDK corrects its own signatures.
+		if t, ok := awsmiddleware.GetServerTime(page.ResultMetadata); ok && first {
+			asOf = t
 		}
 		for _, m := range page.ResourceTagMappingList {
 			r := parseARN(aws.ToString(m.ResourceARN))
@@ -58,7 +80,7 @@ func (c *clients) listTagged(ctx context.Context) ([]resource, error) {
 			out = append(out, r)
 		}
 	}
-	return out, nil
+	return out, asOf, nil
 }
 
 func (c *clients) listRoles(ctx context.Context) ([]resource, error) {

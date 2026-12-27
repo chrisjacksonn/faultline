@@ -2,6 +2,7 @@ package cleanup
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -50,6 +51,15 @@ var kinds = map[string]kind{
 	}},
 	"rds:cluster": {orderClusters, func(c *clients, ctx context.Context, r resource) error {
 		_, err := c.rds.DeleteDBCluster(ctx, &rds.DeleteDBClusterInput{DBClusterIdentifier: aws.String(r.id), SkipFinalSnapshot: aws.Bool(true)})
+		if wrongState(err) {
+			// AWS deletes neither a stopped cluster nor its instances before it's
+			// started, so start it and let a later pass delete them. A cluster
+			// that isn't stopped refuses that the same way, which changes nothing.
+			_, startErr := c.rds.StartDBCluster(ctx, &rds.StartDBClusterInput{DBClusterIdentifier: aws.String(r.id)})
+			if startErr != nil && !wrongState(startErr) {
+				return fmt.Errorf("%w, and it can't be started: %w", err, startErr)
+			}
+		}
 		return err
 	}},
 	"rds:snapshot": {orderSnapshots, func(c *clients, ctx context.Context, r resource) error {
@@ -113,6 +123,12 @@ var kinds = map[string]kind{
 		_, err := c.memorydb.DeleteParameterGroup(ctx, &memorydb.DeleteParameterGroupInput{ParameterGroupName: aws.String(r.id)})
 		return err
 	}},
+}
+
+// wrongState says that a cluster won't do something in the state it's in.
+func wrongState(err error) bool {
+	var api interface{ ErrorCode() string }
+	return errors.As(err, &api) && api.ErrorCode() == "InvalidDBClusterStateFault"
 }
 
 // errGone is for the few things that AWS doesn't answer "not found" about.

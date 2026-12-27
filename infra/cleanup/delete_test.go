@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"io"
 	"slices"
 	"strings"
 	"testing"
@@ -97,6 +98,51 @@ func TestADeletedDatabaseLeavesNothingBehind(t *testing.T) {
 			if !slices.ContainsFunc(f.calls, func(c string) bool { return strings.HasPrefix(c, call+" ") }) {
 				t.Errorf("never called %s, so this test checked nothing", call)
 			}
+		}
+	})
+}
+
+// stoppedRDS has a cluster that was stopped. AWS says about Aurora and DocumentDB
+// that neither the cluster nor its instances can be deleted before it's started:
+// https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-cluster-stop-start.html
+type stoppedRDS struct {
+	rdsAPI
+	stopped *bool
+}
+
+func (s stoppedRDS) DeleteDBInstance(ctx context.Context, in *rds.DeleteDBInstanceInput, _ ...func(*rds.Options)) (*rds.DeleteDBInstanceOutput, error) {
+	if *s.stopped {
+		return nil, apiError("InvalidDBClusterStateFault")
+	}
+	return s.rdsAPI.DeleteDBInstance(ctx, in)
+}
+
+func (s stoppedRDS) DeleteDBCluster(ctx context.Context, in *rds.DeleteDBClusterInput, _ ...func(*rds.Options)) (*rds.DeleteDBClusterOutput, error) {
+	if *s.stopped {
+		return nil, apiError("InvalidDBClusterStateFault")
+	}
+	return s.rdsAPI.DeleteDBCluster(ctx, in)
+}
+
+func (s stoppedRDS) StartDBCluster(context.Context, *rds.StartDBClusterInput, ...func(*rds.Options)) (*rds.StartDBClusterOutput, error) {
+	*s.stopped = false
+	return &rds.StartDBClusterOutput{}, nil
+}
+
+// At the spend limit AWS stops the databases. Once the limit is raised, the laptop
+// has to do the whole job, and that includes a cluster that's still stopped. After 7
+// days AWS starts it by itself, and then it costs money again.
+func TestSweepDeletesAStoppedCluster(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := &fake{}
+		past, stopped := from(-72*time.Hour), true
+		f.make("rds:cluster", "faultline-aurora", "aurora", past)
+		f.make("rds:db", "faultline-aurora-1", "aurora", past)
+		f.make("rds:db", "faultline-aurora-2", "aurora", past)
+		c := f.clients()
+		c.rds = stoppedRDS{c.rds, &stopped}
+		if err := sweep(t.Context(), c, true, io.Discard); err != nil || len(f.things) > 0 {
+			t.Errorf("%d things are left: %v", len(f.things), err)
 		}
 	})
 }

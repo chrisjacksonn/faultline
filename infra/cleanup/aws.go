@@ -44,6 +44,7 @@ type iamAPI interface {
 
 type rdsAPI interface {
 	DeleteDBInstance(context.Context, *rds.DeleteDBInstanceInput, ...func(*rds.Options)) (*rds.DeleteDBInstanceOutput, error)
+	StartDBCluster(context.Context, *rds.StartDBClusterInput, ...func(*rds.Options)) (*rds.StartDBClusterOutput, error)
 	DeleteDBCluster(context.Context, *rds.DeleteDBClusterInput, ...func(*rds.Options)) (*rds.DeleteDBClusterOutput, error)
 	DeleteDBSnapshot(context.Context, *rds.DeleteDBSnapshotInput, ...func(*rds.Options)) (*rds.DeleteDBSnapshotOutput, error)
 	DeleteDBClusterSnapshot(context.Context, *rds.DeleteDBClusterSnapshotInput, ...func(*rds.Options)) (*rds.DeleteDBClusterSnapshotOutput, error)
@@ -97,6 +98,8 @@ type fisAPI interface {
 }
 
 type clients struct {
+	region string
+
 	tagging taggingAPI
 	iam     iamAPI
 
@@ -123,6 +126,8 @@ func newClients(ctx context.Context, region string) (*clients, error) {
 		return nil, fmt.Errorf("no AWS region is set, try AWS_REGION")
 	}
 	return &clients{
+		region: cfg.Region,
+
 		tagging: tagging.NewFromConfig(cfg),
 		iam:     iam.NewFromConfig(cfg),
 

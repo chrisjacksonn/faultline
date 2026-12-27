@@ -89,3 +89,31 @@ func TestWhatMayBeDeleted(t *testing.T) {
 		}
 	}
 }
+
+// A second stack of one database has almost the same name. Neither may live or go
+// because of the other.
+func TestStacksWithAlmostTheSameName(t *testing.T) {
+	for _, other := range []string{"aurora-2", "aurora2", "Aurora", "aurora ", "auror"} {
+		over, running := thing("over", "aurora", at(-time.Hour)), thing("running", other, at(time.Hour))
+		for range 2 {
+			var got []string
+			for _, s := range group([]resource{over, running}, now) {
+				got = append(got, ids(s.deletable(now))...)
+			}
+			if !slices.Equal(got, []string{"over"}) {
+				t.Errorf("%q is over and %q isn't, but %q may be deleted", over.tags["stack"], running.tags["stack"], got)
+			}
+			over.tags["stack"], running.tags["stack"] = running.tags["stack"], over.tags["stack"]
+		}
+	}
+}
+
+// A deadline that's Go's zero time is long past, or a mistake. It can't mean that
+// there is none: then the thing stays forever, and nothing says so.
+func TestADeadlineInTheYearOne(t *testing.T) {
+	for _, s := range group([]resource{thing("a", "aurora", "0001-01-01T00:00:00Z")}, now) {
+		if len(s.deletable(now)) == 0 && s.mistake == "" {
+			t.Error("neither deleted nor a mistake")
+		}
+	}
+}

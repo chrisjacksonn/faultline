@@ -183,3 +183,82 @@ func TestSweepDoesNotSayDoneAfterAMistake(t *testing.T) {
 		}
 	})
 }
+
+// The README promises these times. The other tests get them from the constants, so
+// they'd go along with any change.
+func TestTheTimesInTheREADME(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		// The list of tags can be minutes behind, so a stack has 10 more minutes.
+		for past, over := range map[time.Duration]bool{10*time.Minute - time.Second: false, 10*time.Minute + time.Second: true} {
+			f := &fake{}
+			f.make("rds:db", "faultline-mysql", "mysql", from(-past))
+			if err := sweep(t.Context(), f.clients(), false, io.Discard); (err != nil) != over {
+				t.Errorf("%s past its deadline, faultline sweep ends with %v", past, err)
+			}
+			if _, err := deleteExpired(t.Context(), f.clients(), t.Output()); err != nil || (len(f.things) == 0) != over {
+				t.Errorf("%s past its deadline, there are %d things, %v", past, len(f.things), err)
+			}
+		}
+		// What won't go is an error after two hours.
+		for past, over := range map[time.Duration]bool{2*time.Hour - time.Minute: false, 2*time.Hour + time.Minute: true} {
+			f := &fake{fail: map[string][]error{"DeleteDBInstance": {apiError("AccessDenied")}}}
+			f.make("rds:db", "faultline-mysql", "mysql", from(-past))
+			if _, err := deleteExpired(t.Context(), f.clients(), t.Output()); (err != nil) != over {
+				t.Errorf("%s past its deadline, something that won't go gives %v", past, err)
+			}
+		}
+		// The laptop tries for half an hour, because a database can take that long.
+		f := &fake{}
+		f.make("rds:db", "faultline-mysql", "mysql", from(-time.Hour)).takes = 1
+		start := time.Now()
+		f.onList = func() {
+			if time.Since(start) > 29*time.Minute {
+				f.round()
+			}
+		}
+		if err := sweep(t.Context(), f.clients(), true, io.Discard); err != nil {
+			t.Errorf("gave up after %s: %v", time.Since(start), err)
+		}
+	})
+}
+
+// The table is how somebody finds out what goes on costing money. A thing has as
+// long as its whole stack, and what the cleanup never deletes has to stand out.
+func TestTheTableSaysWhatWillHappen(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := &fake{}
+		f.make("rds:db", "behind", "mysql", from(-time.Hour)) // its tag wasn't moved
+		f.make("rds:db", "moved", "mysql", from(3*time.Hour))
+		f.make("rds:db", "for-good", "mysql", "")
+		f.make("rds:db", "typo", "aurora", "tomorrow")
+		f.make("rds:db", "next-to-it", "aurora", from(time.Hour))
+		var out strings.Builder
+		if err := sweep(t.Context(), f.clients(), false, &out); err == nil {
+			t.Error("no error about the deadline that can't be read")
+		}
+		for name, says := range map[string]string{
+			"behind": "3h0m0s", "moved": "3h0m0s", "for-good": "never deleted", "typo": "left alone", "next-to-it": "left alone",
+		} {
+			row := out.String()[strings.Index(out.String(), " "+name+" ")+1:]
+			row, _, _ = strings.Cut(row, "\n")
+			if !strings.Contains(row, says) {
+				t.Errorf("want %q in %q", says, row)
+			}
+		}
+	})
+}
+
+// A stack gets 10 minutes more than its deadline says. Whoever looks in those 10
+// minutes sees "past its deadline by 5m0s" in the table, so the last line can't
+// say that nothing like that is left: the stack is there and costs money.
+func TestSweepDoesNotSayDoneTooEarly(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := &fake{}
+		f.make("rds:db", "faultline-aurora-1", "aurora", from(-5*time.Minute))
+		var out strings.Builder
+		err := sweep(t.Context(), f.clients(), true, &out)
+		if len(f.things) > 0 && err == nil && strings.Contains(out.String(), "Nothing past its deadline is left.") {
+			t.Errorf("says that it's done, with a database still there:\n%s", out.String())
+		}
+	})
+}

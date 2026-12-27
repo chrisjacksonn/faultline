@@ -1,8 +1,12 @@
 # What the Lambda may do. It follows the same rules as the code, so that a bug
 # can't delete more than our own forgotten things.
 
+# IAM is shared by all regions, so the name says which one the Lambda is in.
+# Without that, it couldn't be put up in a second region.
+data "aws_region" "current" {}
+
 resource "aws_iam_role" "cleanup" {
-  name = "faultline-cleanup"
+  name = "faultline-cleanup-${data.aws_region.current.region}"
 
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
@@ -101,6 +105,15 @@ locals {
         Effect   = "Allow"
         Action   = ["rds:DeleteDBCluster"]
         Resource = ["arn:aws:rds:*:*:cluster-snapshot:*"]
+      },
+      {
+        # A stopped Aurora or DocumentDB cluster has to be started before it can
+        # be deleted.
+        Sid       = "StartToDelete"
+        Effect    = "Allow"
+        Action    = ["rds:StartDBCluster"]
+        Resource  = "*"
+        Condition = local.ours
       },
       {
         Sid      = "DeleteBuckets"

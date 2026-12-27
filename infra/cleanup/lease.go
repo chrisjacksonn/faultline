@@ -29,8 +29,8 @@ type lease struct {
 // because that would get it deleted.
 //
 // The stack lives as long as the latest deadline in it, so it's done once that
-// is until. What AWS won't tag because it's busy, such as a group that is still
-// recovering from a crash, gets its tag after the next one.
+// is until. What AWS won't tag because it's busy gets its tag after the next
+// crash.
 func (l *lease) Extend(ctx context.Context, until time.Time) error {
 	return scrubbed(l.extend(ctx, until))
 }
@@ -45,7 +45,7 @@ func (l *lease) extend(ctx context.Context, until time.Time) error {
 	if err != nil {
 		return err
 	}
-	var move []resource
+	var move, groups []resource
 	found := false
 	moved := false // the stack's latest deadline is until or later
 	for _, s := range group(all, now) {
@@ -67,7 +67,11 @@ func (l *lease) extend(ctx context.Context, until time.Time) error {
 				continue
 			}
 			old, err := time.Parse(time.RFC3339, r.tags[core.TagDeleteAfter])
-			if err == nil && old.Before(until) {
+			switch {
+			case err != nil || !old.Before(until):
+			case r.kind == "elasticache:replicationgroup":
+				groups = append(groups, r)
+			default:
 				move = append(move, r)
 			}
 		}
@@ -79,53 +83,66 @@ func (l *lease) extend(ctx context.Context, until time.Time) error {
 	var errs, later []error
 	failed := func(r resource, err error) {
 		switch {
-		case gone(err): // the list can hold things that were deleted a while ago
-		case busy(err):
+		// The list can hold things that were deleted a while ago. Systems
+		// Manager doesn't call a parameter like that "not found".
+		case gone(err), r.kind == "ssm:parameter" && strings.Contains(err.Error(), "InvalidResourceId"):
+		// The runner may only tag what has its stack's tag, so EC2 can't be
+		// expected to tell something that's gone from something it forbids.
+		case busy(err), strings.HasPrefix(r.kind, "ec2:") && strings.Contains(err.Error(), "UnauthorizedOperation"):
 			later = append(later, fmt.Errorf("%s: %w", r, err))
 		default:
 			errs = append(errs, fmt.Errorf("%s: %w", r, err))
 		}
 	}
 	value := until.Format(time.RFC3339)
-	var arns []string
-	for _, r := range move {
-		var err error
-		switch r.kind {
-		case "iam:role":
-			_, err = l.clients.iam.TagRole(ctx, &iam.TagRoleInput{RoleName: aws.String(r.id), Tags: deleteAfter(value)})
-		case "iam:instance-profile":
-			_, err = l.clients.iam.TagInstanceProfile(ctx, &iam.TagInstanceProfileInput{InstanceProfileName: aws.String(r.id), Tags: deleteAfter(value)})
-		default:
-			arns = append(arns, r.arn)
-			continue
-		}
-		if err != nil {
-			failed(r, err)
-		} else {
-			moved = true
-		}
-	}
-	for batch := range slices.Chunk(arns, tagBatch) {
-		out, err := l.clients.tagging.TagResources(ctx, &tagging.TagResourcesInput{
-			ResourceARNList: batch,
-			Tags:            map[string]string{core.TagDeleteAfter: value},
-		})
-		if err != nil {
-			errs = append(errs, err)
-			continue
-		}
-		// The call succeeds even when some of them weren't tagged.
-		if len(out.FailedResourcesMap) < len(batch) {
-			moved = true
-		}
-		for arn, f := range out.FailedResourcesMap {
-			message := aws.ToString(f.ErrorMessage)
-			// Not every service puts it in the code.
-			if strings.Contains(message, "NotFound") || strings.Contains(message, "not found") {
+	tag := func(resources []resource) {
+		var arns []string
+		for _, r := range resources {
+			var err error
+			switch r.kind {
+			case "iam:role":
+				_, err = l.clients.iam.TagRole(ctx, &iam.TagRoleInput{RoleName: aws.String(r.id), Tags: deleteAfter(value)})
+			case "iam:instance-profile":
+				_, err = l.clients.iam.TagInstanceProfile(ctx, &iam.TagInstanceProfileInput{InstanceProfileName: aws.String(r.id), Tags: deleteAfter(value)})
+			default:
+				arns = append(arns, r.arn)
 				continue
 			}
-			failed(parseARN(arn), &awsError{string(f.ErrorCode), message})
+			if err != nil {
+				failed(r, err)
+			} else {
+				moved = true
+			}
 		}
+		for batch := range slices.Chunk(arns, tagBatch) {
+			out, err := l.clients.tagging.TagResources(ctx, &tagging.TagResourcesInput{
+				ResourceARNList: batch,
+				Tags:            map[string]string{core.TagDeleteAfter: value},
+			})
+			if err != nil {
+				errs = append(errs, err)
+				continue
+			}
+			// The call succeeds even when some of them weren't tagged.
+			if len(out.FailedResourcesMap) < len(batch) {
+				moved = true
+			}
+			for arn, f := range out.FailedResourcesMap {
+				message := aws.ToString(f.ErrorMessage)
+				// Not every service puts it in the code.
+				if strings.Contains(message, "NotFound") || strings.Contains(message, "not found") {
+					continue
+				}
+				failed(parseARN(arn), &awsError{string(f.ErrorCode), message})
+			}
+		}
+	}
+	tag(move)
+	// A new tag makes an ElastiCache group "modifying" for a while, and AWS
+	// refuses to crash it then, just when a batch on another group may want to.
+	// So a group is only tagged if nothing else has taken the deadline.
+	if !moved {
+		tag(groups)
 	}
 	if !moved {
 		errs = append(errs, later...)

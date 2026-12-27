@@ -15,6 +15,10 @@ import (
 // a network can't be deleted while its database is still being deleted.
 const overdue = 2 * time.Hour
 
+// callTimeout is how long one thing may take. The SDK would wait for an answer
+// for ever, and one delete that hangs would use up every run of the Lambda.
+const callTimeout = 30 * time.Second
+
 // deleteExpired goes once through everything whose time is up and asks AWS to
 // delete it. It carries on after an error. left counts what wasn't already
 // gone, so it takes a pass that returns 0 to know that all of it went. It's -1
@@ -23,11 +27,17 @@ const overdue = 2 * time.Hour
 // It's safe to run twice at once: deleting something that's gone, or going, is
 // only an error that the other one ignores.
 func deleteExpired(ctx context.Context, c *clients, log io.Writer) (left int, err error) {
-	all, err := c.list(ctx)
+	left, _, err = deletePass(ctx, c, log)
+	return left, err
+}
+
+// deletePass is deleteExpired, and also counts what's past its deadline but not
+// yet by long enough to be deleted.
+func deletePass(ctx context.Context, c *clients, log io.Writer) (left, soon int, err error) {
+	all, now, err := c.listAsOf(ctx)
 	if err != nil {
-		return -1, scrubbed(err) // nothing is deleted from half a list
+		return -1, 0, scrubbed(err) // nothing is deleted from half a list
 	}
-	now := time.Now()
 
 	type job struct {
 		resource
@@ -40,6 +50,10 @@ func deleteExpired(ctx context.Context, c *clients, log io.Writer) (left int, er
 		if s.mistake != "" {
 			errs = append(errs, fmt.Errorf("leaving %s alone: %s", s, s.mistake))
 		}
+		if s.inGrace(now) {
+			soon += len(s.withDeadline())
+			fmt.Fprintln(log, scrub(fmt.Sprintf("not yet: %s gets until %s, in case its deadline was just moved", s, s.deadline.Add(grace).UTC().Format(time.RFC3339))))
+		}
 		for _, r := range s.deletable(now) {
 			jobs = append(jobs, job{r, s, s.deadline})
 		}
@@ -47,7 +61,9 @@ func deleteExpired(ctx context.Context, c *clients, log io.Writer) (left int, er
 	slices.SortStableFunc(jobs, func(a, b job) int { return cmp.Compare(kinds[a.kind].order, kinds[b.kind].order) })
 
 	for _, j := range jobs {
-		err := deleteOne(c, ctx, j.resource)
+		one, cancel := context.WithTimeout(ctx, callTimeout)
+		err := deleteOne(c, one, j.resource)
+		cancel()
 		if gone(err) {
 			continue
 		}
@@ -61,5 +77,5 @@ func deleteExpired(ctx context.Context, c *clients, log io.Writer) (left int, er
 			errs = append(errs, fmt.Errorf("%s in %s is overdue: %w", j.resource, j.stack, err))
 		}
 	}
-	return left, scrubbed(errors.Join(errs...))
+	return left, soon, scrubbed(errors.Join(errs...))
 }

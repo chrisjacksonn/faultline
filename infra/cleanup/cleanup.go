@@ -33,6 +33,8 @@ func Sweep(ctx context.Context, args []string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
+	// In the wrong region there's nothing to find, and that looks like all is well.
+	fmt.Fprintf(stdout, "Looking in %s.\n", clients.region)
 	return sweep(ctx, clients, remove, stdout)
 }
 
