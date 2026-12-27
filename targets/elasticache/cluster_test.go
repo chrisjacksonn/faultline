@@ -4,6 +4,10 @@ package elasticache
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +17,7 @@ import (
 
 	"github.com/chrisjacksonn/faultline/internal/core"
 	"github.com/chrisjacksonn/faultline/internal/dockertest"
+	"github.com/chrisjacksonn/faultline/internal/proxy"
 	"github.com/chrisjacksonn/faultline/internal/targettest"
 )
 
@@ -87,5 +92,181 @@ func TestSharedChecks(t *testing.T) {
 				Connect: func(t *testing.T, addr string) core.Target { return c.target(t, addr) },
 			})
 		})
+	}
+}
+
+const patient = 10 * time.Second // for calls that should work
+
+func (c *cluster) open(t *Target) core.Session {
+	c.t.Helper()
+	ctx, cancel := context.WithTimeout(c.t.Context(), patient)
+	defer cancel()
+	s, err := t.Open(ctx)
+	if err != nil {
+		c.t.Fatalf("Open: %v", err)
+	}
+	c.t.Cleanup(func() { s.Close() })
+	return s
+}
+
+func write(t *testing.T, s core.Session, key, value string) error {
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	return s.Write(ctx, key, value)
+}
+
+// promote makes the replica the primary. A real cluster needs a majority of
+// primaries to vote for that, and one shard has none, so it has to take over.
+func (c *cluster) promote() {
+	c.t.Helper()
+	c.replica.Exec("redis-cli", "cluster", "failover", "takeover")
+}
+
+// replicated waits until the replica has everything the primary has.
+func (c *cluster) replicated() {
+	c.t.Helper()
+	offset := func(node *dockertest.Container, name string) string {
+		_, rest, _ := strings.Cut(node.Exec("redis-cli", "info", "replication"), "\n"+name+":")
+		line, _, _ := strings.Cut(rest, "\n")
+		return strings.TrimSpace(line)
+	}
+	c.until("the replica has caught up", func() bool {
+		want := offset(c.primary, "master_repl_offset")
+		return want != "" && offset(c.replica, "slave_repl_offset") == want
+	})
+}
+
+// signal freezes or wakes the server itself. docker kill would only reach the
+// valkey image's first process, which isn't the server. This doesn't work on the
+// redis image, where the server is the first process.
+func (c *cluster) signal(node *dockertest.Container, name string) {
+	c.t.Helper()
+	node.Exec("sh", "-c", "kill -"+name+" $(pidof redis-server valkey-server)")
+}
+
+// A primary that dies and one that goes silent look different to a client, and
+// the replica has to be found after both.
+func TestPrimaryGone(t *testing.T) {
+	for name, image := range map[string]string{"killed": redis7, "silent": valkey8} {
+		t.Run(name, func(t *testing.T) {
+			c := startCluster(t, image)
+			target := c.target(t, c.primary.Addr())
+			s := c.open(target)
+			if err := write(t, s, "k1", "before"); err != nil {
+				t.Fatal(err)
+			}
+			c.replicated()
+
+			if name == "killed" {
+				c.primary.Kill()
+			} else {
+				c.signal(c.primary, "STOP")
+			}
+			if err := write(t, s, "k2", "lost cause"); err == nil {
+				t.Error("a write to a dead primary was confirmed")
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), patient)
+			defer cancel()
+			if _, err := target.Open(ctx); !errors.Is(err, errNoPrimary) {
+				t.Errorf("Open with only a replica left: %v", err)
+			}
+			if err := target.Healthy(ctx); err == nil {
+				t.Error("healthy with a dead node")
+			}
+
+			c.promote()
+			time.Sleep(reuse)
+			if err := write(t, c.open(target), "k3", "after"); err != nil {
+				t.Fatalf("writing to the new primary: %v", err)
+			}
+			got, err := target.ReadBack(ctx, []string{"k1", "k3", "k4"})
+			if want := map[string]string{"k1": "before", "k3": "after"}; err != nil || !maps.Equal(got, want) {
+				t.Errorf("read back %v, %v", got, err)
+			}
+
+			if name == "silent" {
+				c.signal(c.primary, "CONT")
+				c.until("the old primary is a healthy replica", func() bool { return target.Healthy(ctx) == nil })
+			}
+		})
+	}
+}
+
+// commandStat reads one number about one command from a node's own counting.
+func commandStat(node *dockertest.Container, command, field string) int {
+	_, rest, _ := strings.Cut(node.Exec("redis-cli", "info", "commandstats"), "cmdstat_"+command+":")
+	line, _, _ := strings.Cut(rest, "\n")
+	for part := range strings.SplitSeq(strings.TrimSpace(line), ",") {
+		if name, value, _ := strings.Cut(part, "="); name == field {
+			n, _ := strconv.Atoi(value)
+			return n
+		}
+	}
+	return 0
+}
+
+// The server counts what reaches it, so a driver that sent a write again, or
+// followed a redirect to the new primary, would show up here.
+func TestNothingIsSentTwice(t *testing.T) {
+	c := startCluster(t, valkey8)
+	silenced, err := proxy.New(c.primary.Addr())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { silenced.Close() })
+	s := c.open(c.target(t, silenced.Addr()))
+	sent := 0
+	for i := range 100 {
+		if err := write(t, s, fmt.Sprint("k", i), "v"); err != nil {
+			t.Fatal(err)
+		}
+		sent++
+	}
+	silenced.Silence()
+	if err := write(t, s, "silent", "v"); err == nil {
+		t.Fatal("a write got through a silent network")
+	}
+	sent++
+	if err := silenced.Restore(); err != nil {
+		t.Fatal(err)
+	}
+	c.until("the late write arrives", func() bool { return commandStat(c.primary, "set", "calls") >= sent })
+	time.Sleep(2 * time.Second) // long enough for a retry to show up too
+	if got := commandStat(c.primary, "set", "calls"); got != sent {
+		t.Errorf("%d writes were sent and the server ran %d", sent, got)
+	}
+
+	s = c.open(c.target(t, c.primary.Addr()))
+	// The driver sends a command again after some errors, such as this one, even
+	// on the same connection. Only MaxRetries stops that.
+	c.primary.Exec("redis-cli", "cluster", "delslotsrange", "0", "16383")
+	if err := write(t, s, "down", "v"); err == nil {
+		t.Fatal("a primary without slots confirmed a write")
+	}
+	if got := commandStat(c.primary, "set", "rejected_calls"); got != 1 {
+		t.Errorf("the write that was refused arrived %d times", got)
+	}
+	c.primary.Exec("redis-cli", "cluster", "addslotsrange", "0", "16383")
+	c.until("the cluster is up again", func() bool {
+		return strings.Contains(c.primary.Exec("redis-cli", "cluster", "info"), "cluster_state:ok")
+	})
+	c.primary.Exec("redis-cli", "config", "resetstat")
+
+	// The demoted server answers with the new primary's address.
+	// A replica runs what its primary sends it, so it has counted these too.
+	c.replicated()
+	before := commandStat(c.replica, "set", "calls")
+	c.promote()
+	c.until("the old primary knows", func() bool {
+		return strings.Contains(c.primary.Exec("redis-cli", "role"), "slave")
+	})
+	if err := write(t, s, "moved", "v"); err == nil {
+		t.Fatal("a replica confirmed a write")
+	}
+	if got := commandStat(c.primary, "set", "rejected_calls"); got != 1 {
+		t.Errorf("the old primary turned down %d writes, want 1", got)
+	}
+	if got := commandStat(c.replica, "set", "calls"); got != before {
+		t.Errorf("the new primary ran %d more writes, so the refused one was sent on to it", got-before)
 	}
 }
