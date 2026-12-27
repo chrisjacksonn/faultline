@@ -109,17 +109,22 @@ var ErrLimit = errors.New("the daily limit for this crash type is used up")
 // Injector causes one crash. The run calls the three methods in order, once each.
 type Injector interface {
 	// Prepare does all the looking up, such as which zone the primary is in right
-	// now. It returns ErrLimit if the daily limit is used up.
+	// now, and remembers what Proof will compare with. It runs before the writers
+	// start. It returns ErrLimit if the daily limit is used up, and it never uses
+	// up any of the limit itself.
 	Prepare(ctx context.Context) error
 
 	// Fire sends the crash command and nothing else, once. The run logs the time
 	// just before calling it. A dropped connection isn't an error if that's what
-	// the command is meant to cause.
+	// the command is meant to cause. If AWS turns the command down because of a
+	// daily limit, the error wraps ErrLimit.
 	Fire(ctx context.Context) error
 
 	// Proof waits until it can show that the crash really happened, and says how
 	// it knows, for example "the writer moved from instance 1 to instance 2". It
-	// never guesses from the time that has passed.
+	// never guesses from the time that has passed. It keeps trying when a lookup
+	// fails, and returns an error only when ctx ends or when it's certain that the
+	// crash didn't happen, because that error makes the run invalid.
 	Proof(ctx context.Context) (string, error)
 }
 

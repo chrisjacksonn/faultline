@@ -4,7 +4,7 @@ Faultline writes to a database, crashes it on purpose, and answers two questions
 
 ## One crash, from start to finish
 
-1. Wait until the database and its standby are healthy, then empty it.
+1. Wait until the database and its standby are healthy, empty it, and look up what the crash command needs.
 2. Start 20 writers. Each has its own connection and its own keys, and sends at most 50 writes a second. It writes one key 5 times, with a new value each time, then moves on to a new key.
 3. After 10 seconds of clean writing, send the crash command, and keep writing.
 4. A write that fails or takes longer than 1 second is unknown. Its writer drops the connection, tries to open a new one every 0.1 seconds, and carries on with a new key. That way a late write can't land on top of a confirmed one.
