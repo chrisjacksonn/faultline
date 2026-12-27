@@ -42,8 +42,8 @@ func TestCancelledWriteComesBack(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	time.AfterFunc(100*time.Millisecond, cancel)
 	start := time.Now()
-	if err := c.Write(ctx, "k", "v"); err == nil {
-		t.Error("a write that got no answer was confirmed")
+	if err := c.Write(ctx, "k", "v"); !errors.Is(err, context.Canceled) {
+		t.Errorf("a write that got no answer: %v", err)
 	}
 	if took := time.Since(start); took > time.Second {
 		t.Errorf("came back after %s", took)

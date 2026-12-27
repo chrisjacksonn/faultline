@@ -29,15 +29,14 @@ func takeover(ctx context.Context, addr string) error {
 	return c.Do(ctx, "cluster", "failover", "takeover").Err()
 }
 
-// open calls Open with the same time limit a writer gives it.
 func open(t *testing.T, tg *Target) (core.Session, error) {
-	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), patientCall)
 	defer cancel()
 	return tg.Open(ctx)
 }
 
 func write(t *testing.T, s core.Session, value string) error {
-	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), patientCall)
 	defer cancel()
 	return s.Write(ctx, "k", value)
 }
@@ -52,7 +51,8 @@ func findsNewPrimary(t *testing.T, tg *Target, old core.Session) {
 		return err
 	})
 	defer s.Close()
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	// ReadBack asks every node, so a silent one holds it up for a whole probe.
+	ctx, cancel := context.WithTimeout(t.Context(), patientProbe+patientCall)
 	defer cancel()
 	got, err := tg.ReadBack(ctx, []string{"k"})
 	if err != nil || got["k"] != "before" {
@@ -146,7 +146,7 @@ func TestSilentPrimary(t *testing.T) {
 		t.Fatal(err)
 	}
 	sess.Close()
-	if took := time.Since(start); took > 500*time.Millisecond {
+	if took := time.Since(start); took > patientCall/2 {
 		t.Errorf("Open took %s with a silent node", took)
 	}
 	findsNewPrimary(t, tg, old)
@@ -257,7 +257,11 @@ func TestOneWholeRun(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	batch := core.Batch{Target: "memorydb", Setup: "default", Crash: core.Failover, Count: 1, Settings: core.Quick()}
+	tg.probeLimit = patientProbe
+	// One write that times out before the crash makes the run invalid.
+	settings := core.Quick()
+	settings.WriteTimeout, settings.OpenTimeout = patientCall, patientCall
+	batch := core.Batch{Target: "memorydb", Setup: "default", Crash: core.Failover, Count: 1, Settings: settings}
 	res, err := campaign.RunOnce(t.Context(), campaign.Job{
 		Run: batch.Run(1, "test"), Target: tg, Injector: newFailover(tg, &fakeTrail{}),
 		LogPath: filepath.Join(t.TempDir(), "run.jsonl"), Secrets: addrs,

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"fmt"
 	"net"
 	"sync/atomic"
 	"time"
@@ -73,7 +74,12 @@ func (c *conn) call(ctx context.Context, exchange func() error) error {
 	}
 	stop := context.AfterFunc(ctx, func() { c.client.Close() })
 	defer stop()
-	return exchange()
+	err := exchange()
+	if err != nil && ctx.Err() != nil {
+		// Otherwise it says "client is closed", which hides why.
+		return fmt.Errorf("%w: %w", ctx.Err(), err)
+	}
+	return err
 }
 
 // Write sends one SET. On MemoryDB an OK means the write is in the transaction

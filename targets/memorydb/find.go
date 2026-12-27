@@ -52,7 +52,7 @@ func (t *Target) question(addr string) *reply {
 	t.replies[addr] = r
 	go func() {
 		// Not the caller's context: other writers are waiting for this answer too.
-		ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
+		ctx, cancel := context.WithTimeout(context.Background(), t.probeLimit)
 		defer cancel()
 		r.role, r.err = t.ask(ctx, addr)
 		r.at = time.Now()
@@ -109,7 +109,7 @@ func (t *Target) findPrimary(ctx context.Context) (string, error) {
 // go on calling itself the primary, and reading from it would make writes look
 // lost that aren't.
 func (t *Target) onlyPrimary(ctx context.Context) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
+	ctx, cancel := context.WithTimeout(ctx, t.probeLimit)
 	defer cancel()
 	addrs := t.addresses()
 	roles := make([]role, len(addrs))

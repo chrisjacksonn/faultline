@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/cloudtrail"
@@ -24,13 +25,15 @@ type Target struct {
 	// ask finds out a node's role. Tests that have no server replace it.
 	ask func(ctx context.Context, addr string) (role, error)
 
+	probeLimit time.Duration // probeTimeout, except in a test on a busy machine
+
 	mu      sync.Mutex
 	addrs   []string          // of every node
 	replies map[string]*reply // to the last question each node was asked
 }
 
 func newTarget(cfg core.Config, api memoryDB) *Target {
-	t := &Target{cfg: cfg, aws: api, replies: map[string]*reply{}}
+	t := &Target{cfg: cfg, aws: api, probeLimit: probeTimeout, replies: map[string]*reply{}}
 	t.ask = t.askRole
 	return t
 }

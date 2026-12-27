@@ -11,9 +11,11 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/aws-sdk-go-v2/service/cloudtrail/types"
 	"github.com/aws/aws-sdk-go-v2/service/memorydb"
 	"github.com/aws/smithy-go/encoding/cbor"
+	smithyhttp "github.com/aws/smithy-go/transport/http"
 
 	"github.com/chrisjacksonn/faultline/internal/core"
 )
@@ -92,6 +94,29 @@ func TestPrepareNeedsAnswers(t *testing.T) {
 	f.fail = errors.New("throttled")
 	if err := in.Prepare(t.Context()); err == nil {
 		t.Error("Prepare worked without knowing the cluster")
+	}
+}
+
+// AWS may count a call that it refuses, so ours does too.
+func TestRefusedFailoverIsCounted(t *testing.T) {
+	dir := t.TempDir()
+	in, f := pretend(t, dir, &fakeTrail{})
+	f.failover = func() error {
+		return &awshttp.ResponseError{ResponseError: &smithyhttp.ResponseError{
+			Response: &smithyhttp.Response{Response: &http.Response{StatusCode: 400}},
+			Err:      errors.New("the cluster is busy"),
+		}}
+	}
+	if err := in.Prepare(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 5 {
+		if err := in.Fire(t.Context()); err == nil || errors.Is(err, core.ErrLimit) {
+			t.Fatalf("Fire %d: %v", i+1, err)
+		}
+	}
+	if err := in.Prepare(t.Context()); !errors.Is(err, core.ErrLimit) {
+		t.Errorf("Prepare after 5 refusals: %v", err)
 	}
 }
 

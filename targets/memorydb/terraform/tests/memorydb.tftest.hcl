@@ -50,6 +50,19 @@ run "the_smallest_shard_with_one_replica" {
   }
 
   assert {
+    condition = (
+      aws_memorydb_cluster.this.maintenance_window == "sun:08:00-sun:09:00" &&
+      aws_memorydb_cluster.this.snapshot_window == "06:00-07:00"
+    )
+    error_message = "The windows have to be the ones in the README, away from the runs."
+  }
+
+  assert {
+    condition     = aws_memorydb_cluster.this.acl_name == "open-access"
+    error_message = "No password: only the runner can reach the port."
+  }
+
+  assert {
     condition     = aws_memorydb_cluster.this.security_group_ids == toset([module.runner.db_security_group_id]) && length(aws_memorydb_subnet_group.this.subnet_ids) == 3
     error_message = "The cluster belongs in the private subnets, behind the runner's rule."
   }

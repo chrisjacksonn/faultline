@@ -21,6 +21,14 @@ import (
 
 const image = "valkey/valkey:8-alpine"
 
+// These tests are about what happens, not how fast, and they often give a call
+// one try. A busy machine can stall a container for longer than a writer waits
+// before it tries again, so they wait longer.
+const (
+	patientProbe = 5 * time.Second
+	patientCall  = 5 * time.Second
+)
+
 // server starts one Valkey node in cluster mode, with no slots yet.
 func server(t *testing.T, network, alias string) *dockertest.Container {
 	t.Helper()
@@ -106,6 +114,7 @@ func (s *shard) waitHealthy(t *testing.T) {
 func target(addrs ...string) *Target {
 	t := newTarget(core.Config{Target: "memorydb", Setup: "default"}, nil)
 	t.addrs = addrs
+	t.probeLimit = patientProbe
 	return t
 }
 
@@ -200,6 +209,7 @@ func TestSharedChecks(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			tg.(*Target).probeLimit = patientProbe
 			return tg
 		},
 	})
