@@ -133,3 +133,17 @@ func TestExtendHalfway(t *testing.T) {
 		}
 	})
 }
+
+func TestExtendLeavesAutomatedSnapshotsAlone(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := &fake{}
+		f.make("rds:db", "faultline-mysql", "aurora", from(time.Hour))
+		snapshot := f.make("rds:snapshot", "rds:faultline-mysql-2000-01-01", "aurora", from(time.Hour))
+		if err := extend(f, 4*time.Hour); err != nil {
+			t.Fatal(err)
+		}
+		if snapshot.tags["delete-after"] != from(time.Hour) {
+			t.Error("tagged an automated snapshot")
+		}
+	})
+}

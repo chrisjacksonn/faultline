@@ -53,6 +53,11 @@ func (l *lease) Extend(ctx context.Context, until time.Time) error {
 			return errors.New(s.mistake)
 		}
 		for _, r := range s.resources {
+			// AWS makes and removes these by itself. One that refused the tag
+			// would stop the run for nothing.
+			if automated(r) != nil {
+				continue
+			}
 			old, err := time.Parse(time.RFC3339, r.tags[core.TagDeleteAfter])
 			if err != nil || old.Before(until) { // missing, or earlier
 				move = append(move, r)

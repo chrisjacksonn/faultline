@@ -5,9 +5,22 @@ Deletes what was forgotten on AWS, keeps a running test alive, and lists what's 
 ```go
 func NewLease(ctx context.Context, region, stack string) (core.Lease, error)
 func Sweep(ctx context.Context, args []string, stdout io.Writer) error // faultline sweep [--delete-expired]
+func DeleteExpired(ctx context.Context, region string, log io.Writer) error // one pass, what the Lambda does
 ```
 
 There's one Lambda, in `lambda/`, and its Terraform, in `terraform/`. The tags are in `internal/core`: `project=faultline`, `stack`, and `delete-after` in UTC.
+
+The rules for what may be deleted are in `deadline.go`, which has no AWS in it. `delete*.go` has one entry for every kind of thing, with a number that says what goes first. A pass asks for each delete once and never waits: a database takes minutes to go, and its network can only go after it, so the next pass picks up what's left.
+
+## Putting it on AWS
+
+Once per account and region:
+
+```
+GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -tags lambda.norpc -o bin/cleanup/bootstrap ./infra/cleanup/lambda
+terraform -chdir=infra/cleanup/terraform init
+terraform -chdir=infra/cleanup/terraform apply
+```
 
 ## What it must do
 
@@ -15,9 +28,10 @@ There's one Lambda, in `lambda/`, and its Terraform, in `terraform/`. The tags a
 - **Lease:** `Extend` moves `delete-after` on everything in the stack. It never moves a deadline closer. It returns an error unless the new deadline really is in place.
 - **Lambda:** every 15 minutes, delete everything in the stacks whose deadline has passed. It deletes in an order that works, carries on after an error, and finishes the rest the next time. It can run twice at once without harm.
 - **What it can delete:** everything our Terraform makes. Aurora, RDS, DocumentDB, ElastiCache and MemoryDB with their subnet groups, parameter groups, users and snapshots. EC2 servers, disks, network interfaces, security groups and the VPC with everything in it. S3 buckets with files in them, SSM parameters, FIS templates, log groups, and IAM roles and instance profiles. It never makes a final snapshot.
-- **What it must never touch:** anything without `project=faultline`, anything without a deadline, and the cleanup stack itself, which is tagged `stack=cleanup` and has no deadline. Its IAM policy says the same, so a bug can't do more damage than that.
-- **A deadline that can't be read, or that is more than a day away, is a mistake.** Leave the thing alone and make noise about it.
+- **What it must never touch:** anything without `project=faultline`, anything without a deadline, and the cleanup stack itself, which is tagged `stack=cleanup` and has no deadline. Its IAM policy says the same, so a bug can't do more damage than that. Two things IAM can't check: whether the time has passed, and the tags of a bucket, so there it only allows names that start with `faultline-`.
+- **A deadline that can't be read, or that is more than a day away, is a mistake.** Leave its whole stack alone, because that deadline might have been the latest, and make noise about it.
 - **`faultline sweep`:** list everything tagged `project=faultline` in the region: what it is, its stack, and how long it has left. IAM roles are listed separately, because the tagging service doesn't know them. Print no account numbers. It ends with an error if something is past its deadline, and changes nothing unless it gets `--delete-expired`, which does what the Lambda does. AWS can stop the Lambda when the spending limit is near, so the laptop has to be able to do the whole job.
+- **Noise:** the Lambda's run fails, and says why in its log, for a mistake like that, or when something is still there two hours after its deadline and won't go.
 - **Cost:** close to nothing. No log is kept longer than a week.
 
 ## How we'll know it works
@@ -27,3 +41,19 @@ There's one Lambda, in `lambda/`, and its Terraform, in `terraform/`. The tags a
 - A stack whose tags were only half moved isn't deleted early.
 - `make tf-check` passes for its Terraform.
 - What only a real account can show is listed in this file. The first real step is to make one tiny tagged thing with a deadline in the past, and watch it go.
+
+## What only a real account can show
+
+The first step is to make one free thing with a deadline in the past, run `faultline sweep`, and watch the Lambda remove it within 15 minutes:
+
+```
+aws ssm put-parameter --name /faultline/try/me --type String --value x \
+  --tags Key=project,Value=faultline Key=stack,Value=try Key=delete-after,Value=2020-01-01T00:00:00Z
+```
+
+- That the Resource Groups Tagging API lists every kind of thing here, in the ARN format the code reads, and how long it goes on listing things that were deleted. Until then `faultline sweep` can report something as past its deadline that's already gone. `--delete-expired` finds that out and isn't fooled.
+- That every delete is allowed by the Lambda's policy, which needs each service to honour the tag conditions on that call. A refusal is safe but leaves things behind. It shows up as a failed run after two hours, and `faultline sweep --delete-expired` with your own login still removes them.
+- That DocumentDB clusters and instances can be deleted with the RDS API, which the code assumes.
+- That AWS answers about things that are already gone with the error codes the code expects.
+- That the tagging API can move `delete-after` on every kind of thing in a real stack, with the permissions the runner has.
+- That a whole stack of each database really goes, and how many passes it takes.
