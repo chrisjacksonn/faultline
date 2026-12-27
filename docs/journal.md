@@ -680,7 +680,9 @@ Asking again had a hole of its own. The log only had the time of the first comma
 on the tool was already looking for a new primary and for pauses. If AWS turned that command down
 and something else went wrong before the next one, that passed for the crash. In a made-up run,
 5 seconds without writes in between turned a downtime of 3.1 seconds into 5.1. Now such a run is
-invalid, and the note says how much later AWS took the command.
+invalid, and the note says how much later AWS took the command. The last review found one more:
+AWS's fault tool says `running` for up to 17 seconds before it says that it has no target, and a
+primary that moved by itself in just that time still passed. Now the tool waits for its answer.
 
 ### Two of the four duplicates weren't
 

@@ -528,26 +528,29 @@ func TestFailoverThatAWSWontDoAtFirst(t *testing.T) {
 	}
 }
 
-// AWS turns the first command down, a failover at once and a power cut after 17 seconds. If
-// the primary then moves by itself or a write fails before the next try, 30 seconds later,
-// that isn't the crash.
+// AWS turns the first failover down at once, and the first two power cuts after 17 seconds
+// each. The next try comes 30 seconds later. If the primary moves by itself or a write fails
+// before AWS takes one, that isn't the crash.
 func TestTroubleBeforeAWSTakesTheCommand(t *testing.T) {
 	for name, c := range map[string]struct {
 		crash        core.CrashType
 		moves, fails time.Duration // from the first command until that happens, 0 if it never does
+		sent         int           // how many commands
 		says         string
 	}{
-		"failover, it moves right away":     {core.Failover, 100 * time.Millisecond, 0, "moved from a to b before AWS took"},
-		"failover, it moves in the pause":   {core.Failover, 25 * time.Second, 0, "moved from a to b before AWS took"},
-		"failover, a write fails":           {core.Failover, 0, 10 * time.Second, "a write failed before AWS took"},
-		"power cut, it moves before we ask": {core.PowerCut, 17500 * time.Millisecond, 0, "by itself, and the FIS experiment is failed"},
-		"power cut, it moves in the pause":  {core.PowerCut, 25 * time.Second, 0, "moved from a to b before AWS took"},
-		"power cut, a write fails":          {core.PowerCut, 0, 10 * time.Second, "a write failed before AWS took"},
+		"failover, it moves right away":     {core.Failover, 100 * time.Millisecond, 0, 1, "moved from a to b before AWS took"},
+		"failover, it moves in the pause":   {core.Failover, 25 * time.Second, 0, 1, "moved from a to b before AWS took"},
+		"failover, a write fails":           {core.Failover, 0, 10 * time.Second, 1, "a write failed before AWS took"},
+		"power cut, FIS says no after that": {core.PowerCut, 10 * time.Second, 0, 1, "by itself, and the FIS experiment is failed"},
+		"power cut, FIS says no twice":      {core.PowerCut, 57 * time.Second, 0, 2, "by itself, and the FIS experiment is failed"},
+		"power cut, it moves before we ask": {core.PowerCut, 17500 * time.Millisecond, 0, 1, "by itself, and the FIS experiment is failed"},
+		"power cut, it moves in the pause":  {core.PowerCut, 25 * time.Second, 0, 1, "moved from a to b before AWS took"},
+		"power cut, a write fails":          {core.PowerCut, 0, 10 * time.Second, 1, "a write failed before AWS took"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				p := newPretend()
-				p.early, p.invalid = []error{&types.TestFailoverNotAvailableFault{}}, 1
+				p.early, p.invalid = []error{&types.TestFailoverNotAvailableFault{}}, 2
 				target, injectors := p.target(t, t.TempDir())
 				var away atomic.Bool
 				target.Probe = func(ctx context.Context, n redispair.Node) (redispair.State, error) {
@@ -572,7 +575,7 @@ func TestTroubleBeforeAWSTakesTheCommand(t *testing.T) {
 						})
 					}
 				})
-				if err == nil || !strings.Contains(err.Error(), c.says) || p.fired != 1 {
+				if err == nil || !strings.Contains(err.Error(), c.says) || p.fired != c.sent {
 					t.Errorf("got %q, %v after %d commands", note, err, p.fired)
 				}
 			})

@@ -23,6 +23,9 @@ const (
 	powerCutsADay = 20
 	// Sometimes FIS won't take a cluster that AWS lists as available, so ask again.
 	powerCutTries = 3
+	// Somebody else measured up to 17 seconds until FIS says so, and it calls the experiment
+	// running until then. The power goes later than this.
+	noTargetBy = 25 * time.Second
 )
 
 // powercut takes the power away from the zone that the primary is in.
@@ -162,7 +165,14 @@ func (p *powercut) Proof(ctx context.Context) (string, error) {
 	}
 	// The first look can come too soon to catch a primary that failed by itself. If FIS
 	// hasn't started the cut even now, or has found nothing to cut, something else moved it.
-	if s := p.state(ctx); s != nil && (s.Status == types.ExperimentStatusPending || s.Status == types.ExperimentStatusInitiating || why(s) == noTarget) {
+	s := p.state(ctx)
+	if s != nil && s.Status == types.ExperimentStatusRunning {
+		if err := core.Sleep(ctx, noTargetBy-time.Since(p.last)); err != nil {
+			return "", err
+		}
+		s = p.state(ctx)
+	}
+	if s != nil && (s.Status == types.ExperimentStatusPending || s.Status == types.ExperimentStatusInitiating || why(s) == noTarget) {
 		return "", fmt.Errorf("the primary moved from node %s to node %s by itself, and the FIS experiment is %s",
 			p.old.Name, now.Name, s.Status)
 	}
