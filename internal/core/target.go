@@ -58,9 +58,9 @@ type Promise struct {
 
 // Price is what a setup costs in US dollars, at list price.
 type Price struct {
-	PerHour         float64 `json:"per_hour"`                     // everything in the stack, including the runner
-	PerCrash        float64 `json:"per_crash,omitempty"`          // for crash commands that cost money
-	PerMillionWrite float64 `json:"per_million_writes,omitempty"` // for databases that charge per write
+	PerHour         float64               `json:"per_hour"`                     // everything in the stack, including the runner
+	PerCrash        map[CrashType]float64 `json:"per_crash,omitempty"`          // for the crash commands that cost money
+	PerMillionWrite float64               `json:"per_million_writes,omitempty"` // for databases that charge per write
 }
 
 // Target is one database under test.

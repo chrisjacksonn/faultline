@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -177,7 +178,7 @@ func TestDescribe(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Engine != "DocumentDB 8.0.3+4.0.00000" || info.Size != "2 x db.t4g.medium" || info.Region != "us-west-2" || info.Price != price {
+	if info.Engine != "DocumentDB 8.0.3+4.0.00000" || info.Size != "2 x db.t4g.medium" || info.Region != "us-west-2" || !reflect.DeepEqual(info.Price, price) {
 		t.Errorf("got %+v", info)
 	}
 	// Info is published, so it must not hold an address.

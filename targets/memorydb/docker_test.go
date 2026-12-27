@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -230,7 +231,7 @@ func TestDescribe(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(info.Engine, "valkey 8.") || info.Settings["maxmemory_policy"] != "noeviction" || info.Price != (core.Price{}) {
+	if !strings.HasPrefix(info.Engine, "valkey 8.") || info.Settings["maxmemory_policy"] != "noeviction" || !reflect.DeepEqual(info.Price, core.Price{}) {
 		t.Errorf("described as %+v", info)
 	}
 }
