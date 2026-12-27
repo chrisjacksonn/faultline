@@ -32,7 +32,7 @@ The replay draws confirmed writes that came less than 100 ms apart as one bar. I
 - **Quiet design:** good type, plenty of space, words instead of icons, one accent colour. It has to read well on a phone and in dark mode, work with a keyboard, and stay still for people who prefer reduced motion.
 - With no results yet, it says so instead of showing an empty table or a made up number.
 
-## How we'll know it works
+## How we know it works
 
 - Built from pretend results and a pretend log, the page's numbers match `faultline report` exactly.
 - A test reads the built page back and finds the same writes, gaps and lost writes as the log has.

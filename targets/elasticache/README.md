@@ -34,7 +34,7 @@ So the most is 35 crashes a day, however many clusters there are.
 - **Terraform:** any number of clusters in one stack, given as a map from a name to a setup, so that several can run side by side. TLS on. Our own parameter groups, because the default one evicts keys. The FIS templates pick a cluster by a tag that only that cluster has. There are no backups or automatic upgrades, and maintenance is on Mondays from 18:00 to 19:00 UTC.
 - **Price:** for each setup's two nodes and one runner per hour, plus $0.30 for every power cut.
 
-## How we'll know it works
+## How we know it works
 
 - Against Redis 7 and Valkey 8 in containers, as a cluster of one shard with a replica: writes, overwrites, read back, a killed primary, a silent primary, and a promoted replica with a new primary to find.
 - A primary that is cut off and keeps saying "OK" loses exactly the writes it took after the replica was promoted, and the checker finds every one of them.

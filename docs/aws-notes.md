@@ -10,17 +10,17 @@ One database, Aurora, and three crashes, one of each type. The commands are in [
 
 | Step | Look at | Good if |
 |---|---|---|
-| Log in | `bin/faultline sweep` | it lists nothing, in the region you meant |
+| Log in | `aws configure get region`, then `make build` and `bin/faultline sweep` | it's the region you meant, and `sweep` finds nothing |
 | Cleanup | the free parameter with a deadline in the past | it's gone within 15 minutes, and `aws logs tail /aws/lambda/faultline-cleanup --since 1h` shows no error |
 | Put up Aurora | `terraform apply`, and then once more | the second one only wants to change `delete-after` |
 | Tags | `bin/faultline sweep` | everything in the stack is on the list, also the disk and the network interface, with under 4 hours to go |
 | The runner | `aws ssm describe-instance-information` | the server is `Online` |
 | The first failover | the progress line, then `bin/faultline check` on the copied log | both say the same, and the run is valid |
 | The deadline | `bin/faultline sweep` right after the crash | the whole stack has 4 hours again |
-| The log | `gzip -dc LOG \| grep -v -e '"e":"send"' -e '"e":"ok"' -e '"e":"beat"'`, read by eye | no address, no account number, and nothing else that's private |
+| The log | `gzip -dc LOG \| grep -v -e '"e":"send"' -e '"e":"ok"' -e '"e":"beat"' -e '"e":"read"'`, read by eye | no address, no account number, and nothing else that's private |
 | `instance-crash` and `node-crash` | the `crashed` line in each log | the proof fits what AWS's own events say |
 | The numbers | downtime next to the times in AWS's events | they tell the same story |
-| Take it down | `terraform destroy`, then `bin/faultline sweep` | destroy works the first time, and only the cleanup is left |
+| Take it down | `terraform destroy`, then `bin/faultline sweep` | destroy works the first time, and only the cleanup is left, plus the server for about an hour |
 
 ## Questions only AWS can answer
 

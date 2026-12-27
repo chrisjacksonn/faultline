@@ -18,7 +18,7 @@ const (
 	healthLimit = 30 * time.Minute // for the database to be ready for the next crash
 	inARow      = 3                // this many runs in a row that measure nothing stop a batch
 
-	nextDay     = "Run the same command again once AWS allows another one."
+	nextDay     = "Run the same command again once AWS allows another one. If that's more than 4 hours away, copy the results now, because the cleanup will have deleted this stack by then."
 	newDeadline = "Put the deadline later with terraform apply, or destroy the stack."
 )
 
@@ -221,6 +221,10 @@ func (c *campaign) crashes(ctx context.Context, b *batch) error {
 func (c *campaign) mayCrash(ctx context.Context, b *batch) error {
 	if c.maxUSD > 0 && c.spent > c.maxUSD {
 		return halt{errors.New("the estimate passed --max-usd"), "To carry on, run it again with a higher --max-usd."}
+	}
+	// Without this line, a database that never gets ready looks like a tool that hangs.
+	if err := healthy(ctx, b.target); err != nil && ctx.Err() == nil {
+		fmt.Fprintf(c.stdout, "%s waits up to %s for the database: %v\n", b.Name(), healthLimit, hideSecrets(err, b.secrets))
 	}
 	// Moving the deadline can leave a database busy for a while, so the health
 	// check comes after it and before the next crash.

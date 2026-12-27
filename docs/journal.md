@@ -163,8 +163,8 @@ is now 1 second, which is also as long as a write may take.
 ### Three programs, one page
 
 DESIGN.md is meant to be all that anybody needs to write their own checker. To
-test that, two checkers were written in Python by authors who had only that page,
-and all three were run on hundreds of thousands of damaged logs.
+test that, two checkers were written in Python from that page alone, without a look at
+the Go code, and all three were run on hundreds of thousands of damaged logs.
 
 They agreed on every number in a good log. On broken logs, the Go checker was too
 kind. It read a missing time as 0, took a `T` for a `t`, and accepted a log with
@@ -416,3 +416,46 @@ The first fix ended a run as soon as one line took half a second. On a busy lapt
 threw out good runs, because a disk does stop for a moment now and then. Now the tool adds
 up how long a writer waited for the log since its last confirmed write, and ends the run if
 that's more than a second.
+
+### The power cuts were too short, and too many
+
+The plan was to cut the power of one zone for a minute, 50 times in an evening. AWS has a
+page about this kind of test, and in its two tries the power went 42 and 74 seconds after
+the experiment had started. A cut of a minute can be over before anything happens, and then
+nothing proves a crash and the run is thrown out. So it's 3 minutes now, at $0.30 a crash.
+
+The evening doesn't work either. AWS allows 20 of these cuts and 15 test failovers in 24
+hours, for all ElastiCache clusters together. That's 35 crashes a day at most.
+
+### One crash left, and two clusters
+
+Several ElastiCache clusters can be tested at the same time, and they share that daily
+limit. Each one asked whether a crash was left before it got ready, and counted it once AWS
+had said yes. With one left, two clusters could both ask, both hear yes, and both send. Now
+a crash is counted before it's sent, and given back if AWS turns it down.
+
+### A database that confirms too early
+
+The code for DocumentDB is tested on MongoDB, because there's no DocumentDB to download. One
+test is a whole run in which the container gets killed, and nothing confirmed may be gone.
+Now and then something was, although the writes asked for the strongest promise MongoDB has.
+
+It wasn't the tool. A MongoDB server that runs on its own confirms such a write before it's
+on the disk. As a replica set, even one with a single member, it waits for the disk, and
+that's how the tests run it now. The tool had found its first real lost writes by accident.
+
+### The failover that nobody saw
+
+To prove a failover, the tool looks at which server takes writes before and after. But AWS
+can promote the standby and take it back before the address has moved. Then it's the same
+server as before, and the run would have been invalid because "the failover didn't happen".
+Those can be the longest outages of all. So now a server that has restarted counts as proof
+too.
+
+### The page said less than the report
+
+The results come out twice, as a table in the terminal and as a web page, and each had its
+own code for it. For MySQL, AWS says to stop all writing before exactly the kind of failover
+that's tested here. The table said so next to the lost writes. The page didn't, so a loss
+would have looked like a broken promise. Both now get their words and numbers from the same
+code.

@@ -28,7 +28,7 @@ func Scrub(s string) string
 - The start line is scrubbed by going through its JSON, so a field added to `core.RunInfo` later is covered too.
 - Bytes that aren't UTF-8 can't be written as JSON and become U+FFFD. A value like that is still not one that was sent, so the verdict is the same.
 
-## How we'll know it works
+## How we know it works
 
 - A test starts a separate process that writes lines, kills it with SIGKILL at random moments, and finds every line that `Append` had returned nil for. It does this many times.
 - A file that takes half a line and then fails (a full disk) gives an error, no more lines, and a log that `core.ReadLog` reports as cut.

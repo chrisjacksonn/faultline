@@ -8,8 +8,9 @@ the first session needs to check, step by step.
 
 ## Before you start
 
-**Tools:** Go, Terraform 1.15 or newer, version 2 of the AWS CLI, and `jq`. Only a shell on
-the server needs one more, AWS's Session Manager plugin.
+**Tools:** Go, Terraform 1.15 or newer, version 2.32 or newer of the AWS CLI, `jq`, and
+Python 3.9 or newer for the second checker. Publishing the results also takes `gh`, GitHub's
+own command. Only a shell on the server needs one more, AWS's Session Manager plugin.
 
 Each database gets a network of its own and a small server that runs Faultline, called
 the runner. Together they're a stack.
@@ -98,8 +99,9 @@ then this has to answer `ParameterNotFound`:
 aws ssm get-parameter --name /faultline/try/me
 ```
 
-If it's still there, stop here and find out why. Nothing else should go up until
-this works.
+If it's still there, stop here and find out why. `aws logs tail
+/aws/lambda/faultline-cleanup --since 1h` shows what the cleanup did and what AWS answered.
+Nothing else should go up until this works.
 
 ## 2. Put up one database
 
@@ -118,6 +120,23 @@ hours again, unless the database got stuck. Then the cleanup deletes all of it, 
 bucket with the logs. So copy a batch that ends in the evening (step 4) before the night
 is over.
 
+If `apply` stops with an error, what it has made so far already costs money. Fix what the
+error says and run the same `apply` again, which carries on where it stopped. Or take it
+down with `terraform destroy`.
+
+**A new terminal window** knows none of this, so run these in it first. After 12 hours,
+`aws login --profile faultline` has to come before them:
+
+```
+export AWS_PROFILE=faultline
+stack=aurora
+server=$(terraform -chdir=targets/$stack/terraform output -json runner | jq -r .runner_instance_id)
+bucket=$(terraform -chdir=targets/$stack/terraform output -json runner | jq -r .log_bucket)
+```
+
+If copying the results says `NoSuchBucket`, the cleanup has deleted the stack. The next
+`apply` makes a new server and a new bucket, so run the last two lines again after it.
+
 ElastiCache takes a list of clusters, from a name to a setup, and they can all be
 tested at the same time:
 
@@ -126,29 +145,49 @@ terraform -chdir=targets/elasticache/terraform apply \
   -var 'clusters={"redis-a"="redis","valkey-a"="valkey"}'
 ```
 
+Every later `apply` on this stack needs the same `-var`. Without it, Terraform deletes these
+clusters and makes the default one.
+
 Don't run `terraform apply` on a stack while a batch is running on it. It could
 change the database in the middle of a crash.
 
 ## 3. Crash it
 
+This sends a command to the server, waits for it and prints what it said, errors too:
+
+```
+on_server() {
+  id=$(aws ssm send-command --instance-ids "$server" --document-name AWS-RunShellScript \
+    --parameters "$(jq -n --arg c "$1" '{commands: [$c]}')" --query Command.CommandId --output text)
+  aws ssm wait command-executed --command-id "$id" --instance-id "$server"
+  aws ssm get-command-invocation --command-id "$id" --instance-id "$server" \
+    --query '[StandardOutputContent, StandardErrorContent]' --output text
+}
+```
+
 One crash first, and read the result before starting more:
 
 ```
-aws ssm send-command --instance-ids "$server" --document-name AWS-RunShellScript \
-  --parameters 'commands=["faultline-start main --target aurora --setup default --crash failover --count 1"]'
+on_server "faultline-start main --target aurora --setup default --crash failover --count 1"
 ```
 
-`main` is the name of the database in the stack. On ElastiCache it's the name of the
-cluster, such as `redis-a`. The same name can only have one batch at a time.
+It has to answer `Running as unit: batch-main.service`. Anything else says why the batch
+didn't start. `main` is the name of the database in the stack. On ElastiCache it's the name
+of the cluster, such as `redis-a`. The same name can only have one batch at a time.
 
 This shows how far it is:
 
 ```
-id=$(aws ssm send-command --instance-ids "$server" --document-name AWS-RunShellScript \
-  --parameters 'commands=["journalctl -u batch-main -n 20 --no-pager"]' --query Command.CommandId --output text)
-sleep 3
-aws ssm get-command-invocation --command-id "$id" --instance-id "$server" \
-  --query StandardOutputContent --output text
+on_server "journalctl -u batch-main -n 20 --no-pager"
+```
+
+Every crash gets one line once it's over, so the first one takes 5 to 15 minutes. If the
+database isn't ready yet, there's a line that says what the tool is waiting for.
+
+This stops a batch. The run that was going on is kept as an invalid one:
+
+```
+on_server "systemctl stop batch-main"
 ```
 
 | Target | Setups | Crash types | AWS's limit |
@@ -160,24 +199,38 @@ aws ssm get-command-invocation --command-id "$id" --instance-id "$server" \
 | `elasticache` | `redis`, `valkey`, `valkey-async`, `valkey-sync`, `valkey-large` | `failover` | 15 in 24 hours, all clusters together |
 | | | `power-cut` | 20 in 24 hours, all clusters together |
 
-The tool counts the limited ones itself, stops when a limit is reached and says when
-to carry on. Starting the same batch again picks up where it stopped, with new run
-numbers.
+The tool counts the limited ones itself, stops when a limit is reached and says when the
+next one is allowed. That's often a day later, and by then the cleanup has deleted the stack.
+So MemoryDB and ElastiCache need a session for each day: put the stack up, run until the
+limit stops it, copy the results and take it down.
 
-Backups run every day from 17:00 to 17:30 UTC, and maintenance on Mondays from 18:00 to
-19:00 UTC, for all five databases. Don't test then.
+`--count` is how many crashes the batch should have in the end. Starting it again on the
+same stack carries on up to that number, and does nothing once it's reached. A new stack
+starts from 0, so give it only what's still missing.
+
+Don't test while AWS backs a database up or may restart it for maintenance. All times are
+in UTC:
+
+| Target | Backup, every day | Maintenance |
+|---|---|---|
+| `aurora`, `mysql` | 17:00 to 17:30 | Mondays, 18:00 to 18:30 |
+| `elasticache` | none | Mondays, 18:00 to 19:00 |
+| `docdb` | 19:00 to 19:30 | Mondays, 20:00 to 20:30 |
+| `memorydb` | none | Sundays, 08:00 to 09:00 |
 
 **Several batches in a row**, for example overnight, go in a plan. The tool runs one
 after the other:
 
 ```
-jq -n '{batches: [
-  {target: "aurora", crash: "failover", count: 50},
-  {target: "aurora", crash: "instance-crash", count: 37},
-  {target: "aurora", crash: "node-crash", count: 13}]}' > plan.json
-aws ssm send-command --instance-ids "$server" --document-name AWS-RunShellScript --parameters "$(jq \
-  '{commands: ["echo \(tojson | @sh) > /root/plan.json", "faultline-start main --plan /root/plan.json --max-usd 5"]}' plan.json)"
+plan=$(jq -nc '{batches: [
+  {target: "aurora", setup: "default", crash: "failover", count: 50},
+  {target: "aurora", setup: "default", crash: "instance-crash", count: 37},
+  {target: "aurora", setup: "default", crash: "node-crash", count: 13}]}')
+on_server "echo '$plan' > /root/plan.json; faultline-start main --plan /root/plan.json --max-usd 5"
 ```
+
+On ElastiCache every cluster gets a plan of its own, with the cluster's name after
+`faultline-start` and its setup, such as `redis`, in every line.
 
 `--max-usd` stops when the estimated cost of these crashes passes that many dollars. It
 works from list prices and only counts what this stack cost while it was crashing.
@@ -207,6 +260,8 @@ every log. This names each log where it doesn't:
 CROSSCHECK_FILES="$PWD/runs-from-aws/$stack/*/*/logs/*.jsonl.gz" \
   go test -count=1 -v -timeout 60m -run LogsFromOutside ./crosscheck
 ```
+
+It has to say how many logs it compared. Without Python it only says that it was skipped.
 
 Go or stop, with one folder for each database:
 
@@ -245,24 +300,25 @@ aws memorydb describe-events --duration 20160 --output yaml > $folder/events.yam
 They're YAML because `report` takes every `.json` file in there for a result.
 
 Did something cut a run off, such as a restart of the server or a paused project? Then its
-log is still only on the server, because the runner copies finished logs. With no batch
-running, this finishes it:
+log is still only on the server, and it has no result. Start that batch again with
+`--count 1`. It judges the log, saves the run as invalid and copies both, and it doesn't cause
+another crash if the batch already has a finished one:
 
 ```
-aws ssm send-command --instance-ids "$server" --document-name AWS-RunShellScript \
-  --parameters 'commands=["gzip /var/lib/faultline/*/logs/*.jsonl && faultline-sync"]'
+on_server "faultline-start main --target aurora --setup default --crash failover --count 1"
 ```
 
-Then copy the results one last time, and:
+Stop a batch that's still running, copy the results one last time, and:
 
 ```
 terraform -chdir=targets/$stack/terraform destroy
 bin/faultline sweep
 ```
 
-`sweep` has to show nothing but the cleanup itself. If something is left and won't
-go, `bin/faultline sweep --delete-expired` deletes what is past its deadline from
-your own computer. Take down the cleanup last, when everything else is gone:
+`sweep` has to show nothing but the cleanup itself. Only the server can stay on the list for
+about an hour after it's gone. The cleanup deletes anything else that's left once its time is
+up, and `bin/faultline sweep --delete-expired` does the same from your own computer. Take
+down the cleanup last, when everything else is gone:
 
 ```
 terraform -chdir=infra/cleanup/terraform destroy
@@ -306,12 +362,13 @@ they hold addresses.
 ```
 mkdir -p results
 cp runs-from-aws/*/*/*/results/*/*.json results/
-for stack in aurora mysql docdb memorydb elasticache; do
-  tar -cf "runs-from-aws/logs-$stack.tar" runs-from-aws/$stack/*/*/logs
+for name in aurora mysql docdb memorydb elasticache; do
+  tar -cf "runs-from-aws/logs-$name.tar" runs-from-aws/$name/*/*/logs
 done
 ```
 
-The logs alone have to give the same tables as the results, except for the cost:
+The logs alone have to give the same tables as the results, except for the cost. If they
+don't, a run that was cut off still has no result, and step 5 says how to get it one:
 
 ```
 bin/faultline report results
@@ -323,7 +380,7 @@ Then the release, and the page with a replay of the crash in `LOG`:
 ```
 gh release create raw-logs runs-from-aws/logs-*.tar --title "Every raw log" \
   --notes "Unpack them, and faultline report --logs runs-from-aws works out every number again."
-bin/faultline site --results results --log LOG --out docs/page
+bin/faultline site --results runs-from-aws --log LOG --out docs/page
 ```
 
 Commit `results` and `docs/page`, and turn on GitHub Pages for the `docs` folder on `main`,
@@ -336,4 +393,4 @@ else, because paused things can come back and cost money again.
 
 The runner stops together with everything else, so the crash that was going on is
 cut off halfway. Its log has no end, which makes it an invalid run and never a lost
-write. Starting the batch again finishes that log, and step 5 says how to do it without.
+write. Starting the batch again finishes that log, as step 5 shows.

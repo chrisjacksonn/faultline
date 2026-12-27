@@ -33,7 +33,7 @@ A test that mocks the AWS provider has to give it three availability zones.
 
 Build the binary with `make runner`, then `terraform apply` in a database folder. `terraform output runner` there shows the server's ID and the bucket.
 
-Start a batch, named after its entry in `databases` (`main` if there's one):
+Start a batch, named after its entry in `databases`. A folder with one database calls it `main`, except ElastiCache, where it's called `valkey`:
 
 ```
 aws ssm send-command --instance-ids ID --document-name AWS-RunShellScript \
@@ -60,7 +60,7 @@ A stack that's put up again has a new bucket, and numbers its runs from 1 again.
 - Every stack makes a VPC of its own, and AWS allows 5 VPCs in a region unless you ask for more. A default VPC counts too, so expect the fifth stack at the same time to be refused.
 - After a restart of the server, start the batch again with the same name. The log that was cut off is only copied once that has happened, because faultline judges it first.
 
-## How we'll know it works
+## How we know it works
 
 - `make tf-check` passes, and so does `terraform validate` in all five database folders.
 - `terraform test` with a mocked provider checks the rules that matter: nothing open to the world, no NAT gateway, no public database subnet, encrypted parameters, and tags on everything.

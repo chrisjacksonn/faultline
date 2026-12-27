@@ -70,7 +70,7 @@ var columns = []Column{
 	{Name: "AWS promises to keep them", Means: "Its own words are below."},
 	{Name: "Middle downtime", Number: true, Means: "Of the median crash. A crash's own downtime is its median writer's longest pause, and finding the new server is part of that."},
 	{Name: "Longest downtime", Number: true, Means: "The worst writer in any crash."},
-	{Name: addedUp, Number: true, Means: "Of the median crash too, with all of a writer's pauses added together. It's only longer if the database went away more than once in one crash."},
+	{Name: addedUp, Number: true, Means: "Of the median crash too. It adds up all of a writer's pauses that had a failed write in them, so it's longer if the database went away more than once in one crash."},
 	{Name: "Stuck", Number: true, Means: "The database didn't settle in time. Such a run counts as the longest downtime there is, and says nothing about lost writes."},
 	{Name: "Invalid", Number: true, Means: "Something other than the database went wrong. Such a run is counted only here."},
 }

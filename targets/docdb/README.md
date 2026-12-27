@@ -26,7 +26,7 @@ Setups: `default`.
 - **Price:** $0.151 an hour for both instances, and about $0.40 per million writes, because a small write costs about two I/Os: the document and its index.
 - **CPU above the baseline costs extra**, and neither that price nor `--max-usd` includes it. A `db.t4g.medium` may use 20% of each of its 2 vCPUs, and AWS charges $0.09 per vCPU-hour for more: at worst $0.144 an hour for each instance, and $0.064 for the runner, a `t4g.small` with the same kind of credits.
 
-## How we'll know it works
+## How we know it works
 
 - Against MongoDB 8 in a container: writes, overwrites, read back, a killed server that keeps every confirmed write, a silent server, and a server that says no. It runs as a replica set of one. A MongoDB server on its own confirms a majority write before it's on disk, so a kill really does lose the newest ones.
 - Against a small pretend server that speaks enough of the protocol to look like a cluster of two: a failover where the old primary closes connections, one where it stays up and answers 147 or 10107, and one where it goes silent. The writer finds the new primary, and a write is never sent twice.

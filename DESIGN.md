@@ -8,7 +8,7 @@ Faultline writes to a database, crashes it on purpose, and answers two questions
 2. Start 20 writers, each with its own connection and its own keys. Each sends at most 50 writes a second: 5 to one key, always with a new value, then on to a new key.
 3. After 10 seconds of clean writing, send the crash command and keep writing.
 4. A write that fails or takes longer than 1 second is unknown. Its writer drops the connection and needs a new one. The writers that wait share one try every 0.1 seconds, so they can't overload a server that's only just back, and each try looks up which server takes writes now. Once one of them has a write confirmed, the others try at once. Each carries on with a new key, so a late write can't land on top of a confirmed one.
-5. Stop writing once the crash is proven, every writer has noticed it, and none has had an unknown write for 30 seconds. Stop after 15 minutes in any case. If some writer hasn't had a write confirmed for 30 seconds by then, the run is stuck.
+5. Stop writing once the crash is proven, every writer has noticed it, and none has had an unknown write for 30 seconds. Stop after 15 minutes in any case, or up to 30 seconds later if a write has only just failed. If some writer hasn't had a write confirmed for 30 seconds by then, the run is stuck.
 6. Read every key back. Wait for the standby to be healthy too, at least 60 seconds and at most 15 minutes, and read everything again in case the failover undid itself. If a confirmed write is gone, that answer may just have been stale, so read once more 60 seconds later. The last read decides.
 7. Judge the log, save a small summary, and, unless the run is stuck, move the cleanup deadline on AWS to 4 hours from now.
 
@@ -72,7 +72,7 @@ A newer write hides what became of the older ones on its key. So each key with a
 
 A writer's downtime is the longest gap between two of its `ok` lines in a row that ends after the `crash` line. The crash's downtime is the median of its writers: with an even number, the average of the middle two, rounded down. The longest one is reported next to it.
 
-That's how long an application would have waited. It's a little more than the database was really away: up to 0.02 seconds since the last write, up to 0.1 until the next try, and twice the time it takes to find the new server, log in and write, because one writer goes first. An outage under a second can look like a whole one, because a writer waits that long for a silent server. And if the tool or its own network stalls for less than a second, nobody notices, and downtime can be wrong by that much.
+That's how long an application would have waited. It's a little more than the database was really away: up to 0.02 seconds since the last write, up to 0.1 until the next try, and twice the time it takes to find the new server, log in and write, because one writer goes first. An outage under a second can look like a whole one, because a writer waits that long for a silent server. For the same reason single writers can be up to a second late, which shows in the longest downtime and not in the median. And each time the tool or its own network stalls for less than a second, nobody notices, and downtime can be wrong by that much.
 
 Two more numbers are reported:
 
@@ -81,7 +81,7 @@ Two more numbers are reported:
 
 ## Invalid runs and stuck runs
 
-A run is **invalid** if something other than the database went wrong. It's never deleted or hidden, but it has no lost writes and no downtime. These are all the reasons:
+A run is **invalid** if its numbers can't be trusted, nearly always because something other than the database went wrong. It's never deleted or hidden, but it has no lost writes and no downtime. These are all the reasons:
 
 1. The log is damaged. The first line isn't `start`, the last line isn't `end` or has no newline, or a line isn't a JSON object in UTF-8 with the fields from the table. Only `err`, `note` and `v` may be missing, and `null` is the same as missing. A name that's in an object twice is damage too, and so is half a character such as `\ud800`, even in a field you skip.
 2. The lines contradict each other. A writer has a number from 1 to `settings.writers`. Its `n` goes 1, 2, 3, its `k` starts at 1 and never skips a number or goes back, and its `t` never goes down. Every `send` gets exactly one `ok` or `unknown`, before that writer's next `send`. Nothing is sent to a key again after an unknown write. All writing is over when the first `read` comes. Reads count from 1. A key is read at most once in each, and only if it was written. No read finds a write that was never sent to that key, such as write 0. There's one `start` and one `end`, and nothing comes before `start` or after `end`. There's one `crash` at most, and one `crashed` at most, which doesn't come before `crash`.

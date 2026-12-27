@@ -26,7 +26,7 @@ Setups: `default`.
 - **Terraform:** Standard storage, because that's what most people run. Two instances in two zones, one day of backups (the least Aurora allows), and engine 17.11 with extended support turned off. Backups run 17:00 to 17:30 UTC and maintenance Mondays 18:00 to 18:30 UTC, so don't test then. Terraform makes up the password on the first apply.
 - **Price:** $0.146 an hour for both instances, and about $0.20 per million writes, because one small write costs about one I/O.
 
-## How we'll know it works
+## How we know it works
 
 - Against PostgreSQL 17 in a container: writes, overwrites, read back, a killed server, a silent server, a server that says no, and an address that moves to another server.
 - A function called `aurora_inject_crash` in the container really crashes PostgreSQL, so the injector and its proof are tested against a real restart. A connection that drops without a restart isn't accepted as proof.

@@ -2,7 +2,6 @@ package results
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -13,8 +12,8 @@ import (
 	"github.com/chrisjacksonn/faultline/internal/core"
 )
 
-// Read reads every result file under the folders. left names the logs next to them that
-// have no result. A file it can't read is an error, because leaving one out would change
+// Read reads every result file under the folders. left names the logs under them that
+// no result came from. A file it can't read is an error, because leaving one out would change
 // the numbers without saying so. So is a folder with nothing in it, if there are others:
 // its name is wrong.
 func Read(dirs ...string) (results []core.Result, left []string, err error) {
@@ -68,7 +67,7 @@ func Read(dirs ...string) (results []core.Result, left []string, err error) {
 			return nil, nil, fmt.Errorf("there are no results in %s", dir)
 		}
 	}
-	left, err = leftLogs(dirs)
+	left, err = leftLogs(dirs, seen)
 	return results, left, err
 }
 
@@ -121,13 +120,11 @@ func Judge(dirs ...string) (results []core.Result, left []string, err error) {
 	return results, left, nil
 }
 
-// leftLogs names the logs that have no result. The tool was killed during such a
-// run, and until the batch is started again the log is all there is. A folder can
-// hold several --out folders, so every logs folder in it is looked at, next to its
-// own results.
-func leftLogs(dirs []string) ([]string, error) {
+// leftLogs names the logs of runs that aren't known yet, each one once. The tool was
+// killed during such a run, and until the batch is started again the log is all there
+// is. A folder can hold several --out folders, so every logs folder in it is looked at.
+func leftLogs(dirs []string, known map[string]bool) ([]string, error) {
 	var left []string
-	seen := map[string]bool{}
 	for _, dir := range dirs {
 		dir, err := filepath.EvalSymlinks(dir)
 		if err != nil {
@@ -143,21 +140,9 @@ func leftLogs(dirs []string) ([]string, error) {
 			}
 			for _, log := range logs {
 				id, isLog := strings.CutSuffix(strings.TrimSuffix(log.Name(), ".gz"), ".jsonl")
-				// A kill can leave a log both compressed and not.
-				if !isLog || seen[filepath.Join(path, id)] {
-					continue
-				}
-				seen[filepath.Join(path, id)] = true
-				// A run's result is filed under its ID without the number and what comes after it.
-				batch := id
-				for range 2 {
-					batch = batch[:max(strings.LastIndex(batch, "-"), 0)]
-				}
-				_, err := os.Stat(filepath.Join(filepath.Dir(path), "results", batch, id+".json"))
-				if errors.Is(err, fs.ErrNotExist) {
+				if isLog && !known[id] {
+					known[id] = true // a kill can leave a log both compressed and not
 					left = append(left, fmt.Sprintf("%s: no result, log %s", id, log.Name()))
-				} else if err != nil {
-					return err
 				}
 			}
 			return nil

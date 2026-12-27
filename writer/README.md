@@ -23,7 +23,7 @@ func (g *Group) Stop()            // returns once everything is logged and close
 - `Stop` lets every writer finish the write it's on. It waits a moment for connections that were given up on, but not forever.
 - A writer claims a key in `Status.Keys` only once a write to it is in the log, so nobody reads back a key that was never written.
 
-## How we'll know it works
+## How we know it works
 
 - Tests with `testing/synctest` and a scripted target check the exact lines and times for a clean run, a dropped connection, a connection that hangs, and a database that is away for a known time.
 - Every log it makes with the pretend database is one `checker` accepts.

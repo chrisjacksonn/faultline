@@ -40,7 +40,7 @@ A run ID looks like `aurora-default-failover-0007-k7q2m`. The number counts with
 - **`report`:** everything there is to say about the runs, in Markdown. `internal/results` finds the words, for the page that `faultline site` builds too, so the two can't say different things. One table for each crash type, with one row per database and setup. It says "5210 lost in 1 of 20 crashes" or "0 lost in 20 crashes", and never that a database doesn't lose data. Then what the columns mean, what it all cost, every run that somebody has to look at, logs without a result, late writes, what AWS says about confirmed writes, and why each stuck or invalid run is one. It warns if the runs used different settings. A folder that would be left out, such as an empty one next to others, is an error. With `--logs` it doesn't read any results and judges every raw log again, so anybody can work out the numbers from the published logs.
 - **`decide`:** the go or stop test from `core.Decide`, with the numbers behind it and every warning right under the answer. Each side also says how many runs were stuck or invalid, and what they cost. It gives no answer if a run is on both sides, or if it would be STOP while a side has no valid run.
 
-## How we'll know it works
+## How we know it works
 
 - `faultline run --target fake --count 50` finishes, and so does the same command after being killed with SIGKILL halfway, with 50 good runs and the killed one kept as invalid.
 - The pretend database loses writes only in the setups that are meant to, and the results say exactly how many.

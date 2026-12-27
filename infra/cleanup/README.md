@@ -34,7 +34,7 @@ terraform -chdir=infra/cleanup/terraform apply
 - **Noise:** the Lambda's run fails, and says why in its log, for a mistake like that, or when something is still there two hours after its deadline and won't go. A server that AWS still calls shutting down counts as that, though AWS agrees to terminate it again.
 - **Cost:** close to nothing. No log is kept longer than a week.
 
-## How we'll know it works
+## How we know it works
 
 - Tests against a pretend AWS cover the order, errors halfway, something that is still being deleted, a list that comes in pages, and a throttled call.
 - A test makes a stack out of every type our Terraform uses, and nothing is left after a few rounds. Another reads the Terraform of all five databases and fails if there's a resource type it can't delete.

@@ -68,7 +68,7 @@ func TestReportAndSiteAgree(t *testing.T) {
 	}
 	for _, both := range []string{
 		"PostgreSQL crashed and had to restart.",
-		"Of the median crash too, with all of a writer's pauses added together.",
+		"It adds up all of a writer's pauses that had a failed write in them,",
 		"about $2.50 at list prices",
 		"aurora default: Aurora's own words",
 		"4 confirmed writes missing in a run that can't be judged, log broken.jsonl.gz",

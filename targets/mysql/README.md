@@ -31,7 +31,7 @@ Setups: `default`.
 
 RDS Multi-AZ has ["automatic database failover that completes as quickly as 60 seconds with zero data loss"](https://aws.amazon.com/rds/features/multi-az/). About the crash used here, a reboot with failover, AWS also [says](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_RebootInstance.html): "To avoid the possibility of data loss, we recommend stopping transactions on your DB instance before rebooting with a failover." Faultline doesn't stop writing, because losing writes is what it looks for. So a lost write has to be read next to both sentences, and both are in the promise that goes into every result.
 
-## How we'll know it works
+## How we know it works
 
 - Against MySQL 8.4 in a container: writes, overwrites, read back, a killed server, a silent server, a server that says no, and an address that moves to another server.
 - The number of connections and queries that the server counts matches what was sent, so nothing retries in secret.

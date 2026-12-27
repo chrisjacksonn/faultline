@@ -158,9 +158,13 @@ func TestWaitsHalfAnHourForTheDatabase(t *testing.T) {
 		tr := newTrouble()
 		tr.healthy = func() error { return errors.New("the standby is still starting") }
 		start := time.Now()
-		b, _, err := tr.crashes(t.Context(), t, 1)
+		b, printed, err := tr.crashes(t.Context(), t, 1)
 		if err == nil || !strings.Contains(err.Error(), "standby is still starting") || len(b.done) != 0 {
 			t.Errorf("got %v and %d results", err, len(b.done))
+		}
+		// Somebody who looks after a minute has to see what it's waiting for.
+		if want := "fake-default-failover waits up to 30m0s for the database: the standby is still starting\n"; printed != want {
+			t.Errorf("printed %q, want %q", printed, want)
 		}
 		if waited := time.Since(start); waited < healthLimit || waited > healthLimit+time.Minute {
 			t.Errorf("waited %s", waited)

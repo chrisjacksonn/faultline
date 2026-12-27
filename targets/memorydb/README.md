@@ -21,7 +21,7 @@ Setups: `default`.
 - **Terraform:** no snapshots, TLS on, and our own parameter group. No password, because only the runner can reach the port. Maintenance is on Sundays from 08:00 to 09:00 UTC, the snapshot window is 06:00 to 07:00 UTC, and there are no automatic upgrades. Destroying it takes at least 5 minutes.
 - **Price:** $0.067 an hour for both nodes and $0.024 for the runner. Writes are free up to 10 TB a month.
 
-## How we'll know it works
+## How we know it works
 
 - Against Valkey in containers, as a cluster of one shard with a replica: writes, overwrites, read back, a killed primary, a silent primary, and a promoted replica with a new primary to find.
 - The sixth crash in 24 hours is refused, also after a restart and also when the file is gone but CloudTrail remembers.
