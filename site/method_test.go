@@ -87,3 +87,21 @@ func TestAnEmptySettingIsShown(t *testing.T) {
 	_, page := build(t, "--results", saved(t, r))
 	has(t, page, "synchronous_commit", "synchronous_standby_names")
 }
+
+// DESIGN.md is more careful in both places. A database can also fail a write by itself
+// before the crash command, and that makes the run invalid. And writing goes on for up
+// to 30 seconds past the 15 minutes if a write has only just failed.
+func TestThePageGoesNoFurtherThanTheDesign(t *testing.T) {
+	r := made("aurora-default-failover-0001-k7q2m", "aurora", core.Failover, core.Invalid, 0, 0)
+	r.Reason, r.Run.Settings = "the tool gave up: a write failed before the crash", core.Defaults()
+	_, page := build(t, "--results", saved(t, r))
+	has(t, page, r.Reason, "900 seconds after the crash command, or up to 30 seconds later if a write has only just failed")
+	for _, claim := range []string{
+		"<dt>Invalid</dt><dd>Something other than the database went wrong.",
+		"<dt>Writing stops at the latest after</dt><dd>900 seconds</dd>",
+	} {
+		if strings.Contains(page, claim) {
+			t.Errorf("DESIGN.md doesn't go as far as %q", claim)
+		}
+	}
+}

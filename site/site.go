@@ -38,7 +38,7 @@ func Command(ctx context.Context, args []string, stdout io.Writer) error {
 	}
 	if *log != "" {
 		var err error
-		if p.Replay, err = loadReplay(*log); err != nil {
+		if p.Replay, err = loadReplay(*log, maxData); err != nil {
 			return err
 		}
 	}

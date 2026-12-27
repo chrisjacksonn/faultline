@@ -72,7 +72,7 @@ var columns = []Column{
 	{Name: "Longest downtime", Number: true, Means: "The worst writer in any crash."},
 	{Name: addedUp, Number: true, Means: "Of the median crash too. It adds up all of a writer's pauses that had a failed write in them, so it's longer if the database went away more than once in one crash."},
 	{Name: "Stuck", Number: true, Means: "The database didn't settle in time. Such a run counts as the longest downtime there is, and says nothing about lost writes."},
-	{Name: "Invalid", Number: true, Means: "Something other than the database went wrong. Such a run is counted only here."},
+	{Name: "Invalid", Number: true, Means: "Its numbers can't be trusted, nearly always because something other than the database went wrong. Such a run is counted only here."},
 }
 
 // Of puts results into words. left has the logs that no result came from.

@@ -14,14 +14,23 @@ import (
 	"github.com/chrisjacksonn/faultline/internal/results"
 )
 
-const (
-	// Writes come 20 ms apart, so anything much longer than that is a pause
-	// somebody may want to see.
-	shortestPause = 100 * time.Millisecond
-	// The whole page has to stay under 1 MB, and everything but the data is far
-	// smaller than what this leaves.
-	maxData = 900_000
-)
+// The whole page has to stay under 1 MB, and everything but the data is far
+// smaller than what this leaves.
+const maxData = 900_000
+
+// shortestPause is the shortest time without a confirmed write that is always drawn.
+const shortestPause = 100 * time.Millisecond
+
+// pauseFor is the same for a run with these settings. A writer usually has its turn
+// every 20 ms. With far fewer writes a second it's nearly always waiting for one, and
+// if it was late it leaves one out. So then a pause is longer than three turns.
+func pauseFor(s core.Settings) time.Duration {
+	if s.Writers < 1 || s.Rate < s.Writers { // only in a damaged log
+		return shortestPause
+	}
+	turn := time.Second / time.Duration(s.Rate/s.Writers)
+	return max(shortestPause, 3*turn)
+}
 
 // replay is the one crash the page plays back.
 type replay struct {
@@ -30,6 +39,7 @@ type replay struct {
 	Verdict          string   // how the checker judged it
 	Note             string   // how the crash was proven
 	Pause            string   // confirmed writes closer together than this may be one bar
+	Merged           bool     // and lost ones too
 	Writers          []writer // the same facts as the picture, as a table
 	data             []byte   // data.js
 }
@@ -39,8 +49,9 @@ type writer struct {
 	Lost, Downtime        string
 }
 
-// loadReplay reads a raw log, has the checker judge it and thins it out.
-func loadReplay(path string) (*replay, error) {
+// loadReplay reads a raw log, has the checker judge it and thins it out until
+// data.js is at most limit bytes.
+func loadReplay(path string, limit int) (*replay, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
@@ -90,28 +101,32 @@ func loadReplay(path string) (*replay, error) {
 	}
 	rp.Writers = perWriter(recs, lost, downtimes, writers)
 
-	var pause time.Duration
-	if rp.data, pause, err = dataFile(recs, lost, downtimes, writers, maxData); err != nil {
+	var drawn timeline
+	if rp.data, drawn, err = dataFile(recs, lost, downtimes, writers, pauseFor(run.Settings), limit); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
-	rp.Pause = fmt.Sprintf("%d ms", pause.Milliseconds())
+	rp.Pause, rp.Merged = fmt.Sprintf("%d ms", drawn.Pause), drawn.Merged
 	return rp, nil
 }
 
-// dataFile writes data.js in at most limit bytes. If the data is too big, fewer
-// pauses are drawn. Unknown writes, lost writes and each writer's longest gap
-// are always kept.
-func dataFile(recs []core.Record, lost map[core.Write]bool, downtimes []int64, writers, limit int) ([]byte, time.Duration, error) {
-	for pause := shortestPause; pause < time.Hour; pause *= 2 {
-		b, err := json.Marshal(thin(recs, lost, downtimes, writers, pause))
-		if err != nil {
-			return nil, 0, err
-		}
-		if len(b) <= limit {
-			return slices.Concat([]byte("window.replay = "), b, []byte(";\n")), pause, nil
+// dataFile writes data.js in at most limit bytes, and returns what's in it. If it's
+// too big, lost writes that are close together share a mark, and if that isn't enough,
+// fewer pauses are drawn. Unknown writes, each writer's longest gap and the number of
+// lost writes are always kept.
+func dataFile(recs []core.Record, lost map[core.Write]bool, downtimes []int64, writers int, pause time.Duration, limit int) ([]byte, timeline, error) {
+	for ; pause < time.Hour; pause *= 2 {
+		for _, merged := range []bool{false, true} {
+			t := thin(recs, lost, downtimes, writers, pause, merged)
+			b, err := json.Marshal(t)
+			if err != nil {
+				return nil, timeline{}, err
+			}
+			if b = slices.Concat([]byte("window.replay = "), b, []byte(";\n")); len(b) <= limit {
+				return b, t, nil
+			}
 		}
 	}
-	return nil, 0, errors.New("too many unknown or lost writes to fit on the page")
+	return nil, timeline{}, errors.New("too many unknown writes to fit on the page")
 }
 
 func verdict(r core.Result) string {

@@ -20,7 +20,9 @@ open /tmp/try/page/index.html
 
 The output is `index.html`, `style.css` and, with a log, `replay.js` and `data.js`. The tables are plain HTML, so only the replay needs JavaScript.
 
-The replay draws confirmed writes that came less than 100 ms apart as one bar. It never merges across an unknown write, a lost write or a writer's longest gap. If a log is still too big, it doubles the 100 ms until the page fits, and the page says what it used.
+The replay draws confirmed writes that came less than 100 ms apart as one bar. If a plan asks for so few writes a second that three of a writer's turns take longer than that, it goes by those. It never merges across an unknown write, a lost write or a writer's longest gap. If that's still too big for the page, lost writes less than 100 ms apart share a mark too, and after that it doubles the 100 ms until everything fits. The page says so, and every count on it stays exact.
+
+It ends with the last write, because that's when the tool stopped the writers. If they were all still waiting for the database by then, it shows the whole wait.
 
 ## What it must do
 
@@ -36,6 +38,7 @@ The replay draws confirmed writes that came less than 100 ms apart as one bar. I
 
 - Built from pretend results and a pretend log, the page's numbers match `faultline report` exactly.
 - A test reads the built page back and finds the same writes, gaps and lost writes as the log has.
+- Other tests open the page in Chrome or Chromium, and are skipped without one. At every step of the slider the words and marks say what the log says, and a finger can scroll past the picture without moving it.
 - It looks right at 390 and 1440 pixels wide, light and dark, checked in a real browser.
 - Text from logs and results can't inject HTML or a script.
 

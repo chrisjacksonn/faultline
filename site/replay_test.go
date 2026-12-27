@@ -112,3 +112,18 @@ func TestAWriterNumberThatCannotBeTrue(t *testing.T) {
 `, 1<<62))
 	_ = Command(context.Background(), []string{"--log", path, "--out", t.TempDir()}, io.Discard)
 }
+
+// Of the four crash types, this is the one that begins with a vowel.
+func TestAnInstanceCrashReadsLikeEnglish(t *testing.T) {
+	log, err := os.ReadFile(logFile(t, "clean"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "instance.jsonl")
+	write(t, path, strings.Replace(string(log), `"crash":"failover"`, `"crash":"instance-crash"`, 1))
+	_, html := build(t, "--log", path)
+	has(t, html, "of fake default, handmade, none.")
+	if strings.Contains(html, "a instance") {
+		t.Error(`the replay begins with "a instance-crash of"`)
+	}
+}

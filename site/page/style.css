@@ -70,8 +70,8 @@ canvas { display: block; width: 100%; touch-action: pan-y; cursor: crosshair; }
 
 /* The keys are drawn the way the marks are, so they don't rely on colour. */
 .legend { max-width: none; }
-.key { display: inline-block; vertical-align: middle; margin: 0 0.35rem 0 0.9rem; }
-.key:first-child { margin-left: 0; }
+.legend span { white-space: nowrap; margin-right: 0.9rem; }
+.key { display: inline-block; vertical-align: middle; margin-right: 0.35rem; }
 .key.confirmed { width: 1.25rem; height: 6px; background: var(--confirmed); }
 .key.unknown { width: 1.25rem; height: 10px; border: 1px solid var(--ink); }
 .key.lost { width: 4px; height: 14px; background: var(--accent); }

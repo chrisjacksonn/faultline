@@ -32,7 +32,7 @@ type Outcome string
 
 const (
 	Valid   Outcome = "valid"   // the run measured what it was meant to
-	Invalid Outcome = "invalid" // something other than the database went wrong
+	Invalid Outcome = "invalid" // the numbers can't be trusted, nearly always because something other than the database went wrong
 	Stuck   Outcome = "stuck"   // the database didn't come back in time
 )
 

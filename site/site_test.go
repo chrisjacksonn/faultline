@@ -3,6 +3,7 @@ package site
 import (
 	"context"
 	"encoding/json"
+	"html"
 	"io"
 	"os"
 	"path/filepath"
@@ -129,5 +130,23 @@ func TestMissingWritesInARunThatCannotBeJudgedAreShown(t *testing.T) {
 	has(t, html, "a person has to look at their logs.", "a-1: 4 confirmed writes missing in a run that can&#39;t be judged")
 	if _, html := build(t, "--results", saved(t, made("a-1", "aurora", core.Failover, core.Invalid, 0, 0))); strings.Contains(html, "person has to look") {
 		t.Error("warns when nothing was missing")
+	}
+}
+
+// None of these changes a number, and leaving any of them out would mislead.
+func TestWhatTheResultsAreAndWhichRunsWentWrong(t *testing.T) {
+	stuck := made("s-1", "aurora", core.Failover, core.Stuck, 0, 0)
+	stuck.Reason = "the database didn't settle in time"
+	_, page := build(t, "--results", saved(t, stuck,
+		made("f-1", "fake", core.Failover, core.Valid, 0, 4),
+		made("n-1", "aurora", "network-cut", core.Valid, 7, 4),
+	))
+	has(t, html.UnescapeString(page),
+		`Rows for the target "fake" come from a pretend database`,
+		"<h3>network-cut</h3>", "7 lost in 1 crash",
+		"s-1, stuck: the database didn't settle in time",
+	)
+	if _, page := build(t, "--results", saved(t, stuck)); strings.Contains(page, "pretend") {
+		t.Error("calls a real database pretend")
 	}
 }

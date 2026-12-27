@@ -7,7 +7,11 @@
   const slider = document.getElementById("time");
   const button = document.getElementById("play");
   const now = document.getElementById("now");
-  const rows = document.querySelectorAll(".writers tbody tr");
+  // Each writer's downtime, from the table under the picture.
+  const downtimes = Array.from(document.querySelectorAll(".writers tbody tr"), function (row) {
+    return row.lastElementChild.textContent;
+  });
+  const judged = downtimes.length > 0 && downtimes[0] !== "not judged";
   const stillPlease = window.matchMedia("(prefers-reduced-motion: reduce)");
 
   function triples(list, make) {
@@ -16,18 +20,21 @@
     return out;
   }
   const lanes = run.lanes.map(function (lane) {
-    // Lost writes are stored as steps from the one before, so add them up.
-    const lost = [];
+    const stretch = function (from, to, count) { return { from: from, to: to, count: count }; };
+    // Lost writes are stored as steps from the one before, so add them up. If there
+    // are too many for that, they're stretches like the others.
+    const lost = triples(lane.lostSpans || [], stretch);
     let n = 0, t = 0;
     for (let i = 0; i < lane.lost.length; i += 2) {
       n += lane.lost[i];
       t += lane.lost[i + 1];
-      lost.push({ n: n, t: t });
+      lost.push({ n: n, from: t, to: t, count: 1 });
     }
     return {
-      spans: triples(lane.spans, function (from, to, count) { return { from: from, to: to, count: count }; }),
+      spans: triples(lane.spans, stretch),
       unknown: triples(lane.unknown, function (n, from, to) { return { n: n, from: from, to: to }; }),
       lost: lost,
+      fine: lane.fine,
     };
   });
 
@@ -71,24 +78,25 @@
       c.fillText(s + " s", x, height - bottom / 2);
     }
 
-    // Each writer's number on the left and its downtime on the right, the same
-    // text as in the table under the picture.
+    // Each writer's number on the left and its downtime on the right.
     c.textAlign = "right";
     lanes.forEach(function (lane, i) {
       const y = top + i * laneHeight + laneHeight / 2;
-      const down = rows[i].lastElementChild.textContent;
       c.fillStyle = quiet;
       c.fillText(i + 1, left - 8, y);
-      if (down !== "not judged") c.fillText(down, width, y);
+      if (judged) c.fillText(downtimes[i], width, y);
     });
 
     // Everything after the playhead hasn't happened yet.
-    c.save();
-    c.beginPath();
-    c.rect(left - 1, 0, xOf(at, width) - left + 3, height);
-    c.clip();
-    lanes.forEach(function (lane, i) {
-      const y = top + i * laneHeight + laneHeight / 2;
+    function upToNow(paint) {
+      c.save();
+      c.beginPath();
+      c.rect(left - 1, 0, xOf(at, width) - left + 3, height);
+      c.clip();
+      lanes.forEach(function (lane, i) { paint(lane, top + i * laneHeight + laneHeight / 2); });
+      c.restore();
+    }
+    upToNow(function (lane, y) {
       c.fillStyle = confirmed;
       lane.spans.forEach(function (s) {
         const x = xOf(s.from, width);
@@ -100,12 +108,7 @@
         const x = xOf(u.from, width);
         c.strokeRect(x + 0.5, y - 4.5, Math.max(2, xOf(u.to, width) - x - 1), 9);
       });
-      c.fillStyle = accent;
-      lane.lost.forEach(function (l) {
-        c.fillRect(xOf(l.t, width) - 1, y - 7, 2, 14);
-      });
     });
-    c.restore();
 
     // Each line has its name at the top, on the side where it fits.
     let taken = left; // how far to the right the last name reaches
@@ -131,6 +134,16 @@
     marker(run.crash, "crash command", false);
     marker(run.crashed, "proven", true);
 
+    // Lost writes come last. Most were confirmed right before the crash command, and its
+    // line would hide them.
+    upToNow(function (lane, y) {
+      c.fillStyle = accent;
+      lane.lost.forEach(function (l) {
+        const x = xOf(l.from, width);
+        c.fillRect(x - 1, y - 7, xOf(l.to, width) - x + 2, 14);
+      });
+    });
+
     if (at < end) {
       c.fillStyle = accent;
       c.fillRect(xOf(at, width), top - 6, 1, height - top - bottom + 6);
@@ -140,15 +153,16 @@
   // Says in words what the picture shows at the playhead.
   function describe() {
     let writing = 0, unknown = 0, lost = 0;
-    const recent = function (t) { return t <= at && t >= at - run.pause; };
+    const here = function (s) { return s.from <= at && s.to >= at - run.pause; };
     lanes.forEach(function (lane) {
-      if (lane.spans.some(function (s) { return s.from <= at && s.to >= at - run.pause; }) ||
-          lane.lost.some(function (l) { return recent(l.t); })) {
-        writing++;
-      }
+      if (lane.spans.some(here) || lane.lost.some(here) || at >= run.end && lane.fine) writing++;
       unknown += lane.unknown.filter(function (u) { return u.to <= at; }).length;
-      lost += lane.lost.filter(function (l) { return l.t <= at; }).length;
     });
+    for (let i = 0, t = 0; i < run.lostSteps.length; i += 2) {
+      t += run.lostSteps[i] * slider.step;
+      if (t > at) break;
+      lost += run.lostSteps[i + 1];
+    }
     let text = "At " + seconds(at);
     if (run.crash >= 0) {
       text += at < run.crash ?
@@ -156,7 +170,7 @@
         ", " + seconds(at - run.crash) + " after the crash command";
     }
     text += ": " + writing + " of " + lanes.length + " writers are getting writes confirmed. " +
-      "So far " + unknown + " unknown and " + lost + " later found lost.";
+      "So far " + unknown + " unknown" + (judged ? " and " + lost + " later found lost." : ".");
     now.textContent = text;
     slider.setAttribute("aria-valuetext", text);
   }
@@ -187,11 +201,17 @@
   }
 
   // Dragging moves the playhead. Pointing says what is under the pointer.
+  let finger = null; // where one came down, until it's clear that it isn't scrolling the page
   function point(event) {
     const box = canvas.getBoundingClientRect();
     const each = end / (box.width - left - right); // milliseconds in one pixel
     const t = (event.clientX - box.left - left) * each;
     if (event.buttons & 1) {
+      if (finger) {
+        const across = Math.abs(event.clientX - finger.x);
+        if (across < 8 || across < Math.abs(event.clientY - finger.y)) return;
+        finger = null;
+      }
       stop();
       show(t);
       return;
@@ -204,11 +224,12 @@
     }
     const near = 3 * each;
     const under = function (s) { return t >= s.from - near && t <= s.to + near; };
-    const lost = lane.lost.find(function (l) { return Math.abs(l.t - t) <= near; });
+    const lost = lane.lost.find(under);
     const unknown = lane.unknown.find(under);
     const span = lane.spans.find(under);
     let text = "no confirmed write here";
-    if (lost) text = "lost write " + lost.n + ", confirmed at " + seconds(lost.t);
+    if (lost && lost.n) text = "lost write " + lost.n + ", confirmed at " + seconds(lost.to);
+    else if (lost) text = lost.count + " lost, confirmed from " + seconds(lost.from) + " to " + seconds(lost.to);
     else if (unknown) text = "unknown write " + unknown.n + ", sent at " + seconds(unknown.from) + ", failed at " + seconds(unknown.to);
     else if (span) text = span.count + " confirmed from " + seconds(span.from) + " to " + seconds(span.to);
     canvas.title = "Writer " + (i + 1) + ": " + text;
@@ -220,9 +241,16 @@
   slider.addEventListener("input", function () { stop(); show(Number(slider.value)); });
   canvas.addEventListener("pointerdown", function (event) {
     canvas.setPointerCapture(event.pointerId);
+    finger = event.pointerType === "touch" || event.pointerType === "pen" ? { x: event.clientX, y: event.clientY } : null;
     point(event);
   });
   canvas.addEventListener("pointermove", point);
+  // A tap. The browser doesn't call it one if the finger scrolled.
+  canvas.addEventListener("click", function (event) {
+    const box = canvas.getBoundingClientRect();
+    stop();
+    show((event.clientX - box.left - left) * end / (box.width - left - right));
+  });
 
   // Nothing moves for people who have asked their system for less motion. They
   // still have the slider.
