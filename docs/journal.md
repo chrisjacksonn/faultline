@@ -78,3 +78,106 @@ tests use 8.4, with the setting that refuses versions that need the extra fee.
 The plan said us-east-1. New AWS accounts now get one region based on the
 owner's address, never us-east-1, and most others are blocked. So the region
 comes from the AWS login instead of the code.
+
+## 2026-12-27: Building the five databases
+
+### Every driver does more than you ask
+
+The whole test rests on one try per write. A driver that quietly tries again hides
+the crash it was sent to measure. For three of the four drivers, the settings
+alone weren't enough to stop it:
+
+- **go-redis** dials twice even with `DialerRetries` at 1. After a failed dial it
+  starts a second one in the background, which goes on until the client is closed.
+  Each client now gets a dialer that only works once.
+- **pgx** opens a second connection after a write times out, to ask the server to
+  cancel it, and keeps the old one open for 15 seconds. The second dial is blocked
+  now, and the old socket is closed at once.
+- **The MongoDB driver** replaces a dropped connection by itself, so the next write
+  is confirmed as if nothing had happened. Each writer now owns its dialer and
+  shuts it as soon as the driver announces a second connection.
+
+For MySQL the answer was to leave `database/sql` out. Its pool retries on its own,
+and the driver underneath can be used directly.
+
+### Tests that pass for the wrong reason
+
+Breaking the code on purpose, to see whether a test notices, found more problems
+than the tests did.
+
+- The DocumentDB failover tests passed with retries switched on. The pretend
+  cluster moved its DNS name in an instant and never sent an error that a driver
+  would retry. With both fixed, the same driver sent one refused write thousands of
+  times within a second.
+- The check that a dropped connection stays dead passed without the code that keeps
+  it dead. Its three tries were over before the driver had recovered. It now waits
+  a second and a half and tries once more.
+- The Redis retry check also passed with retries on, because a dropped connection
+  is never used again anyway. The server now has to refuse a write, which the
+  driver would send four times.
+- One test run was piped into `tail`, which hid that it had failed, and a broken
+  test went in with the next commit.
+
+### What proves that a database crashed
+
+An API that says "failover started" proves nothing, so every database needs its
+own proof, and each one can be fooled.
+
+- Killing one PostgreSQL process crashes the server without changing its start
+  time. The proof also looks at the age of the oldest background process.
+- DocumentDB's API names the new primary before anything has happened. Only a
+  different server that calls itself the primary, asked on a new connection,
+  counts.
+- A Redis primary that is cut off goes on saying that it's the primary. Asking both
+  servers and believing the first answer could send the final read to the old one,
+  which would hide every lost write. The one with the newer election number wins.
+- If the primary had moved just before the power was cut, the old move looked like
+  the crash. A promotion that is already there when the command goes out doesn't
+  count any more.
+
+### The rule that would have thrown away the best result
+
+A run was invalid if a writer never noticed the crash, because then the crash
+hadn't reached it. That sounds right, but there's one failure in which a writer
+notices nothing: two servers that both take writes at the same time. The old one
+goes on confirming, and all of it is gone later. It's the worst thing a database
+can do, and the rule would have filed it under "something went wrong with the
+test". Those writers are now counted and reported as untouched, and the run
+counts.
+
+### A faster test found a bug
+
+The tests of whole crashes took half a minute, so they were cut down to fewer
+writes and shorter waits. One of them then failed: when the wait for the standby
+was shorter than the pause between the two reads, the second read came too early,
+and a failover that undoes itself could have slipped through. The slow version had
+never tried those settings.
+
+### The beat went from once a second to five times
+
+The tool writes a beat while it runs and has a network, and a run is invalid if
+the beats stop. At first a gap of 3 seconds was allowed. But a tool that freezes
+for 2.9 seconds adds 2.9 seconds to the downtime, and nobody would know. The limit
+is now 1 second, which is also as long as a write may take.
+
+### Three programs, one page
+
+DESIGN.md is meant to be all that anybody needs to write their own checker. To
+test that, two checkers were written in Python by authors who had only that page,
+and all three were run on hundreds of thousands of damaged logs.
+
+They agreed on every number in a good log. On broken logs, the Go checker was too
+kind. It read a missing time as 0, took a `T` for a `t`, and accepted a log with
+two endings. None of that happens in a log the tool writes, but a checker that
+guesses can't be trusted when something does go wrong. It now reads every line
+strictly by the table on the page, and 13 new handmade logs hold it to that. The
+old version got 12 of them wrong.
+
+The page was unclear in places too, and those sentences were rewritten.
+
+### Not every database promises the same
+
+A lost write only breaks a promise if somebody made one. AWS says that ElastiCache
+can lose recent writes in a failover, and that MemoryDB and DocumentDB can't. So
+the results quote AWS's own words for each setup, with a link, next to the number
+of lost writes.
