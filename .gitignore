@@ -40,6 +40,9 @@ terraform.rc
 # Raw crash logs go out as a GitHub release, so only summaries live in the repo
 /logs/
 /runs/
+
+# Copied from AWS, with account numbers and addresses in the saved settings
+/runs-from-aws/
 *.gz
 *.zst
 

@@ -1,0 +1,209 @@
+# Running it on AWS
+
+Every command, in order, from an account with nothing in it to an account with
+nothing in it again. Run them from the top folder of the repo.
+
+**None of this has run on a real account yet.** The README of each part ends with
+what only a real account can show, and the first run has to check those lists.
+
+## Before you start
+
+**Tools:** Go, Terraform 1.15 or newer, version 2 of the AWS CLI, and `jq`.
+
+**The account:**
+
+- It needs the paid plan. The free plan has no MemoryDB, DocumentDB or Fault
+  Injection Service, and it doesn't allow the Aurora and MySQL setups used here.
+- Set a monthly spend limit before anything is running, if your account offers one.
+  AWS stops everything in the project when it's reached, also a test that is
+  halfway. The limit is a safety net, and not a way to turn things off.
+- Every runner uses 2 vCPUs, and a new account often starts with 5. For more than
+  two databases at a time, raise "Running On-Demand Standard instances" first. That
+  can take a couple of days.
+
+**Logging in:** everything is made in the region of your login.
+
+```
+aws login --profile faultline
+export AWS_PROFILE=faultline
+aws sts get-caller-identity
+aws configure get region
+```
+
+The third command shows your account number, so don't paste it anywhere public. The
+login lasts 12 hours. A batch keeps going without it, because the runner has
+permissions of its own.
+
+## What it costs
+
+List prices in us-east-1 on 2026-12-26, with the runner included. The servers cost
+the same in us-east-2.
+
+| Stack | Dollars an hour | On top |
+|---|---|---|
+| Aurora | 0.17 | about 0.20 per million writes |
+| MySQL | 0.06 | |
+| DocumentDB | 0.18 | about 0.40 per million writes |
+| MemoryDB | 0.09 | |
+| ElastiCache, one small cluster | 0.05 to 0.06 | 0.30 per power cut |
+| ElastiCache, one large cluster | 0.26 to 0.31 | 0.30 per power cut |
+
+One crash sends about 40,000 writes, so on Aurora those cost less than a cent. What
+costs money is time, above all a stack that somebody forgot.
+
+## 1. Put up the cleanup, and see it work
+
+The cleanup deletes any stack whose `delete-after` time has passed. It has to be
+there before anything else is, and it has to be seen working.
+
+```
+make build cleanup
+terraform -chdir=infra/cleanup/terraform init
+terraform -chdir=infra/cleanup/terraform apply
+```
+
+Make one free thing with a deadline in the past:
+
+```
+aws ssm put-parameter --name /faultline/try/me --type String --value x \
+  --tags Key=project,Value=faultline Key=stack,Value=try Key=delete-after,Value=2020-01-01T00:00:00Z
+bin/faultline sweep
+```
+
+`sweep` lists it as past its deadline. Within 15 minutes the Lambda removes it, and
+then this has to answer `ParameterNotFound`:
+
+```
+aws ssm get-parameter --name /faultline/try/me
+```
+
+If it's still there, stop here and find out why. Nothing else should go up until
+this works.
+
+## 2. Put up one database
+
+```
+make runner
+stack=aurora
+terraform -chdir=targets/$stack/terraform init
+terraform -chdir=targets/$stack/terraform apply
+server=$(terraform -chdir=targets/$stack/terraform output -json runner | jq -r .runner_instance_id)
+bucket=$(terraform -chdir=targets/$stack/terraform output -json runner | jq -r .log_bucket)
+```
+
+`stack` is `aurora`, `mysql`, `docdb`, `memorydb` or `elasticache`. The stack has 4
+hours to live from the moment of the apply, and every finished crash starts those 4
+hours again.
+
+ElastiCache takes a list of clusters, from a name to a setup, and they can all be
+tested at the same time:
+
+```
+terraform -chdir=targets/elasticache/terraform apply \
+  -var 'clusters={"redis-a"="redis","valkey-a"="valkey"}'
+```
+
+Don't run `terraform apply` on a stack while a batch is running on it. It could
+change the database in the middle of a crash.
+
+## 3. Crash it
+
+One crash first, and read the result before starting more:
+
+```
+aws ssm send-command --instance-ids "$server" --document-name AWS-RunShellScript \
+  --parameters 'commands=["faultline-start main --target aurora --setup default --crash failover --count 1"]'
+```
+
+`main` is the name of the database in the stack. On ElastiCache it's the name of the
+cluster, such as `redis-a`. The same name can only have one batch at a time.
+
+This shows how far it is:
+
+```
+id=$(aws ssm send-command --instance-ids "$server" --document-name AWS-RunShellScript \
+  --parameters 'commands=["journalctl -u batch-main -n 20 --no-pager"]' --query Command.CommandId --output text)
+sleep 3
+aws ssm get-command-invocation --command-id "$id" --instance-id "$server" \
+  --query StandardOutputContent --output text
+```
+
+| Target | Setups | Crash types | AWS's limit |
+|---|---|---|---|
+| `aurora` | `default` | `failover`, `instance-crash`, `node-crash` | |
+| `mysql` | `default` | `failover` | |
+| `docdb` | `default` | `failover` | |
+| `memorydb` | `default` | `failover` | 5 in 24 hours |
+| `elasticache` | `redis`, `valkey`, `valkey-async`, `valkey-sync`, `valkey-large` | `failover` | 15 in 24 hours, all clusters together |
+| | | `power-cut` | 20 in 24 hours, all clusters together |
+
+The tool counts the limited ones itself, stops when a limit is reached and says when
+to carry on. Starting the same batch again picks up where it stopped, with new run
+numbers.
+
+Each database has an hour a week for backups and maintenance, written down in its
+README. Don't test then.
+
+## 4. Copy the results, often
+
+The runner puts every finished log in the stack's bucket within a minute. The bucket
+goes away with the stack, and nobody can read it while a project is paused.
+
+```
+aws s3 sync "s3://$bucket/runs" "runs-from-aws/$stack"
+bin/faultline check runs-from-aws/$stack/main/logs/*.jsonl.gz
+bin/faultline report runs-from-aws/$stack/main
+```
+
+`check` works out every number again from the raw log. git ignores `runs-from-aws`:
+the logs hold no addresses, but the settings saved in the next step do.
+
+Go or stop, with one folder for each database:
+
+```
+bin/faultline decide runs-from-aws/aurora/main runs-from-aws/elasticache/valkey-a
+```
+
+## 5. Take it down
+
+Save what AWS knows about the stack first, because it's gone afterwards. For Aurora
+and MySQL:
+
+```
+aws rds describe-db-clusters > runs-from-aws/$stack/clusters.json
+aws rds describe-db-instances > runs-from-aws/$stack/instances.json
+aws rds describe-events --duration 1440 > runs-from-aws/$stack/events.json
+```
+
+DocumentDB has the same three under `aws docdb`. ElastiCache and MemoryDB have:
+
+```
+aws elasticache describe-replication-groups > runs-from-aws/$stack/clusters.json
+aws elasticache describe-events --duration 1440 > runs-from-aws/$stack/events.json
+aws memorydb describe-clusters --show-shard-details > runs-from-aws/$stack/clusters.json
+aws memorydb describe-events --duration 1440 > runs-from-aws/$stack/events.json
+```
+
+Then copy the results one last time, and:
+
+```
+terraform -chdir=targets/$stack/terraform destroy
+bin/faultline sweep
+```
+
+`sweep` has to show nothing but the cleanup itself. If something is left and won't
+go, `bin/faultline sweep --delete-expired` deletes what is past its deadline from
+your own computer. Take down the cleanup last, when everything else is gone:
+
+```
+terraform -chdir=infra/cleanup/terraform destroy
+```
+
+## If the project is paused
+
+The spend limit was reached. Raise it, and run `bin/faultline sweep` before anything
+else, because paused things can come back and cost money again.
+
+The runner stops together with everything else, so the crash that was going on is
+cut off halfway. Its log has no end, which makes it an invalid run and never a lost
+write.
