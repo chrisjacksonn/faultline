@@ -13,7 +13,7 @@ Faultline is built to do this to five databases: Aurora PostgreSQL, ElastiCache 
 
 ## Status
 
-**No results yet.** The tool is being built and tested against a pretend database and against real databases in Docker. Nothing has run on AWS so far.
+**No results yet.** The tool is built, and tested against a pretend database and against real databases in Docker. Nothing has run on AWS so far.
 
 ## Try it
 
@@ -23,10 +23,16 @@ You need Go 1.27. This crashes the pretend database three times:
 go run ./cmd/faultline run --count 3
 ```
 
-This crashes one that quietly undoes its own failover, so the last writes disappear:
+After a crash, a standby usually takes over. That's called a failover. This pretend database hands back to the old server a moment later, so nearly everything that was written after the crash is gone:
 
 ```
 go run ./cmd/faultline run --count 3 --setup undo
+```
+
+This shows all six crashes together:
+
+```
+go run ./cmd/faultline report runs
 ```
 
 `make check` runs the unit tests. `make docker-test` runs the tests that need Docker.
@@ -35,18 +41,20 @@ go run ./cmd/faultline run --count 3 --setup undo
 
 Nobody knows the right answer for a crash on AWS. So the tool is tested on crashes where the answer is known ([docs/calibration.md](docs/calibration.md)):
 
-- **22 bugs planted on purpose,** such as one flipped bit, or a standby that's two writes behind. It named exactly the right writes every time.
-- **Outages of a known length,** up to 60 seconds. For anything over a second, the reported downtime was never more than 0.12 seconds too long.
+- **22 bugs planted on purpose,** such as one flipped bit, or a standby that's two writes behind. The answer was exactly right every time, down to the single write.
+- **Outages of a known length,** up to 60 seconds, on a pretend server that lets a client in within 5 milliseconds. For anything over a second, the reported downtime was never more than 0.13 seconds too long. A slower login adds up to twice its own time.
 - **The tool itself** killed, frozen, out of disk and cut off from its network. None of that ever looked like lost data.
-- **A second checker** in Python, written from the design page alone. The two agree on every write in thousands of damaged logs.
+- **A second checker** in Python, written from the design page alone. They agree on thousands of damaged logs: whether a log can be judged at all, and if so, on every number and every write.
 
-## Repeat it on AWS
+## Run it on AWS
 
-[docs/running-on-aws.md](docs/running-on-aws.md) has every command, from an empty AWS account to an empty one again: the cleanup that deletes forgotten stacks, one database at a time, the 500 crashes, and what it costs.
+[docs/running-on-aws.md](docs/running-on-aws.md) has every command, from an empty AWS account to an empty one again: the cleanup that deletes forgotten stacks, one database at a time, the 500 crashes, and what it costs. None of it has run on a real account yet.
+
+Once the raw logs are published, `faultline report --logs FOLDER` works out every number again from nothing but those.
 
 ## What it can't tell you
 
-- **0 lost in 150 crashes isn't zero.** It means that fewer than about 2% of crashes lose something, with 95% confidence.
+- **0 lost in 100 crashes isn't zero.** It means that fewer than about 3% of crashes lose something, with 95% confidence. After 25 crashes it's 11%.
 - **These are the crashes AWS lets you cause:** forced failovers, restarts and a zone without power. A real failure can go differently.
 - **Every database is small and nearly empty,** and gets 1,000 small writes a second. A big, busy one can take longer to come back.
 - **Downtime includes finding the new server.** Each database's README says how the tool does that. Another driver, or a proxy in between, can be faster or slower in the same failover.

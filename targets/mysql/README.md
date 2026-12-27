@@ -14,6 +14,7 @@ Setups: `default`.
 
 - **Write:** one InnoDB table, `INSERT ... ON DUPLICATE KEY UPDATE`, each in its own transaction, in one round trip.
 - **The driver's own connection,** one per writer, and no `database/sql`: its shared pool tries again by itself, and closing a `sql.Conn` only puts it back in the pool. `Close` closes the socket, so it never waits for the server.
+- **Finding the new server:** every new connection looks up the instance's address again. A failover points it at the standby.
 - **TLS** with `internal/rdsca` on AWS.
 - **`SetUp`** checks `innodb_flush_log_at_trx_commit = 1`, `sync_binlog = 1`, that the binary log is on and `max_connect_errors`, and empties the table.
 - **Being locked out isn't downtime.** After 100 connections that break off halfway, MySQL refuses all connections from that computer, with error 1129. The parameter group raises the limit to 1,000,000. If `Proof` runs into the error anyway, it ends the run as invalid and says why.

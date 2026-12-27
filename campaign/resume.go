@@ -4,10 +4,11 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
@@ -28,7 +29,7 @@ type batch struct {
 
 	logs, results string
 	done          []core.Result // every run so far, from this time and earlier ones
-	killed        []core.Result // the ones that were only now found and judged
+	late          []core.Result // the ones that were only now found and judged
 	next          int           // the number of the next run, above any used before
 }
 
@@ -40,6 +41,9 @@ func (o *batch) load(out string) error {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return err
 		}
+	}
+	if err := o.judgeLate(); err != nil {
+		return err
 	}
 	entries, err := os.ReadDir(o.results)
 	if err != nil {
@@ -64,12 +68,13 @@ func (o *batch) load(out string) error {
 		}
 		o.add(n, res)
 	}
-	return o.judgeKilled()
+	return nil
 }
 
-// judgeKilled finds the logs that have no result, which means that the tool was
-// killed during that run, and keeps each one as an invalid run.
-func (b *batch) judgeKilled() error {
+// judgeLate finds the logs that have no result, which means that the tool was killed
+// during that run or right after it. The log decides, as it does for every run: a
+// whole one counts, and one that's cut off is invalid.
+func (b *batch) judgeLate() error {
 	entries, err := os.ReadDir(b.logs)
 	if err != nil {
 		return err
@@ -77,8 +82,14 @@ func (b *batch) judgeKilled() error {
 	for _, e := range entries {
 		id, isLog := strings.CutSuffix(strings.TrimSuffix(e.Name(), ".gz"), ".jsonl")
 		n, ok := b.Number(id)
-		if !isLog || !ok || slices.ContainsFunc(b.done, func(r core.Result) bool { return r.Run.ID == id }) {
+		if !isLog || !ok {
 			continue
+		}
+		result := filepath.Join(b.results, id+".json")
+		if _, err := os.Stat(result); err == nil {
+			continue
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return err
 		}
 		// The last thing the run wrote says how long it went on. Compressing the log
 		// below would change that.
@@ -94,24 +105,15 @@ func (b *batch) judgeKilled() error {
 			res.Run = b.Run(n, "unknown")
 			res.Run.ID = id
 		}
-		// A run that the tool didn't finish measures nothing, even if its log
-		// looks complete. Lost writes in it still have to be seen.
-		if res.Judged != nil {
-			res.Missing, res.Judged = res.Judged.Lost, nil
-		}
-		if res.Outcome != core.Invalid {
-			res.Outcome, res.Reason = core.Invalid, "the tool was killed before it saved the result"
-		}
 		// Whether the crash command was sent isn't known, so it's counted.
 		res.CostUSD = cost(res, last.Sub(res.Run.Started), true)
 		if res.Run.Started.IsZero() {
 			res.CostUSD = 0
 		}
-		if err := save(filepath.Join(b.results, id+".json"), res); err != nil {
+		if err := save(result, res); err != nil {
 			return err
 		}
-		b.add(n, res)
-		b.killed = append(b.killed, res)
+		b.late = append(b.late, res)
 		if zerr != nil {
 			return fmt.Errorf("compressing the log of %s: %w", id, zerr)
 		}

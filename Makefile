@@ -1,7 +1,6 @@
 .PHONY: check docker-test tf-check build runner cleanup
 
-# Every Go file git knows about or would add. Agents work in folders that git
-# ignores, and this leaves those out.
+# Every Go file git knows about or would add. Folders that git ignores are left out.
 GO_FILES = $(shell git ls-files -co --exclude-standard '*.go')
 
 # Formatting, go vet and the unit tests with the race detector. No Docker needed.

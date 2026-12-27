@@ -26,13 +26,15 @@ func TestReportAndSiteAgree(t *testing.T) {
 	two.Judged.Total = 11 * sec
 	two.Judged.Late, two.Run.Settings.Writers = 3, 10
 	broken := made("mysql", "default", 2, core.Invalid, 0, 0)
-	broken.Missing, broken.Reason = 4, "the disk was full"
+	broken.Missing, broken.Reason, broken.Log = 4, "the disk was full", "broken.jsonl.gz"
+	restart := made("aurora", "default", 9, core.Valid, 3*sec, 0)
+	restart.Run.Crash, restart.CostUSD = core.InstanceCrash, 2.5
 	first := made("aurora", "default", 1, core.Valid, 4*sec+sec/2, 0)
-	first.Run.Info.Promise = core.Promise{Kept: true, Source: "https://aws.example/aurora?a=1&b=2"}
+	first.Run.Info.Promise = core.Promise{Kept: true, Words: "Aurora's own words", Source: "https://aws.example/aurora?a=1&b=2"}
 	dir := saved(t, first, two,
 		made("aurora", "default", 3, core.Invalid, 0, 0),
 		made("elasticache", "async", 1, core.Stuck, 0, 0),
-		made("mysql", "default", 1, core.Valid, 90*sec, 0), broken,
+		made("mysql", "default", 1, core.Valid, 90*sec, 0), broken, restart,
 	)
 
 	page := t.TempDir()
@@ -61,10 +63,15 @@ func TestReportAndSiteAgree(t *testing.T) {
 		}
 		inReport = append(inReport, cells)
 	}
-	if !slices.EqualFunc(onPage, inReport, slices.Equal) || len(onPage) != 3 {
+	if !slices.EqualFunc(onPage, inReport, slices.Equal) || len(onPage) != 4 {
 		t.Errorf("the page says\n%q\nand the report says\n%q", onPage, inReport)
 	}
 	for _, both := range []string{
+		"PostgreSQL crashed and had to restart.",
+		"Of the median crash too, with all of a writer's pauses added together.",
+		"about $2.50 at list prices",
+		"aurora default: Aurora's own words",
+		"4 confirmed writes missing in a run that can't be judged, log broken.jsonl.gz",
 		"Confirmed writes were missing from runs that can't be judged. That isn't a result, and a person has to look at their logs.",
 		"Warning: these runs didn't all use the same settings, so their downtimes can't be compared.",
 		"3 late writes",

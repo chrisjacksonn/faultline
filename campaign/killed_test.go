@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -14,8 +15,9 @@ import (
 )
 
 // A kill can come at any moment: while the log is being written, after it was
-// finished, while it's compressed, or after that and before the result was saved.
-func TestLogWithoutResultIsKeptAsInvalid(t *testing.T) {
+// finished, while it's compressed, or after that and before the result was saved. The
+// log decides either way, so whoever has only the logs gets the same numbers.
+func TestLogWithoutResultIsJudged(t *testing.T) {
 	t.Parallel()
 	const batch = "fake-early-failover"
 	cases := map[string]func(t *testing.T, log string){
@@ -76,18 +78,20 @@ func TestLogWithoutResultIsKeptAsInvalid(t *testing.T) {
 				}
 				got := resultsIn(t, out, batch)
 				killed, next := got[batch+"-0001"], got[batch+"-0002"]
-				if killed.Outcome != core.Invalid || killed.Judged != nil || killed.Reason == "" || killed.Run.ID != id {
-					t.Errorf("the killed run is %s, %s (%q), want %s, invalid with a reason", killed.Run.ID, killed.Outcome, killed.Reason, id)
-				}
 				if _, err := os.Stat(log); err == nil {
 					t.Error("the log is still there without its compression")
 				}
+				if whole := kind == "complete" || strings.HasPrefix(kind, "compressed"); whole {
+					if before.Judged.Lost == 0 || !reflect.DeepEqual(killed.Judged, before.Judged) || len(got) != 1 {
+						t.Errorf("the log says %+v, and after the kill there are %d runs and %+v", before.Judged, len(got), killed.Judged)
+					}
+					return
+				}
+				if killed.Outcome != core.Invalid || killed.Judged != nil || killed.Reason == "" || killed.Run.ID != id {
+					t.Errorf("the killed run is %s, %s (%q), want %s, invalid with a reason", killed.Run.ID, killed.Outcome, killed.Reason, id)
+				}
 				if next.Outcome != core.Valid {
 					t.Errorf("the run after it is %q, want a valid run under a new number", next.Outcome)
-				}
-				// A whole log that shows lost writes mustn't hide them.
-				if whole := kind == "complete" || strings.HasPrefix(kind, "compressed"); whole && (before.Judged.Lost == 0 || killed.Missing != before.Judged.Lost) {
-					t.Errorf("it says %d writes are missing, the run had lost %d", killed.Missing, before.Judged.Lost)
 				}
 			})
 		})

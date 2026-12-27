@@ -10,6 +10,7 @@ import (
 
 	"github.com/chrisjacksonn/faultline/checker"
 	"github.com/chrisjacksonn/faultline/internal/core"
+	"github.com/chrisjacksonn/faultline/internal/results"
 )
 
 // check is the faultline check command.
@@ -53,16 +54,16 @@ func check(_ context.Context, args []string, stdout io.Writer) error {
 // toLookAt adds to a run's line what somebody has to look into.
 func toLookAt(r core.Result) (notes string) {
 	if r.Missing > 0 {
-		notes += "; " + count(r.Missing, "confirmed write", "confirmed writes") + " missing, look at this log"
+		notes += "; " + results.Count(r.Missing, "confirmed write", "confirmed writes") + " missing, look at this log"
 	}
 	if r.Judged == nil {
 		return notes
 	}
 	if r.Judged.Late > 0 {
-		notes += "; " + count(r.Judged.Late, "late write", "late writes")
+		notes += "; " + results.Count(r.Judged.Late, "late write", "late writes")
 	}
 	if r.Judged.Untouched > 0 {
-		notes += "; " + count(r.Judged.Untouched, "writer", "writers") + " never noticed the crash"
+		notes += "; " + results.Untouched(r.Judged.Untouched)
 	}
 	return notes
 }

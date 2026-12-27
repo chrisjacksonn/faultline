@@ -16,6 +16,7 @@ import (
 	"github.com/chrisjacksonn/faultline/internal/core"
 	"github.com/chrisjacksonn/faultline/internal/fake"
 	"github.com/chrisjacksonn/faultline/internal/golden"
+	"github.com/chrisjacksonn/faultline/internal/results"
 )
 
 // crashPretend runs faultline run against the pretend database, and returns the
@@ -42,18 +43,17 @@ func TestPageAgreesWithAPretendCrash(t *testing.T) {
 		t.Run(setup, func(t *testing.T) {
 			out, log := crashPretend(t, setup)
 			dir, html := build(t, "--results", out, "--log", log)
-			results, err := loadResults(out)
-			if err != nil || len(results) != 1 || results[0].Judged == nil {
-				t.Fatalf("want one judged result, got %v %v", results, err)
+			found, _, err := results.Read(out)
+			if err != nil || len(found) != 1 || found[0].Judged == nil {
+				t.Fatalf("want one judged result, got %v %v", found, err)
 			}
-			row := core.Table(results)[0]
+			row := core.Table(found)[0]
 			has(t, html,
 				fmt.Sprintf("%d lost in 1 crash", row.Lost),
-				`data-label="Middle downtime">`+seconds(row.Median),
-				`data-label="Longest downtime">`+seconds(row.Worst),
-				fmt.Sprintf("%d writes confirmed, %d unknown, %d lost, checked on %d keys.", results[0].Confirmed, results[0].Unknown, row.Lost, row.Keys),
+				`data-label="Middle downtime">`+results.Downtime(row.Median),
+				`data-label="Longest downtime">`+results.Downtime(row.Worst),
+				fmt.Sprintf("%d writes confirmed, %d unknown, %d lost, checked on %d keys.", found[0].Confirmed, found[0].Unknown, row.Lost, row.Keys),
 				`data-label="Keys checked">`+fmt.Sprint(row.Keys),
-				`data-label="Outages added up">`+seconds(row.Total),
 			)
 			sameAsTheLog(t, drawn(t, dir), log)
 		})

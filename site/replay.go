@@ -11,6 +11,7 @@ import (
 
 	"github.com/chrisjacksonn/faultline/checker"
 	"github.com/chrisjacksonn/faultline/internal/core"
+	"github.com/chrisjacksonn/faultline/internal/results"
 )
 
 const (
@@ -73,7 +74,7 @@ func loadReplay(path string) (*replay, error) {
 		switch {
 		case r.E == core.EvCrashed:
 			rp.Note = r.Note
-		case r.E == core.EvSend && r.W > writers && r.W <= run.Settings.Writers:
+		case r.E == core.EvSend && r.W > writers && r.W <= min(run.Settings.Writers, len(recs)):
 			writers = r.W
 		}
 	}
@@ -122,9 +123,12 @@ func verdict(r core.Result) string {
 	}
 	j := r.Judged
 	s := fmt.Sprintf("Valid run: %d writes confirmed, %d unknown, %d lost, checked on %d keys. The middle writer was down for %s and the worst for %s. Outages added up: %s.",
-		r.Confirmed, r.Unknown, j.Lost, r.Keys, seconds(j.Downtime), seconds(j.Worst), seconds(j.Total))
+		r.Confirmed, r.Unknown, j.Lost, r.Keys, results.Downtime(j.Downtime), results.Downtime(j.Worst), results.Downtime(j.Total))
 	if j.Late > 0 {
 		s += fmt.Sprintf(" Missing on an earlier read and back on the last, so not lost: %d.", j.Late)
+	}
+	if j.Untouched > 0 {
+		s += " " + results.Untouched(j.Untouched) + ", so somebody has to look at the log."
 	}
 	return s
 }
@@ -158,7 +162,7 @@ func perWriter(recs []core.Record, lost map[core.Write]bool, downtimes []int64, 
 	for i := range out {
 		out[i].N, out[i].Lost, out[i].Downtime = i+1, "not judged", "not judged"
 		if downtimes != nil {
-			out[i].Lost, out[i].Downtime = fmt.Sprint(lostBy[i]), seconds(downtimes[i])
+			out[i].Lost, out[i].Downtime = fmt.Sprint(lostBy[i]), results.Downtime(downtimes[i])
 		}
 	}
 	return out

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/chrisjacksonn/faultline/internal/core"
+	"github.com/chrisjacksonn/faultline/internal/results"
 )
 
 // decide is the faultline decide command: the go or stop test for two databases.
@@ -23,15 +24,15 @@ func decide(_ context.Context, args []string, stdout io.Writer) error {
 	}
 	var sides [2][]core.Result
 	for i, dir := range f.Args() {
-		results, err := readResults(dir)
+		found, _, err := results.Read(dir)
 		if err != nil {
 			return err
 		}
 		// Nothing to compare would look just like two databases that are alike.
-		if len(results) == 0 {
+		if len(found) == 0 {
 			return fmt.Errorf("there are no results in %s", dir)
 		}
-		sides[i] = results
+		sides[i] = found
 	}
 	// One wrong folder name is enough to compare a database with itself.
 	first := map[string]bool{}
@@ -71,17 +72,22 @@ func decide(_ context.Context, args []string, stdout io.Writer) error {
 	for i, side := range []string{"A", "B"} {
 		var setups []string
 		outcomes := map[core.Outcome]int{}
+		lossy, usd := 0, 0.0
 		for _, r := range sides[i] {
 			setups = append(setups, r.Run.Target+"/"+r.Run.Setup)
 			outcomes[r.Outcome]++
+			usd += r.CostUSD
+			if r.Judged != nil && r.Judged.Lost > 0 {
+				lossy++
+			}
 		}
 		slices.Sort(setups)
 		lost := "no valid crashes"
 		if outcomes[core.Valid] > 0 {
-			lost = lostIn(d.Lost[i], outcomes[core.Valid])
+			lost = results.Lost(d.Lost[i], lossy, outcomes[core.Valid])
 		}
 		median := "no failovers measured"
-		failovers := count(d.Runs[i], "failover", "failovers")
+		failovers := results.Count(d.Runs[i], "failover", "failovers")
 		switch {
 		case d.Runs[i] == 0:
 		case d.Medians[i] == core.Never:
@@ -96,6 +102,9 @@ func decide(_ context.Context, args []string, stdout io.Writer) error {
 			if outcomes[o] > 0 {
 				fmt.Fprintf(stdout, ", %d %s", outcomes[o], o)
 			}
+		}
+		if usd > 0 {
+			fmt.Fprintf(stdout, ", for about $%.2f at list prices", usd)
 		}
 		fmt.Fprintln(stdout)
 	}

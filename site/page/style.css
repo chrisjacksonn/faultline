@@ -46,7 +46,7 @@ thead th { font-size: 0.8125rem; font-weight: 500; color: var(--quiet); vertical
 summary { cursor: pointer; padding: 0.4rem 0; }
 dl { margin: 0 0 1rem; font-size: 0.875rem; }
 dl div { display: flex; gap: 1rem; padding: 0.2rem 0; }
-dt { flex: 0 0 40%; color: var(--quiet); }
+dt { flex: 0 0 min(40%, 14rem); color: var(--quiet); }
 dd { margin: 0; min-width: 0; }
 
 [hidden] { display: none !important; }

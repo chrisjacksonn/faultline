@@ -17,26 +17,33 @@
 {{if not .Crashes}}
 <p>No results yet.</p>
 {{else}}
-{{if .Pretend}}<p class="warning">Rows for the target "fake" come from a pretend database in memory, not from a real one.</p>{{end}}
-{{if .Mixed}}<p class="warning">Warning: these runs didn't all use the same settings, so their downtimes can't be compared.</p>{{end}}
+<p>Every database here was small and nearly empty, and was crashed on purpose. <a href="https://github.com/chrisjacksonn/faultline#what-it-cant-tell-you">What that can't tell you</a></p>
+{{range .Warnings}}<p class="warning">{{.}}</p>
+{{end}}
 {{range .Crashes}}
 <h3>{{.Title}}</h3>
+{{if .What}}<p>{{.What}}</p>{{end}}
 <table class="results">
-<thead><tr><th>Database</th><th>Setup</th><th class="num">Crashes</th><th>Lost writes</th><th class="num">Keys checked</th><th>AWS promises to keep them</th><th class="num">Middle downtime</th><th class="num">Longest downtime</th><th class="num">Outages added up</th><th class="num">Stuck</th><th class="num">Invalid</th></tr></thead>
+<thead><tr>{{range $.Columns}}<th{{if .Number}} class="num"{{end}}>{{.Name}}</th>{{end}}</tr></thead>
 <tbody>
-{{range .Rows}}<tr><th scope="row">{{.Target}}</th><td data-label="Setup">{{.Setup}}</td><td class="num" data-label="Crashes">{{.Crashes}}</td><td data-label="Lost writes"{{if .HasLost}} class="bad"{{end}}>{{.Lost}}</td><td class="num" data-label="Keys checked">{{.Keys}}</td><td data-label="AWS promises to keep them">{{if .PromiseSource}}<a href="{{.PromiseSource}}">{{.Promise}}</a>{{else}}{{.Promise}}{{end}}</td><td class="num" data-label="Middle downtime">{{.Median}}</td><td class="num" data-label="Longest downtime">{{.Worst}}</td><td class="num" data-label="Outages added up">{{.Total}}</td><td class="num" data-label="Stuck">{{.Stuck}}</td><td class="num" data-label="Invalid">{{.Invalid}}</td></tr>
+{{range .Rows}}<tr>{{range $i, $cell := .}}{{with index $.Columns $i}}{{if eq $i 0}}<th scope="row">{{$cell.Text}}</th>{{else}}<td{{if $cell.Bad}} class="bad"{{else if .Number}} class="num"{{end}} data-label="{{.Name}}">{{if $cell.Link}}<a href="{{$cell.Link}}">{{$cell.Text}}</a>{{else}}{{$cell.Text}}{{end}}</td>{{end}}{{end}}{{end}}</tr>
 {{end}}</tbody>
 </table>
-{{if .Unclear}}<p class="warning">Confirmed writes were missing from runs that can't be judged. That isn't a result, and a person has to look at their logs. {{range .Unclear}}{{.}}. {{end}}</p>{{end}}
-{{if .Late}}<p>Confirmed writes that were gone on an earlier read and back on the last one aren't lost. They're called late. {{range .Late}}{{.}}. {{end}}</p>{{end}}
 {{end}}
-<p class="small">Crashes counts the valid ones. Middle downtime is the median crash, and a crash's own downtime is its median writer's longest pause. Longest is the worst writer in any crash. Outages added up is for a database that went away more than once. Only the newest write on a key can be checked, so keys checked says how many checks there were. A stuck run never settled, so it counts as the longest downtime there is. An invalid run went wrong for a reason other than the database and is counted only here.</p>
-{{if .Bad}}<details>
-<summary>Every stuck and invalid run, with why</summary>
+<h3>What the columns mean</h3>
+<dl>
+{{range .Columns}}{{if .Means}}<div><dt>{{.Name}}</dt><dd>{{.Means}}</dd></div>
+{{end}}{{end}}</dl>
+{{if .Cost}}<p class="small">{{.Cost}}</p>{{end}}
+{{end}}
+{{range .Sections}}
+{{if .Long}}<details>
+<summary>{{.Title}}</summary>{{else}}<h3>{{.Title}}</h3>{{end}}
+{{if .Intro}}<p class="small">{{.Intro}}</p>{{end}}
 <ul class="small">
-{{range .Bad}}<li>{{.}}</li>
+{{range .Lines}}<li>{{.}}</li>
 {{end}}</ul>
-</details>{{end}}
+{{if .Long}}</details>{{end}}
 {{end}}
 </section>
 {{with .Replay}}

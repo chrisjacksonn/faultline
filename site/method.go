@@ -1,6 +1,7 @@
 package site
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -13,9 +14,10 @@ import (
 // setup is one way the test was run, with everything needed to repeat it. AWS's
 // terms only allow publishing a benchmark together with that.
 type setup struct {
-	Name  string
-	Runs  int
-	Facts []fact
+	Name        string
+	Runs        int
+	first, last time.Time // when they started
+	Facts       []fact
 }
 
 type fact struct{ Name, Value string }
@@ -32,11 +34,26 @@ func setups(results []core.Result) []setup {
 		if found[key] == nil {
 			found[key] = &setup{Name: name, Facts: facts}
 		}
-		found[key].Runs++
+		s, at := found[key], r.Run.Started.UTC()
+		s.Runs++
+		if s.first.IsZero() || !at.IsZero() && at.Before(s.first) {
+			s.first = at
+		}
+		if at.After(s.last) {
+			s.last = at
+		}
 	}
 	var out []setup
 	for _, key := range slices.Sorted(maps.Keys(found)) {
-		out = append(out, *found[key])
+		s := *found[key]
+		if !s.last.IsZero() {
+			dates := s.first.Format(time.DateOnly)
+			if last := s.last.Format(time.DateOnly); last != dates {
+				dates += " to " + last
+			}
+			s.Facts = slices.Insert(s.Facts, 0, fact{"Dates, in UTC", dates})
+		}
+		out = append(out, s)
 	}
 	return out
 }
@@ -51,10 +68,9 @@ func factsOf(run core.RunInfo) []fact {
 	add("Engine", run.Info.Engine)
 	add("Size", run.Info.Size)
 	add("Region", run.Info.Region)
-	add("What AWS says about confirmed writes", run.Info.Promise.Words)
 	add("How a writer finds the new server", run.Info.Finds)
 	for _, k := range slices.Sorted(maps.Keys(run.Info.Settings)) {
-		add(k, run.Info.Settings[k])
+		add(k, cmp.Or(run.Info.Settings[k], "empty")) // which is a setting too
 	}
 	add("Faultline version", run.Tool)
 	for _, k := range slices.Sorted(maps.Keys(run.Client)) {

@@ -26,10 +26,10 @@ func made(id, target string, crash core.CrashType, outcome core.Outcome, lost in
 	return r
 }
 
-func saved(t *testing.T, results ...core.Result) string {
+func saved(t *testing.T, made ...core.Result) string {
 	t.Helper()
 	dir := t.TempDir()
-	for _, r := range results {
+	for _, r := range made {
 		b, err := json.Marshal(r)
 		if err != nil {
 			t.Fatal(err)
@@ -79,7 +79,7 @@ func TestTable(t *testing.T) {
 	))
 	has(t, html,
 		`<th scope="row">aurora</th>`, "0 lost in 2 crashes", ">5.0 s<", ">12.0 s<", ">15.0 s<", `data-label="Keys checked">40<`, `data-label="Invalid">1<`,
-		`class="bad">3 lost in 1 crash<`,
+		`class="bad" data-label="Lost writes">3 lost in 1 crash<`,
 		"<h3>Failover</h3>", "<h3>Power cut</h3>", ">stuck<", "no valid crashes",
 	)
 	if strings.Index(html, "<h3>Power cut</h3>") < strings.Index(html, "mysql") {
@@ -126,7 +126,7 @@ func TestMissingWritesInARunThatCannotBeJudgedAreShown(t *testing.T) {
 	r := made("a-1", "aurora", core.Failover, core.Invalid, 0, 0)
 	r.Missing = 4
 	_, html := build(t, "--results", saved(t, r))
-	has(t, html, "a person has to look at their logs. aurora default: 1 stuck or invalid run.")
+	has(t, html, "a person has to look at their logs.", "a-1: 4 confirmed writes missing in a run that can&#39;t be judged")
 	if _, html := build(t, "--results", saved(t, made("a-1", "aurora", core.Failover, core.Invalid, 0, 0))); strings.Contains(html, "person has to look") {
 		t.Error("warns when nothing was missing")
 	}

@@ -9,9 +9,11 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/chrisjacksonn/faultline/internal/core"
+	"github.com/chrisjacksonn/faultline/internal/results"
 )
 
 const sec = int64(time.Second)
@@ -32,9 +34,9 @@ func made(target, setup string, n int, outcome core.Outcome, down int64, lost in
 }
 
 // saved puts results in a folder laid out like the --out folder of faultline run.
-func saved(t *testing.T, results ...core.Result) string {
+func saved(t *testing.T, made ...core.Result) string {
 	dir := t.TempDir()
-	for _, r := range results {
+	for _, r := range made {
 		sub := filepath.Join(dir, "results", r.Run.Target+"-"+r.Run.Setup)
 		if err := os.MkdirAll(sub, 0o755); err != nil {
 			t.Fatal(err)
@@ -82,15 +84,79 @@ func TestReportShowsATotalThatDiffers(t *testing.T) {
 	r := made("aurora", "default", 1, core.Valid, 4*sec, 0)
 	r.Judged.Total = 9 * sec
 	got := command(t, "report", saved(t, r))
-	if !strings.Contains(got, "| 4.0 s | 5.0 s | 9.0 s | 0 | 0 |") {
+	if !strings.Contains(got, "| 4.0 s | 5.0 s | 9.0 s | 0 | 0 |") || !strings.Contains(got, "- **Outages added up:** ") {
 		t.Errorf("no total in:\n%s", got)
 	}
+	r.Judged.Total = 4 * sec
+	if got := command(t, "report", saved(t, r)); strings.Contains(got, "Outages added up") {
+		t.Errorf("a total that's the same as the middle downtime is explained:\n%s", got)
+	}
+}
+
+// 5,210 lost writes in one crash say something else than a few in every crash.
+func TestReportSaysHowManyCrashesLostSomething(t *testing.T) {
+	var runs []core.Result
+	for i, lost := range []int{0, 5210, 0, 3} {
+		runs = append(runs, made("aurora", "default", i+1, core.Valid, 5*sec, lost))
+	}
+	dir := saved(t, runs...)
+	if got := command(t, "report", dir); !strings.Contains(got, "| 5213 lost in 2 of 4 crashes |") {
+		t.Errorf("the report says:\n%s", got)
+	}
+	other := saved(t, made("mysql", "default", 1, core.Valid, 5*sec, 0))
+	if got := command(t, "decide", dir, other); !strings.Contains(got, "A, aurora/default: 5213 lost in 2 of 4 crashes,") {
+		t.Errorf("decide says:\n%s", got)
+	}
+}
+
+func TestReportSaysWhatItCost(t *testing.T) {
+	valid, invalid := made("aurora", "default", 1, core.Valid, 5*sec, 0), made("aurora", "default", 2, core.Invalid, 0, 0)
+	valid.CostUSD, invalid.CostUSD = 1.5, 0.25
+	dir := saved(t, valid, invalid)
+	if got := command(t, "report", dir); !strings.Contains(got, "about $1.75 at list prices") {
+		t.Errorf("the report says:\n%s", got)
+	}
+	free := saved(t, made("mysql", "default", 1, core.Valid, 5*sec, 0))
+	got := command(t, "decide", dir, free)
+	if !strings.Contains(got, "1 invalid, for about $1.75 at list prices\n") || strings.Count(got, "$") != 1 {
+		t.Errorf("decide says:\n%s", got)
+	}
+}
+
+// Whoever has only the published logs has to get the same numbers.
+func TestReportFromTheLogsAlone(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		out := t.TempDir()
+		for _, setup := range []string{"undo", "default"} {
+			if code, _, errs := cli(t.Context(), pretend(), "run", "--setup", setup, "--count", "2", "--out", out); code != 0 {
+				t.Fatal(errs)
+			}
+		}
+		want := command(t, "report", out)
+		if got := command(t, "report", "--logs", filepath.Join(out, "logs")); got != want || !strings.Contains(got, " lost in 2 of 2 crashes") {
+			t.Errorf("the logs give\n%s\nand the results\n%s", got, want)
+		}
+		// One that breaks off before it says which run it is can't be counted, and
+		// can't be left out without a word either.
+		if err := os.WriteFile(filepath.Join(out, "logs", "x.jsonl"), []byte(`{"t":0,"e":"sta`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if got := command(t, "report", "--logs", out); !strings.Contains(got, "\n- x.jsonl: ") {
+			t.Errorf("nothing says that x.jsonl isn't counted:\n%s", got)
+		}
+		for name, dirs := range map[string][]string{"the same logs twice": {out, out}, "no logs": {t.TempDir()}} {
+			if code, _, _ := cli(t.Context(), Parts{}, append([]string{"report", "--logs"}, dirs...)...); code != 1 {
+				t.Errorf("%s: exit %d, want 1", name, code)
+			}
+		}
+	})
 }
 
 func TestReportRefusesWhatItCantCount(t *testing.T) {
 	r := made("aurora", "default", 1, core.Valid, sec, 0)
 	a, b := saved(t, r), saved(t, r)
-	if _, err := readResults(a, b); err == nil {
+	if _, _, err := results.Read(a, b); err == nil {
 		t.Error("the same run twice was accepted")
 	}
 	other, err := json.Marshal(map[string]int{"something": 1})
@@ -101,10 +167,10 @@ func TestReportRefusesWhatItCantCount(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "other.json"), other, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := readResults(dir); err == nil {
+	if _, _, err := results.Read(dir); err == nil {
 		t.Error("a file that isn't a result was accepted")
 	}
-	if _, err := readResults(filepath.Join(dir, "missing")); err == nil {
+	if _, _, err := results.Read(filepath.Join(dir, "missing")); err == nil {
 		t.Error("a folder that isn't there was accepted")
 	}
 	if got := command(t, "report", t.TempDir()); !strings.Contains(got, "No results yet.") {

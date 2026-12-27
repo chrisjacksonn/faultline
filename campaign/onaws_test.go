@@ -14,6 +14,7 @@ import (
 
 	"github.com/chrisjacksonn/faultline/internal/core"
 	"github.com/chrisjacksonn/faultline/internal/fake"
+	"github.com/chrisjacksonn/faultline/internal/results"
 )
 
 // inMemory answers requests without a network, so it works with simulated time.
@@ -49,13 +50,13 @@ func TestARunOnAWSSaysWhereItRan(t *testing.T) {
 			t.Fatalf("exit %d: %s", code, &stderr)
 		}
 	})
-	results, err := readResults(dir)
-	if err != nil || len(results) != 1 {
-		t.Fatal(len(results), err)
+	found, _, err := results.Read(dir)
+	if err != nil || len(found) != 1 {
+		t.Fatal(len(found), err)
 	}
-	client := results[0].Run.Client
-	if results[0].Outcome != core.Valid || client["server type"] != "made-up" || client["zone"] != "made-up" || client["go"] == "" {
-		t.Errorf("outcome %s (%s), client %v", results[0].Outcome, results[0].Reason, client)
+	client := found[0].Run.Client
+	if found[0].Outcome != core.Valid || client["server type"] != "made-up" || client["zone"] != "made-up" || client["go"] == "" {
+		t.Errorf("outcome %s (%s), client %v", found[0].Outcome, found[0].Reason, client)
 	}
 	if network.address.Load() != "ssm.us-east-1.amazonaws.com:443" {
 		t.Errorf("the network check dialled %v", network.address.Load())

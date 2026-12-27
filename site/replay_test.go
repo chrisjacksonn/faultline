@@ -3,6 +3,7 @@ package site
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -94,4 +95,20 @@ func TestNoLogNoReplay(t *testing.T) {
 func TestReplayShowsMissingWritesInARunThatCannotBeJudged(t *testing.T) {
 	got := verdict(core.Result{Outcome: core.Invalid, Reason: "x", Missing: 4})
 	has(t, got, "Confirmed writes missing when it was read back: 4. A person has to look at the log.")
+}
+
+// Logs are only files, and one can be damaged in any way. The checker calls this
+// one invalid. An error is fine too, but the command shouldn't break.
+func TestAWriterNumberThatCannotBeTrue(t *testing.T) {
+	defer func() {
+		if r := recover(); r != nil {
+			t.Errorf("the command broke: %v", r)
+		}
+	}()
+	path := filepath.Join(t.TempDir(), "odd.jsonl")
+	write(t, path, fmt.Sprintf(`{"t":0,"e":"start","run":{"id":"x","settings":{"writers":%[1]d,"reread":1}}}
+{"t":1,"e":"send","w":%[1]d,"k":1,"n":1}
+{"t":2,"e":"end","s":"done"}
+`, 1<<62))
+	_ = Command(context.Background(), []string{"--log", path, "--out", t.TempDir()}, io.Discard)
 }

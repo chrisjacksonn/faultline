@@ -11,6 +11,9 @@ the first session needs to check, step by step.
 **Tools:** Go, Terraform 1.15 or newer, version 2 of the AWS CLI, and `jq`. Only a shell on
 the server needs one more, AWS's Session Manager plugin.
 
+Each database gets a network of its own and a small server that runs Faultline, called
+the runner. Together they're a stack.
+
 **The account:**
 
 - It needs the paid plan. The free plan has no MemoryDB, DocumentDB or Fault
@@ -18,9 +21,9 @@ the server needs one more, AWS's Session Manager plugin.
 - Set a monthly spend limit before anything is running, if your account offers one.
   AWS stops everything in the project when it's reached, also a test that is
   halfway. The limit is a safety net, and not a way to turn things off.
-- Every runner uses 2 vCPUs, and a new account often starts with 5. For more than
-  two databases at a time, raise "Running On-Demand Standard instances" first. That
-  can take a couple of days.
+- Every runner uses 2 vCPUs, and a new account often starts with 5, which is enough for
+  two databases at a time. Ask for more on the first day (below), because it can take a
+  couple of days.
 - Every stack makes a network (VPC) of its own, and AWS allows 5 in a region unless you
   ask for more. The one that comes with the account counts too, so there's room for 4
   stacks at a time.
@@ -37,6 +40,14 @@ aws configure get region
 The third command shows your account number, so don't paste it anywhere public. The
 login lasts 12 hours. A batch keeps going without it, because the runner has
 permissions of its own.
+
+**More vCPUs:** the first command shows how many your servers may use together, and the
+second asks for 16.
+
+```
+aws service-quotas get-service-quota --service-code ec2 --quota-code L-1216C47A --query Quota.Value
+aws service-quotas request-service-quota-increase --service-code ec2 --quota-code L-1216C47A --desired-value 16
+```
 
 ## What it costs
 
@@ -103,8 +114,9 @@ bucket=$(terraform -chdir=targets/$stack/terraform output -json runner | jq -r .
 
 `stack` is `aurora`, `mysql`, `docdb`, `memorydb` or `elasticache`. The stack has 4
 hours to live from the moment of the apply, and every finished crash starts those 4
-hours again. Then the cleanup deletes all of it, also the bucket with the logs. So copy
-a batch that ends in the evening (step 4) before the night is over.
+hours again, unless the database got stuck. Then the cleanup deletes all of it, also the
+bucket with the logs. So copy a batch that ends in the evening (step 4) before the night
+is over.
 
 ElastiCache takes a list of clusters, from a name to a setup, and they can all be
 tested at the same time:
@@ -152,8 +164,8 @@ The tool counts the limited ones itself, stops when a limit is reached and says 
 to carry on. Starting the same batch again picks up where it stopped, with new run
 numbers.
 
-Each database has an hour a week for backups and maintenance, written down in its
-README. Don't test then.
+Backups run every day from 17:00 to 17:30 UTC, and maintenance on Mondays from 18:00 to
+19:00 UTC, for all five databases. Don't test then.
 
 **Several batches in a row**, for example overnight, go in a plan. The tool runs one
 after the other:
@@ -204,26 +216,42 @@ bin/faultline decide runs-from-aws/aurora runs-from-aws/elasticache
 
 ## 5. Take it down
 
-Save what AWS knows about the stack first, because it's gone afterwards. For Aurora
-and MySQL:
+What AWS knows about the stack is gone afterwards, so save it first. These make good
+pictures for a write-up:
+
+- the database's page in the console with its events, right after a crash
+- its connections in CloudWatch during that crash
+- for a power cut, the experiment in Fault Injection Service
+
+Then its settings and its events, as far back as AWS keeps them, which is 14 days. For
+Aurora and MySQL:
 
 ```
 folder=runs-from-aws/$stack/$bucket
 aws rds describe-db-clusters --output yaml > $folder/clusters.yaml
 aws rds describe-db-instances --output yaml > $folder/instances.yaml
-aws rds describe-events --duration 1440 --output yaml > $folder/events.yaml
+aws rds describe-events --duration 20160 --output yaml > $folder/events.yaml
 ```
 
 DocumentDB has the same three under `aws docdb`. ElastiCache and MemoryDB have:
 
 ```
 aws elasticache describe-replication-groups --output yaml > $folder/clusters.yaml
-aws elasticache describe-events --duration 1440 --output yaml > $folder/events.yaml
+aws elasticache describe-events --duration 20160 --output yaml > $folder/events.yaml
 aws memorydb describe-clusters --show-shard-details --output yaml > $folder/clusters.yaml
-aws memorydb describe-events --duration 1440 --output yaml > $folder/events.yaml
+aws memorydb describe-events --duration 20160 --output yaml > $folder/events.yaml
 ```
 
 They're YAML because `report` takes every `.json` file in there for a result.
+
+Did something cut a run off, such as a restart of the server or a paused project? Then its
+log is still only on the server, because the runner copies finished logs. With no batch
+running, this finishes it:
+
+```
+aws ssm send-command --instance-ids "$server" --document-name AWS-RunShellScript \
+  --parameters 'commands=["gzip /var/lib/faultline/*/logs/*.jsonl && faultline-sync"]'
+```
 
 Then copy the results one last time, and:
 
@@ -268,6 +296,39 @@ session has measured it.
 `valkey-large` isn't part of the 500. Run it if the durable setups turn out slower, to
 see whether that's the durability or the bigger server.
 
+## Publish the results
+
+The repo gets one small file for each crash, and a release on GitHub gets every raw log,
+those of the invalid runs too. Read a few of both by eye first, as
+[aws-notes.md](aws-notes.md) says. The settings from step 5 stay on your computer, because
+they hold addresses.
+
+```
+mkdir -p results
+cp runs-from-aws/*/*/*/results/*/*.json results/
+for stack in aurora mysql docdb memorydb elasticache; do
+  tar -cf "runs-from-aws/logs-$stack.tar" runs-from-aws/$stack/*/*/logs
+done
+```
+
+The logs alone have to give the same tables as the results, except for the cost:
+
+```
+bin/faultline report results
+bin/faultline report --logs runs-from-aws
+```
+
+Then the release, and the page with a replay of the crash in `LOG`:
+
+```
+gh release create raw-logs runs-from-aws/logs-*.tar --title "Every raw log" \
+  --notes "Unpack them, and faultline report --logs runs-from-aws works out every number again."
+bin/faultline site --results results --log LOG --out docs/page
+```
+
+Commit `results` and `docs/page`, and turn on GitHub Pages for the `docs` folder on `main`,
+in the repo's settings under Pages.
+
 ## If the project is paused
 
 The spend limit was reached. Raise it, and run `bin/faultline sweep` before anything
@@ -275,4 +336,4 @@ else, because paused things can come back and cost money again.
 
 The runner stops together with everything else, so the crash that was going on is
 cut off halfway. Its log has no end, which makes it an invalid run and never a lost
-write.
+write. Starting the batch again finishes that log, and step 5 says how to do it without.

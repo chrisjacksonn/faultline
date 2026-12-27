@@ -10,7 +10,7 @@ Faultline writes to a database, crashes it on purpose, and answers two questions
 4. A write that fails or takes longer than 1 second is unknown. Its writer drops the connection and needs a new one. The writers that wait share one try every 0.1 seconds, so they can't overload a server that's only just back, and each try looks up which server takes writes now. Once one of them has a write confirmed, the others try at once. Each carries on with a new key, so a late write can't land on top of a confirmed one.
 5. Stop writing once the crash is proven, every writer has noticed it, and none has had an unknown write for 30 seconds. Stop after 15 minutes in any case. If some writer hasn't had a write confirmed for 30 seconds by then, the run is stuck.
 6. Read every key back. Wait for the standby to be healthy too, at least 60 seconds and at most 15 minutes, and read everything again in case the failover undid itself. If a confirmed write is gone, that answer may just have been stale, so read once more 60 seconds later. The last read decides.
-7. Judge the log, save a small summary, and move the cleanup deadline on AWS to 4 hours from now.
+7. Judge the log, save a small summary, and, unless the run is stuck, move the cleanup deadline on AWS to 4 hours from now.
 
 Nothing ever sends a write twice, not even the database driver. A checker doesn't need these numbers. It only goes by the log.
 

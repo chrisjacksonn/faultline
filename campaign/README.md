@@ -3,10 +3,10 @@
 The `faultline` command. It runs batches of crashes, judges each one, and keeps the results. `RunOnce` in `run.go` does one crash. `cmd/faultline` only connects the parts.
 
 ```
-faultline run     --target aurora --setup default --crash failover --count 25 --config ssm:/faultline/aurora --out DIR
+faultline run     --target aurora --setup default --crash failover --count 25 --config ssm:/faultline/aurora/main --out DIR
 faultline run     --plan plan.json --config FILE --out DIR --state DIR --max-usd 20
 faultline check   [--writes | --json] LOG...
-faultline report  DIR...
+faultline report  [--logs] DIR...
 faultline decide  DIR-A DIR-B
 faultline sweep   (from infra/cleanup)
 faultline site    (from site)
@@ -31,14 +31,14 @@ A run ID looks like `aurora-default-failover-0007-k7q2m`. The number counts with
 - **Its own network:** on AWS, a beat needs a TCP connection to an AWS address in the same region that isn't the database. The run asks five times a second, gives every check 1 second, and lets them overlap. So a check has to be cheap and safe to run several times at once.
 - **Between crashes:** wait until the database and its standby are healthy, up to 30 minutes.
 - **Cleanup deadline (rule 1):** after every finished crash, valid or invalid, move `delete-after` to 4 hours from then. A stuck run doesn't move it. If moving it keeps failing, stop the batch and say so, because the stack is about to be deleted. Before each crash, ask how long the stack has left. With less than `core.MinLeft`, don't start another one: a stack that gets deleted in the middle of a run looks like a database that never came back.
-- **Picking up where it stopped:** count the valid and stuck results that are already there, run what's missing, and never use a run number twice. A log without a result means the tool was killed, so judge that log and keep it as an invalid run. Two copies can't use the same folder at once. Runs made with other settings are refused, because their downtimes couldn't be compared.
+- **Picking up where it stopped:** count the valid and stuck results that are already there, run what's missing, and never use a run number twice. A log without a result means the tool was killed, so judge that log like any other: a whole one counts, and one that was cut off is an invalid run. Two copies can't use the same folder at once. Runs made with other settings are refused, because their downtimes couldn't be compared.
 - **Saving:** a result goes on disk before anything else happens, in one step, so a kill can't leave half a file. `RunOnce` can return a result together with an error, for example when the disk is too full to compress the log. Save it, then stop the batch and say why.
 - **Stopping:** stop when the count is reached, when the daily limit is used up (say when to try again), after 3 invalid runs in a row, or when the cost passes `--max-usd`. On Ctrl-C or SIGTERM, end the current run cleanly as invalid and keep its log. A plan goes on with its other batches after a daily limit, and every other reason stops all of it.
 - **Cost:** add up the hours at `Info.Price.PerHour`, the writes at `PerMillionWrite` and each crash at `PerCrash`. Say that it's an estimate from list prices. What earlier runs in the folder cost counts toward `--max-usd`.
 - **Progress:** one line per crash with how it went, how many are done, writes lost so far, the middle and longest downtime so far, and dollars so far.
 - **`check`:** one line per log, which also says what somebody has to look at: confirmed writes missing in a run that can't be judged, late writes, and writers that never noticed the crash.
-- **`report`:** the results table in Markdown, one row per target, setup and crash type, from `core.Table`. Write "0 lost in 150 crashes" and never that a database doesn't lose data. Next to the lost writes, say how many keys were checked and whether AWS promises to keep confirmed writes on that setup, with a link to the page that says so. Show the middle and the longest downtime, and the total if it's different. Show the invalid and stuck runs, and point at every run somebody has to look at: confirmed writes missing in a run that can't be judged, or writers that never noticed the crash. Also show late writes, warn if the runs used different settings, and name the logs that have no result. A folder that would be left out, such as an empty one next to others, is an error.
-- **`decide`:** the go or stop test from `core.Decide`, with the numbers behind it and every warning right under the answer. Each side also says how many runs were stuck or invalid. It gives no answer if a run is on both sides, or if it would be STOP while a side has no valid run.
+- **`report`:** everything there is to say about the runs, in Markdown. `internal/results` finds the words, for the page that `faultline site` builds too, so the two can't say different things. One table for each crash type, with one row per database and setup. It says "5210 lost in 1 of 20 crashes" or "0 lost in 20 crashes", and never that a database doesn't lose data. Then what the columns mean, what it all cost, every run that somebody has to look at, logs without a result, late writes, what AWS says about confirmed writes, and why each stuck or invalid run is one. It warns if the runs used different settings. A folder that would be left out, such as an empty one next to others, is an error. With `--logs` it doesn't read any results and judges every raw log again, so anybody can work out the numbers from the published logs.
+- **`decide`:** the go or stop test from `core.Decide`, with the numbers behind it and every warning right under the answer. Each side also says how many runs were stuck or invalid, and what they cost. It gives no answer if a run is on both sides, or if it would be STOP while a side has no valid run.
 
 ## How we'll know it works
 

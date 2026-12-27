@@ -103,7 +103,7 @@ func (c *campaign) run(ctx context.Context, batches []core.Batch, from, state st
 		for _, r := range b.done {
 			c.spent += r.CostUSD
 		}
-		for _, r := range b.killed {
+		for _, r := range b.late {
 			fmt.Fprintf(c.stdout, "%s  %s\n", r.Run.ID, howItWent(r))
 		}
 	}

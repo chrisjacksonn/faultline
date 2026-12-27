@@ -1,6 +1,6 @@
 # crosscheck
 
-A second checker for Faultline's logs, written in Python from DESIGN.md alone, without looking at the Go checker. It's here so that the published numbers don't depend on one program being right: if both say the same about every write, a mistake would have to be made twice, by two people reading the same page.
+A second checker for Faultline's logs, written in Python from DESIGN.md alone, without looking at the Go checker. It's here so that the published numbers don't depend on one program being right: if both say the same about every write, the same mistake would have to be in two programs that were written apart from each other.
 
 ## Run it on a log
 
@@ -12,7 +12,7 @@ python3 crosscheck/check.py --writes LOG...  one line per write: writer key numb
 python3 crosscheck/check.py --all LOG...     the JSON with every write in it
 ```
 
-The JSON has the outcome (`valid`, `invalid` or `stuck`) and, unless the run is valid, how many confirmed writes are missing. A log that isn't damaged and doesn't contradict itself also gets its counts, and a valid run gets what was lost and late and every downtime. Times are in nanoseconds. For the example in DESIGN.md, `--writes` prints:
+The JSON has the outcome (`valid`, `invalid` or `stuck`) and, unless the run is valid, how many confirmed writes are missing. A log that isn't damaged and doesn't contradict itself also gets its counts, and a valid run gets what was lost and late and every downtime. Times are in nanoseconds. For the example in DESIGN.md with its beats, which is `internal/golden/testdata/example.jsonl`, `--writes` prints:
 
 ```
 1 1 1 confirmed

@@ -8,12 +8,18 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+
+	"github.com/chrisjacksonn/faultline/internal/results"
 )
 
 // Command is the faultline site command.
 func Command(ctx context.Context, args []string, stdout io.Writer) error {
 	f := flag.NewFlagSet("faultline site", flag.ContinueOnError)
-	results := f.String("results", "", "folder with result files, such as the --out folder of faultline run")
+	var dirs []string
+	f.Func("results", "folder with result files, such as the --out folder of faultline run. It can be given more than once", func(dir string) error {
+		dirs = append(dirs, dir)
+		return nil
+	})
 	log := f.String("log", "", "raw log of the crash to replay")
 	out := f.String("out", "", "folder to build the page in")
 	if err := f.Parse(args); err != nil {
@@ -23,12 +29,12 @@ func Command(ctx context.Context, args []string, stdout io.Writer) error {
 		return fmt.Errorf("usage: faultline site --results DIR --log LOG --out DIR")
 	}
 	var p page
-	if *results != "" {
-		found, err := loadResults(*results)
+	if len(dirs) > 0 {
+		found, left, err := results.Read(dirs...)
 		if err != nil {
 			return err
 		}
-		p.addResults(found)
+		p.Report, p.Setups = results.Of(found, left), setups(found)
 	}
 	if *log != "" {
 		var err error

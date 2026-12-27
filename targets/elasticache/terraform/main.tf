@@ -215,8 +215,8 @@ resource "aws_fis_experiment_template" "power_cut" {
     name      = "cut"
     action_id = "aws:elasticache:replicationgroup-interrupt-az-power"
 
-    # AWS measured the power going 42 to 74 seconds after the start, so a one
-    # minute cut could be over before it does anything.
+    # AWS saw the power go 42 and 74 seconds after the start, so a one minute cut
+    # could be over before it does anything. The link is in the README.
     parameter {
       key   = "duration"
       value = "PT3M"
