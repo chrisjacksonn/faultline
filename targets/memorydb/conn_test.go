@@ -2,10 +2,14 @@ package memorydb
 
 import (
 	"context"
+	"crypto/tls"
+	"errors"
 	"net"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/chrisjacksonn/faultline/internal/core"
 )
 
 // listen runs handle for every connection to a server on this computer.
@@ -61,5 +65,31 @@ func TestOpenConnectsOnce(t *testing.T) {
 	time.Sleep(100 * time.Millisecond) // for any second try to show up
 	if n := connections.Load(); n != 1 {
 		t.Errorf("connected %d times", n)
+	}
+}
+
+func TestTLSChecksTheNodeName(t *testing.T) {
+	names := make(chan string, 1)
+	addr := listen(t, func(c net.Conn) {
+		defer c.Close()
+		_ = tls.Server(c, &tls.Config{GetConfigForClient: func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+			names <- hello.ServerName
+			return nil, errors.New("that's all this test wanted to see")
+		}}).Handshake()
+	})
+	_, port, _ := net.SplitHostPort(addr)
+	tg := &Target{cfg: core.Config{TLS: true}, addrs: []string{net.JoinHostPort("localhost", port)}}
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	if _, err := tg.Open(ctx); err == nil {
+		t.Fatal("Open worked without a handshake")
+	}
+	select {
+	case name := <-names:
+		if name != "localhost" {
+			t.Errorf("asked for a certificate for %q", name)
+		}
+	default:
+		t.Error("no TLS handshake arrived")
 	}
 }

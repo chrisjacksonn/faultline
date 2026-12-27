@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"time"
 
 	"github.com/redis/go-redis/v9"
 	"github.com/redis/go-redis/v9/logging"
@@ -25,12 +26,15 @@ type conn struct {
 // dial makes a conn. Nothing is sent yet: the first command connects.
 func (t *Target) dial(addr string) *conn {
 	opt := &redis.Options{
-		Addr:                  addr,
-		Username:              t.cfg.User,
-		Password:              t.cfg.Password,
-		PoolSize:              1,
-		MaxRetries:            -1,
-		DialerRetries:         1,    // the default is 5 tries
+		Addr:          addr,
+		Username:      t.cfg.User,
+		Password:      t.cfg.Password,
+		PoolSize:      1,
+		MaxRetries:    -1,
+		DialerRetries: 1, // the default is 5 tries
+		// A dial carries on after the caller has given up, so it gets no longer
+		// than a writer gives Open.
+		DialTimeout:           2 * time.Second,
 		ContextTimeoutEnabled: true, // otherwise deadlines are ignored
 		DisableIdentity:       true,
 		MaintNotificationsConfig: &maintnotifications.Config{
