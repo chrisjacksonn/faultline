@@ -67,7 +67,7 @@ func (s *stretch) add(list []int64, t int64, pause time.Duration) []int64 {
 // longest gap, which downtimes gives for a valid run. Lost writes stay on their own
 // unless merged is set.
 func thin(recs []core.Record, lost map[core.Write]bool, downtimes []int64, writers int, pause time.Duration, merged bool) timeline {
-	t := timeline{Crash: -1, Crashed: -1, Pause: pause.Milliseconds(), Merged: merged, Lanes: make([]lane, writers), LostSteps: []int64{}}
+	t := timeline{Crash: -1, Crashed: -1, Pause: pause.Milliseconds(), Merged: merged, Lanes: make([]lane, writers), LostSteps: lostSteps(recs, lost)}
 	for i := range t.Lanes {
 		t.Lanes[i] = lane{Spans: []int64{}, Unknown: []int64{}, Lost: []int64{}}
 	}
@@ -81,8 +81,7 @@ func thin(recs []core.Record, lost map[core.Write]bool, downtimes []int64, write
 		lostT      int64
 	}
 	states := make([]state, writers)
-	reading := int64(-1)        // when the reading back started, or the run ended without it
-	lostIn := map[int64]int64{} // how many lost writes each step has
+	reading := int64(-1) // when the reading back started, or the run ended without it
 	for _, r := range recs {
 		ms := r.T / int64(time.Millisecond)
 		switch r.E {
@@ -120,9 +119,6 @@ func thin(recs []core.Record, lost map[core.Write]bool, downtimes []int64, write
 				l.Lost = append(l.Lost, int64(r.N-s.lostN), ms-s.lostT)
 				s.lostN, s.lostT, s.kept.open = r.N, ms, false
 			}
-			if lost[r.ID()] {
-				lostIn[(ms+step-1)/step]++
-			}
 			s.lastOK, s.confirmed, l.Fine = r.T, true, true
 			t.End = max(t.End, ms)
 		}
@@ -132,10 +128,22 @@ func thin(recs []core.Record, lost map[core.Write]bool, downtimes []int64, write
 	if !slices.ContainsFunc(t.Lanes, func(l lane) bool { return l.Fine }) {
 		t.End = max(t.End, reading)
 	}
-	last := int64(0)
-	for _, i := range slices.Sorted(maps.Keys(lostIn)) {
-		t.LostSteps = append(t.LostSteps, i-last, lostIn[i])
+	return t
+}
+
+// lostSteps says how many lost writes had been confirmed in each step of the slider,
+// for the steps that have any.
+func lostSteps(recs []core.Record, lost map[core.Write]bool) []int64 {
+	in := map[int64]int64{}
+	for _, r := range recs {
+		if r.E == core.EvOK && lost[r.ID()] {
+			in[(r.T/int64(time.Millisecond)+step-1)/step]++
+		}
+	}
+	steps, last := []int64{}, int64(0)
+	for _, i := range slices.Sorted(maps.Keys(in)) {
+		steps = append(steps, i-last, in[i])
 		last = i
 	}
-	return t
+	return steps
 }

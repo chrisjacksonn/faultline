@@ -59,8 +59,8 @@ func (c *check) add(r core.Record) {
 	default:
 		return
 	}
-	if r.T < c.began || r.T > c.end.T {
-		c.damaged("there's a %s line at %s, before the run began or after it ended", r.E, time.Duration(r.T))
+	if r.T > c.end.T {
+		c.damaged("there's a %s line at %s, after the run ended", r.E, time.Duration(r.T))
 	}
 }
 

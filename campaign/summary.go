@@ -22,30 +22,24 @@ func (h halt) Unwrap() error { return h.why }
 // was kept, what it cost and what to do next. stopped is nil if every batch got
 // to its count, and otherwise the summary is returned as the error.
 func (c *campaign) summary(ctx context.Context, all []*batch, stopped error) error {
-	var done, wanted, valid, lossy, lost, stuck, invalid, unclear int
+	var done, wanted int
+	var runs []core.Result
 	for _, b := range all {
-		wanted += b.Count
-		done += b.finished()
-		for _, row := range core.Table(b.done) {
-			valid, lossy, lost = valid+row.Valid, lossy+row.LossyRuns, lost+row.Lost
-			stuck, invalid, unclear = stuck+row.Stuck, invalid+row.Invalid, unclear+row.Unclear
-		}
+		wanted, done, runs = wanted+b.Count, done+b.finished(), append(runs, b.done...)
 	}
-	found := "no valid crashes" // "0 lost" of none would sound like good news
-	if valid > 0 {
-		found = results.Lost(lost, lossy, valid)
+	total := sum(runs)
+	found := results.Lost(total.Lost, total.LossyRuns, total.Valid)
+	if total.Stuck > 0 {
+		found += fmt.Sprintf(", %d stuck", total.Stuck)
 	}
-	if stuck > 0 {
-		found += fmt.Sprintf(", %d stuck", stuck)
-	}
-	if invalid > 0 {
-		found += ", " + results.Count(invalid, "invalid run", "invalid runs")
+	if total.Invalid > 0 {
+		found += ", " + results.Count(total.Invalid, "invalid run", "invalid runs")
 	}
 	what := fmt.Sprintf("%d of %d crashes are done (%s), all kept in %s, for an estimated $%.2f at list prices",
 		done, wanted, found, c.out, c.spent)
 	alarm := ""
-	if unclear > 0 {
-		alarm = fmt.Sprintf(" Confirmed writes are missing in %s that couldn't be judged, so read the logs.", results.Count(unclear, "run", "runs"))
+	if total.Unclear > 0 {
+		alarm = fmt.Sprintf(" Confirmed writes are missing in %s that couldn't be judged, so read the logs.", results.Count(total.Unclear, "run", "runs"))
 	}
 
 	if stopped == nil {

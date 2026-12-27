@@ -13,7 +13,7 @@ func (g *Group) Stop()            // returns once everything is logged and close
 - Follow steps 2 to 4 of DESIGN.md with the numbers in `run.Settings`. It works for any `core.Target` and knows nothing about databases.
 - Log `send` before a write goes out, and `ok` or `unknown` when it comes back. The time is taken when it happens, not when the line gets written.
 - After an unknown write: close the connection, move to a new key and wait for a new connection. The waiting writers take turns: together they start one attempt every `RetryPause`, the first one straight away. An attempt may take up to `OpenTimeout`, and others start while it's still waiting. A writer's first attempt that's any good wins, and the rest are closed.
-- Until another writer is back, new connections are tried out one at a time, at most one every `RetryPause`. A writer that gets in sooner than that holds on to its connection for up to `RetryPause`. If nobody's write is confirmed by then, it closes the connection and waits for a turn again. Only a writer that's let in right away doesn't wait for one that had to wait, because it may be the first to reach a new server. As long as that goes on, those who had to wait don't write first at all.
+- Until another writer is back, new connections are tried out one at a time, at most one every `RetryPause`. A writer that gets in sooner than that holds on to its connection until it has a newer one or hears that a write was confirmed. Only a writer that's let in right away doesn't wait for one that had to wait, because it may be the first to reach a new server. As long as that goes on, those who had to wait don't write first at all.
 - When a writer has its first write confirmed on a new connection, it tells the others. From then on, connections asked for at the same time or later are good, and older ones get closed, because they may lead to a server that's gone. "The same time" is give or take half a `RetryPause`. That ends when a good connection fails. An older one is good too if a write sent since then was confirmed on it.
 - That news also lets the others try at once instead of waiting for their turns, unless they have an attempt on its way that's as new as the one that worked. There's still at least `RetryPause` between two attempts of one writer.
 - So 20 writers never ask a server that's away for more than 10 logins a second. If each of them tried every 0.1 seconds, a small server could be too busy with 200 logins a second to finish any, and our own client would keep it down. It also makes it matter less how a server fails: with one that lets everybody in and never answers a write, half of the writers are always free to try, also when it lets everybody who was waiting in at the same moment.
@@ -37,8 +37,7 @@ func (g *Group) Stop()            // returns once everything is logged and close
 
 ## What only a real account can show
 
-The tests use pretend databases and a pretend clock, so three things are still open:
+The tests use pretend databases and a pretend clock, so two things are still open:
 
 - Whether each real driver comes back soon after its write's context ends when the server has gone silent. The run carries on either way, but connections pile up until the driver returns.
 - How a real database takes the logins while it comes back, and how much CPU time one costs it. A login that takes longer than `OpenTimeout` never works. PostgreSQL 17 in a container needed 3 to 15 ms of CPU time.
-- How long the first write on a new connection takes there. If it's longer than `RetryPause`, the writers that got in at the same time give their connections up and log in a second time, which adds to the downtime.

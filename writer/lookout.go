@@ -18,10 +18,9 @@ import (
 // Being let in doesn't mean being back. An old primary can wake up, let in everybody
 // who was waiting, and never answer a write. If they all wrote at once, all of them
 // would be stuck for a whole WriteTimeout, with nobody left to notice the new server.
-// So while nobody knows, one writer goes first. The others wait a moment for its
-// answer, which is all it takes when the server is fine, and without one they give
-// their connections up. Once a write is confirmed, connections that were asked for
-// since then are good too. Older ones may lead to a server that's gone.
+// So while nobody knows, one writer goes first, and the others hold on to their
+// connections until they hear from it. Once a write is confirmed, connections that were
+// asked for since then are good too. Older ones may lead to a server that's gone.
 type lookout struct {
 	turn  chan struct{} // the writer that takes one may try to connect, and the one that has waited longest gets it
 	pause time.Duration // RetryPause

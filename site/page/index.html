@@ -74,7 +74,7 @@
 {{end}}
 <section id="method">
 <h2>How it was measured</h2>
-<p>Each writer has one connection and sends each write once, with every automatic retry turned off. A write is logged before it is sent and again when the database confirms it. After the crash every key is read back at least twice, and the last read decides what was lost.</p>
+<p>Each writer sends its writes over a connection of its own, each of them once, with every automatic retry turned off. A write is logged before it is sent and again when the database confirms it. After the crash every key is read back at least twice, and the last read decides what was lost.</p>
 <p><a href="https://github.com/chrisjacksonn/faultline/blob/main/DESIGN.md">The rules in full (DESIGN.md)</a>, <a href="https://github.com/chrisjacksonn/faultline">the code</a> and <a href="https://github.com/chrisjacksonn/faultline/releases">the raw logs</a>.</p>
 {{range .Setups}}
 <details>

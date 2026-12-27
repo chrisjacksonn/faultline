@@ -39,33 +39,21 @@ func decide(_ context.Context, args []string, stdout io.Writer) error {
 				[]string{"A", "B"}[i], results.Count(len(left), "log", "logs"), strings.Join(left, "; ")))
 		}
 	}
-	// One wrong folder name is enough to compare a database with itself.
-	first := map[string]bool{}
-	for _, r := range sides[0] {
-		first[r.Run.ID] = true
-	}
-	for _, r := range sides[1] {
-		if first[r.Run.ID] {
-			return fmt.Errorf("run %s is on both sides, and decide compares two databases", r.Run.ID)
-		}
-	}
-	// Two sessions of one database share no run, and would just look alike.
-	if both := databases(sides[0]); both == databases(sides[1]) {
-		return fmt.Errorf("both sides are %s, and decide compares two databases", both)
+	if err := twoDatabases(sides); err != nil {
+		return err
 	}
 
-	d := core.Decide(sides[0], sides[1])
-	// A lost write is enough for GO. STOP says that both were measured and are
-	// alike, which takes at least one valid run of each.
-	for i, side := range sides {
-		valid := slices.ContainsFunc(side, func(r core.Result) bool { return r.Outcome == core.Valid })
-		if !d.Go && !valid {
-			return fmt.Errorf("there's no valid run in %s, so there's nothing to say STOP about", f.Arg(i))
+	d, sums := core.Decide(sides[0], sides[1]), [2]core.Row{sum(sides[0]), sum(sides[1])}
+	answer := "GO"
+	if !d.Go {
+		answer = "STOP"
+		// A lost write is enough for GO. STOP says that both were measured and are
+		// alike, which takes at least one valid run of each.
+		for i, s := range sums {
+			if s.Valid == 0 {
+				return fmt.Errorf("there's no valid run in %s, so there's nothing to say STOP about", f.Arg(i))
+			}
 		}
-	}
-	answer := "STOP"
-	if d.Go {
-		answer = "GO"
 	}
 	fmt.Fprintln(stdout, answer)
 	warnings := append(d.Warnings, leftOut...)
@@ -79,43 +67,60 @@ func decide(_ context.Context, args []string, stdout io.Writer) error {
 	fmt.Fprintln(stdout)
 	medians := printed(d)
 	for i, side := range []string{"A", "B"} {
-		outcomes := map[core.Outcome]int{}
-		lossy, usd := 0, 0.0
-		for _, r := range sides[i] {
-			outcomes[r.Outcome]++
-			usd += r.CostUSD
-			if r.Judged != nil && r.Judged.Lost > 0 {
-				lossy++
-			}
-		}
-		lost := "no valid crashes"
-		if outcomes[core.Valid] > 0 {
-			lost = results.Lost(d.Lost[i], lossy, outcomes[core.Valid])
-		}
 		median := "no failovers measured"
-		failovers := results.Count(d.Runs[i], "failover", "failovers")
-		switch {
-		case d.Runs[i] == 0:
-		case d.Medians[i] == core.Never:
+		if failovers := results.Count(d.Runs[i], "failover", "failovers"); d.Medians[i] == core.Never {
 			median = "middle failover stuck, out of " + failovers
-		default:
+		} else if d.Runs[i] > 0 {
 			median = fmt.Sprintf("middle failover downtime %s in %s", medians[i], failovers)
 		}
-		fmt.Fprintf(stdout, "%s, %s: %s, %s", side, databases(sides[i]), lost, median)
-		// Runs that measured nothing, or only that they got stuck, would otherwise
-		// be hidden behind the middle one.
-		for _, o := range []core.Outcome{core.Stuck, core.Invalid} {
-			if outcomes[o] > 0 {
-				fmt.Fprintf(stdout, ", %d %s", outcomes[o], o)
-			}
-		}
-		if usd > 0 {
-			fmt.Fprintf(stdout, ", for about $%.2f at list prices", usd)
-		}
-		fmt.Fprintln(stdout)
+		fmt.Fprintf(stdout, "%s, %s: %s, %s%s\n", side, databases(sides[i]), results.Lost(sums[i].Lost, sums[i].LossyRuns, sums[i].Valid), median, apart(sums[i]))
 	}
 	fmt.Fprintf(stdout, "\nGO means that a confirmed write was lost, or that one middle failover downtime is at least %d times the other. Lost writes count every crash type, downtime only failovers.\n", core.GoRatio)
 	return nil
+}
+
+// apart is what would otherwise be hidden behind the middle run: how many measured
+// nothing, or only that they got stuck, and what all of them cost.
+func apart(s core.Row) (text string) {
+	if s.Stuck > 0 {
+		text += fmt.Sprintf(", %d stuck", s.Stuck)
+	}
+	if s.Invalid > 0 {
+		text += fmt.Sprintf(", %d invalid", s.Invalid)
+	}
+	if s.CostUSD > 0 {
+		text += fmt.Sprintf(", for about $%.2f at list prices", s.CostUSD)
+	}
+	return text
+}
+
+// twoDatabases returns an error if the sides aren't two different databases. One wrong
+// folder name is enough for that.
+func twoDatabases(sides [2][]core.Result) error {
+	first := map[string]bool{}
+	for _, r := range sides[0] {
+		first[r.Run.ID] = true
+	}
+	for _, r := range sides[1] {
+		if first[r.Run.ID] {
+			return fmt.Errorf("run %s is on both sides, and decide compares two databases", r.Run.ID)
+		}
+	}
+	// Two sessions of one database share no run, and would just look alike.
+	if both := databases(sides[0]); both == databases(sides[1]) {
+		return fmt.Errorf("both sides are %s, and decide compares two databases", both)
+	}
+	return nil
+}
+
+// sum adds up every row of the results table.
+func sum(runs []core.Result) (all core.Row) {
+	for _, row := range core.Table(runs) {
+		all.Valid, all.Lost, all.LossyRuns = all.Valid+row.Valid, all.Lost+row.Lost, all.LossyRuns+row.LossyRuns
+		all.Stuck, all.Invalid, all.Unclear = all.Stuck+row.Stuck, all.Invalid+row.Invalid, all.Unclear+row.Unclear
+		all.CostUSD += row.CostUSD
+	}
+	return all
 }
 
 // databases names what the runs of one side were made against.

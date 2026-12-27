@@ -40,31 +40,12 @@ func (g *Group) connect(ctx context.Context, d *dialer) *attempt {
 	// Cancelling this on the way out gives up on the attempts that didn't win.
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	var (
-		done     = make(chan attempt) // unbuffered, so a connection can't get lost in it
-		trying   bool                 // whether the last attempt is still on its way
-		next     <-chan time.Time     // the next attempt, nil while the writer waits for its turn
-		held     *attempt             // the newest one that got in, until it's clear whether it's any good
-		noAnswer <-chan time.Time     // when to stop waiting for that
-	)
-	hold := func(a *attempt) {
-		if held != nil {
-			g.drop(held.conn)
-		}
-		held = a
-	}
-	take := func() *attempt {
-		a := held
-		held = nil
-		return a
-	}
-	defer func() { hold(nil) }()
-	soon := func() <-chan time.Time {
-		return time.After(time.Until(d.lastTry.Add(g.run.Settings.RetryPause)))
-	}
+	c := &search{Group: g, dialer: d}
+	defer c.drop()
+	done := make(chan attempt) // unbuffered, so a connection can't get lost in it
 	more := g.lookout.listen()
 	if g.lookout.about(time.Now()) == works {
-		next = soon()
+		c.trySoon()
 	}
 	for {
 		select {
@@ -73,51 +54,91 @@ func (g *Group) connect(ctx context.Context, d *dialer) *attempt {
 		case <-ctx.Done():
 			return nil
 		case a := <-done:
-			if a.asked.Equal(d.lastTry) {
-				trying = false
+			if a.err != nil && !g.noteFailure(d, a.err) {
+				return nil
 			}
-			if a.err != nil {
-				if !g.noteFailure(d, a.err) {
-					return nil
-				}
-				continue
+			if c.arrived(a) {
+				return c.take()
 			}
-			if held != nil && a.asked.Before(held.asked) {
-				g.drop(a.conn)
-				continue
-			}
-			hold(&a)
-			switch g.lookout.about(a.asked) {
-			case works:
-				return take()
-			case tooOld:
-				hold(nil)
-			case unknown:
-				if g.lookout.goFirst(a.asked) {
-					return take()
-				}
-				noAnswer = time.After(g.run.Settings.RetryPause)
-			}
-		case <-noAnswer:
-			hold(nil)
 		case <-more:
 			more = g.lookout.listen()
-			if held != nil && g.lookout.about(held.asked) == works {
-				return take()
-			}
-			hold(nil)
-			if !trying || g.lookout.overtaken(d.lastTry) {
-				next = soon()
+			if c.heardNews() {
+				return c.take()
 			}
 		case <-g.lookout.turn:
-			next = soon()
-		case <-next:
-			next, trying = nil, true
-			d.lastTry = time.Now()
+			c.trySoon()
+		case <-c.next:
+			c.next, c.trying, d.lastTry = nil, true, time.Now()
 			asked := d.lastTry
 			g.left.Go(func() { g.attempt(ctx, asked, done) })
 		}
 	}
+}
+
+// search is where one writer stands while it looks for a connection.
+type search struct {
+	*Group
+	*dialer
+	trying bool             // whether the last attempt is still on its way
+	next   <-chan time.Time // the next attempt, nil while the writer waits for its turn
+	held   *attempt         // the newest one that got in, until it's clear whether it's any good
+}
+
+// trySoon makes the next attempt RetryPause after the last one, or now if that's over.
+func (c *search) trySoon() {
+	c.next = time.After(time.Until(c.lastTry.Add(c.run.Settings.RetryPause)))
+}
+
+// drop closes the connection that's held.
+func (c *search) drop() {
+	if c.held != nil {
+		c.Group.drop(c.held.conn)
+	}
+	c.held = nil
+}
+
+func (c *search) take() *attempt {
+	a := c.held
+	c.held = nil
+	return a
+}
+
+// arrived is told what came of an attempt, and says whether to go with it.
+func (c *search) arrived(a attempt) bool {
+	if a.asked.Equal(c.lastTry) {
+		c.trying = false
+	}
+	if a.err != nil {
+		return false
+	}
+	if c.held != nil && a.asked.Before(c.held.asked) {
+		c.Group.drop(a.conn)
+		return false
+	}
+	c.drop()
+	c.held = &a
+	switch c.lookout.about(a.asked) {
+	case works:
+		return true
+	case tooOld:
+		c.drop()
+	case unknown:
+		return c.lookout.goFirst(a.asked)
+	}
+	return false
+}
+
+// heardNews is called when another writer is back, and says whether the connection
+// that's held is good too.
+func (c *search) heardNews() bool {
+	if c.held != nil && c.lookout.about(c.held.asked) == works {
+		return true
+	}
+	c.drop()
+	if !c.trying || c.lookout.overtaken(c.lastTry) {
+		c.trySoon()
+	}
+	return false
 }
 
 // noteFailure logs why an attempt failed, unless it has only just done that. It returns

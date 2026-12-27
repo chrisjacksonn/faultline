@@ -362,10 +362,8 @@ func (in *injector) Fire(context.Context) error {
 
 func (in *injector) Proof(ctx context.Context) (string, error) {
 	for in.db.crashed() == in.before || in.db.Healthy(ctx) != nil {
-		select {
-		case <-ctx.Done():
-			return "", ctx.Err()
-		case <-time.After(10 * time.Millisecond):
+		if err := core.Sleep(ctx, 10*time.Millisecond); err != nil {
+			return "", err
 		}
 	}
 	return "the pretend database went down and came back", nil

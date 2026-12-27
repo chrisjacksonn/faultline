@@ -139,10 +139,7 @@ func Of(results []core.Result, left []string) Report {
 
 // cells puts one row into words, with one cell for each of the columns.
 func cells(r core.Row, columns []Column) []Cell {
-	lost := Cell{Text: "no valid crashes"}
-	if r.Valid > 0 {
-		lost = Cell{Text: Lost(r.Lost, r.LossyRuns, r.Valid), Bad: r.Lost > 0}
-	}
+	lost := Cell{Text: Lost(r.Lost, r.LossyRuns, r.Valid), Bad: r.Lost > 0}
 	median, worst, total := "none", "none", "none"
 	if len(r.Downtimes) > 0 {
 		median, worst, total = Downtime(r.Median), Downtime(r.Worst), Downtime(r.Total)
@@ -191,6 +188,9 @@ func toLookAt(results []core.Result) (look []string, missing bool, unjudged []st
 // what was seen, and never that a database doesn't lose data. lossy is how many of the
 // crashes lost something.
 func Lost(lost, lossy, crashes int) string {
+	if crashes == 0 {
+		return "no valid crashes" // "0 lost" of none would sound like good news
+	}
 	in := Count(crashes, "crash", "crashes")
 	if lost > 0 && crashes > 1 {
 		in = fmt.Sprintf("%d of %s", lossy, in)

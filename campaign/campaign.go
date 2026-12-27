@@ -70,7 +70,21 @@ func (c *campaign) run(ctx context.Context, batches []core.Batch, from, state st
 	}
 	defer unlock()
 	for _, b := range all {
-		if err := b.load(c.out); err != nil {
+		if err := b.folders(c.out); err != nil {
+			return err
+		}
+	}
+	// One that can't be read is an error. Leaving it out would run its crash again
+	// under the same number, so it's up to a person.
+	everything, _, err := results.Read(filepath.Join(c.out, "results"))
+	if err != nil {
+		return err
+	}
+	for _, r := range everything {
+		c.folder += r.CostUSD
+	}
+	for _, b := range all {
+		if err := b.load(everything); err != nil {
 			return err
 		}
 		for _, r := range b.done {
@@ -79,13 +93,6 @@ func (c *campaign) run(ctx context.Context, batches []core.Batch, from, state st
 		for _, r := range b.late {
 			fmt.Fprintf(c.stdout, "%s  %s\n", r.Run.ID, howItWent(r))
 		}
-	}
-	everything, _, err := results.Read(filepath.Join(c.out, "results"))
-	if err != nil {
-		return err
-	}
-	for _, r := range everything {
-		c.folder += r.CostUSD
 	}
 
 	var stopped error

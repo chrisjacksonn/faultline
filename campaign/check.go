@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/chrisjacksonn/faultline/checker"
 	"github.com/chrisjacksonn/faultline/internal/core"
@@ -54,6 +55,15 @@ func check(_ context.Context, args []string, stdout io.Writer) error {
 		}
 	}
 	return nil
+}
+
+// line sums up one run in one line.
+func line(r core.Result) string {
+	if r.Judged == nil {
+		return fmt.Sprintf("%s  %s: %s", r.Run.ID, r.Outcome, oneLine(r.Reason))
+	}
+	return fmt.Sprintf("%s  %s: %d confirmed, %d unknown, %d lost, down %.1fs (longest %.1fs)", r.Run.ID, r.Outcome,
+		r.Confirmed, r.Unknown, r.Judged.Lost, time.Duration(r.Judged.Downtime).Seconds(), time.Duration(r.Judged.Worst).Seconds())
 }
 
 // toLookAt adds to a run's line what somebody has to look into.

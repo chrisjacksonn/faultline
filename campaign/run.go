@@ -288,7 +288,6 @@ func (r *run) reachable(ctx context.Context) bool {
 // measure writes, crashes, waits for the database to settle, and reads
 // everything back.
 func (r *run) measure(ctx context.Context) error {
-	s := r.Run.Settings
 	r.confirmed, r.waits = map[core.Write]int{}, map[int][]wait{}
 	g := writer.Start(ctx, r.Run, r.Target, r.clock, r)
 	defer g.Stop()
@@ -321,6 +320,13 @@ func (r *run) measure(ctx context.Context) error {
 		}
 		return crashErr
 	}
+	return r.readEverything(ctx, keys)
+}
+
+// readEverything reads all keys back twice, and a third time if any confirmed write is
+// missing.
+func (r *run) readEverything(ctx context.Context, keys []core.Write) error {
+	s := r.Run.Settings
 	if _, err := r.readBack(ctx, 1, keys, s.GiveUp); err != nil {
 		return err
 	}

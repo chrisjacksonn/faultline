@@ -34,43 +34,35 @@ type batch struct {
 	paid          time.Time     // the stack's hours are counted up to here
 }
 
-// load reads what earlier runs of this batch left in the folder, so that it
-// carries on where it stopped.
-func (o *batch) load(out string) error {
-	o.logs, o.results, o.next = filepath.Join(out, "logs"), filepath.Join(out, "results", o.Name()), 1
-	for _, dir := range []string{o.logs, o.results} {
+// folders makes the folders of this batch and judges the logs in them that have no
+// result yet.
+func (b *batch) folders(out string) error {
+	b.logs, b.results, b.next = filepath.Join(out, "logs"), filepath.Join(out, "results", b.Name()), 1
+	for _, dir := range []string{b.logs, b.results} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return err
 		}
 	}
-	if err := o.judgeLate(); err != nil {
-		return err
-	}
-	entries, err := os.ReadDir(o.results)
-	if err != nil {
-		return err
-	}
-	for _, e := range entries {
-		id, isResult := strings.CutSuffix(e.Name(), ".json")
-		n, ok := o.Number(id)
-		if !isResult || !ok {
+	return b.judgeLate()
+}
+
+// load picks the runs of this batch out of everything in the folder, so that it
+// carries on where it stopped.
+func (b *batch) load(everything []core.Result) error {
+	for _, res := range everything {
+		n, ours := b.Number(res.Run.ID)
+		if !ours {
 			continue
 		}
-		// Leaving out a file that can't be read would run its crash again under
-		// the same number, so it's up to a person.
-		res, err := readResult(filepath.Join(o.results, e.Name()))
-		if err != nil {
-			return fmt.Errorf("reading the result %s: %w", e.Name(), err)
-		}
-		if err := o.compressLate(&res); err != nil {
-			return fmt.Errorf("compressing the log of %s: %w", id, err)
+		if err := b.compressLate(&res); err != nil {
+			return fmt.Errorf("compressing the log of %s: %w", res.Run.ID, err)
 		}
 		// Downtimes can only be compared between runs that waited and gave up the
 		// same way, so a changed plan needs a folder of its own.
-		if res.Outcome != core.Invalid && res.Run.Settings != o.Settings {
+		if res.Outcome != core.Invalid && res.Run.Settings != b.Settings {
 			return fmt.Errorf("%s was run with other settings than these, so use another --out", res.Run.ID)
 		}
-		o.add(n, res)
+		b.add(n, res)
 	}
 	return nil
 }

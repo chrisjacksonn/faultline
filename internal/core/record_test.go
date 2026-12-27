@@ -68,6 +68,11 @@ func TestWhyALogStops(t *testing.T) {
 		b[at] ^= 0xff
 		return bytes.NewReader(b)
 	}
+	// Stored as it is, so that one letter of a line can be changed in the file.
+	var stored bytes.Buffer
+	zw, _ = gzip.NewWriterLevel(&stored, gzip.NoCompression)
+	zw.Write([]byte(twoLines))
+	zw.Close()
 	folder, err := os.Open(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -82,6 +87,7 @@ func TestWhyALogStops(t *testing.T) {
 		"a wrong checksum":             {flip(zipped.Len() - 8), true, "its compression is broken after line 2"},
 		"a wrong length":               {flip(zipped.Len() - 1), true, "its compression is broken after line 2"},
 		"a wrong bit in the middle":    {flip(10), true, "its compression is broken after line 0"},
+		"a wrong bit inside a line":    {bytes.NewReader(bytes.Replace(stored.Bytes(), []byte(`"p":1`), []byte(`"p";1`), 1)), true, "its compression is broken after line 1"},
 		"compressed and then cut off":  {bytes.NewReader(zipped.Bytes()[:zipped.Len()-4]), true, "its compression is broken after line 2"},
 		"something after the last one": {io.MultiReader(bytes.NewReader(zipped.Bytes()), strings.NewReader("\n")), true, "its compression is broken after line 2"},
 		"a disk that fails":            {io.MultiReader(strings.NewReader(twoLines), iotest.ErrReader(&fs.PathError{Op: "read", Path: "/home/me/a.jsonl", Err: syscall.EIO})), false, "can't be read after line 2: " + syscall.EIO.Error()},

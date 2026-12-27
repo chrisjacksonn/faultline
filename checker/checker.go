@@ -3,8 +3,6 @@
 package checker
 
 import (
-	"bytes"
-	"errors"
 	"io"
 	"math"
 	"slices"
@@ -31,17 +29,7 @@ type Verdict struct {
 // Check judges the run in a raw log, compressed or not. For a valid run it also
 // returns a verdict on every write, sorted by writer and write number. A damaged
 // log isn't an error, it's an invalid run.
-func Check(r io.Reader) (core.Result, []Verdict) {
-	data, failed := io.ReadAll(r)
-	recs, err := core.ReadLog(bytes.NewReader(data))
-	// A disk that fails leaves a log that looks cut off, so say what really
-	// happened. Its error isn't quoted, because it can hold a path and the reason
-	// gets published.
-	if failed != nil {
-		err = errors.New("the file couldn't be read to its end")
-	}
-	return checkLines(recs, err)
-}
+func Check(r io.Reader) (core.Result, []Verdict) { return checkLines(core.ReadLog(r)) }
 
 // checkLines judges the lines of a log. err says what stopped the reading, if
 // something did.
@@ -50,12 +38,12 @@ func checkLines(recs []core.Record, err error) (core.Result, []Verdict) {
 	if err != nil {
 		c.damaged("%v", err)
 	}
-	if len(recs) == 0 || recs[0].E != core.EvStart || recs[0].Run == nil {
+	if len(recs) == 0 || recs[0].E != core.EvStart {
 		c.damaged("the log doesn't begin with a start line")
 		return c.unjudged(core.Invalid)
 	}
 	c.res.Run = *recs[0].Run
-	c.began, c.end = recs[0].T, recs[len(recs)-1]
+	c.end = recs[len(recs)-1]
 	switch {
 	case c.end.E != core.EvEnd && slices.ContainsFunc(recs, isEnd):
 		c.damaged("there's a line after the end line")
@@ -85,7 +73,6 @@ type check struct {
 	crashed []int64 // when the crash was proven, once if all is well
 	unknown int64   // when the first unknown write failed, the end of time if none did
 	wrote   int64   // when the last write got its result or was sent
-	began   int64   // when the run began, 0 if all is well
 	ends    int     // how many end lines there are, 1 if all is well
 	end     core.Record
 }

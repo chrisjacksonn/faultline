@@ -12,6 +12,7 @@ import (
 
 	"github.com/chrisjacksonn/faultline/internal/core"
 	"github.com/chrisjacksonn/faultline/internal/fake"
+	"github.com/chrisjacksonn/faultline/internal/results"
 )
 
 // A batch of 50 that dies halfway ends with 50 good runs and the one it died in.
@@ -222,7 +223,15 @@ func TestStuckRunsCount(t *testing.T) {
 			t.Errorf("got %v after %d crashes:\n%s", err, tr.fired, printed)
 		}
 		again := &batch{Batch: b.Batch}
-		if err := again.load(filepath.Dir(b.logs)); err != nil || again.finished() != 4 {
+		out := filepath.Dir(b.logs)
+		if err := again.folders(out); err != nil {
+			t.Fatal(err)
+		}
+		saved, _, err := results.Read(filepath.Join(out, "results"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := again.load(saved); err != nil || again.finished() != 4 {
 			t.Errorf("after a restart %d of the 4 stuck runs count: %v", again.finished(), err)
 		}
 	})

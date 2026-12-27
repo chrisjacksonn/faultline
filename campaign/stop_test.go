@@ -21,6 +21,7 @@ import (
 	"github.com/chrisjacksonn/faultline/checker"
 	"github.com/chrisjacksonn/faultline/internal/core"
 	"github.com/chrisjacksonn/faultline/internal/fake"
+	"github.com/chrisjacksonn/faultline/internal/results"
 )
 
 // trouble is a pretend database whose crash command and health can be made to
@@ -83,7 +84,7 @@ func (tr *trouble) crashes(ctx context.Context, t *testing.T, count int) (*batch
 	settings := core.Quick()
 	settings.Writers, settings.Rate = 2, 20
 	b := &batch{Batch: core.Batch{Target: "fake", Setup: "default", Crash: core.Failover, Count: count, Settings: settings}, target: tr, injector: tr, lease: tr.lease}
-	if err := b.load(t.TempDir()); err != nil {
+	if err := b.folders(t.TempDir()); err != nil {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
@@ -192,7 +193,15 @@ func TestCtrlCKeepsTheRun(t *testing.T) {
 			t.Errorf("got %v and %+v, want one invalid run and a stop", err, b.done)
 		}
 		again := &batch{Batch: b.Batch}
-		if err := again.load(filepath.Dir(b.logs)); err != nil || len(again.done) != 1 || again.next != 2 {
+		out := filepath.Dir(b.logs)
+		if err := again.folders(out); err != nil {
+			t.Fatal(err)
+		}
+		saved, _, err := results.Read(filepath.Join(out, "results"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := again.load(saved); err != nil || len(again.done) != 1 || again.next != 2 {
 			t.Errorf("the run isn't on disk: %v", err)
 		}
 	})

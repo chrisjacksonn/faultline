@@ -108,6 +108,10 @@ func ReadLog(r io.Reader) ([]Record, error) {
 		}
 		rec, err := parse(line)
 		if err != nil {
+			// A wrong bit in a compressed log can also come out as a broken line.
+			if _, err := io.Copy(io.Discard, br); err != nil {
+				return recs, whyItStops(err, nil, len(recs))
+			}
 			return recs, fmt.Errorf("%w: line %d: %v", ErrCut, len(recs)+1, err)
 		}
 		recs = append(recs, rec)

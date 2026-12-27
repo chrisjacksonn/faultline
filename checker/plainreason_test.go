@@ -2,16 +2,9 @@ package checker
 
 import (
 	"bytes"
-	"compress/gzip"
-	"errors"
-	"fmt"
-	"io"
-	"os"
 	"strings"
 	"testing"
-	"testing/iotest"
 
-	"github.com/chrisjacksonn/faultline/internal/core"
 	"github.com/chrisjacksonn/faultline/internal/golden"
 )
 
@@ -63,49 +56,10 @@ func TestReasonForABadLine(t *testing.T) {
 	}
 }
 
-// TestReasonWhenEveryLineIsWhole has files where something other than a line is
-// wrong. Saying that a line has no end would send a person looking for a line that
-// isn't there.
-func TestReasonWhenEveryLineIsWhole(t *testing.T) {
-	log := golden.Cases()[0].Log
-	var zipped bytes.Buffer
-	zw := gzip.NewWriter(&zipped)
-	if _, err := zw.Write(log); err != nil {
-		t.Fatal(err)
-	}
-	if err := zw.Close(); err != nil {
-		t.Fatal(err)
-	}
-	wrongSum := bytes.Clone(zipped.Bytes())
-	wrongSum[len(wrongSum)-8] ^= 1
-	folder, err := os.Open(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer folder.Close()
-
-	// Every line came out of these two, so the reason says how far it got.
-	broken := fmt.Sprintf("the log is cut off or damaged: its compression is broken after line %d", bytes.Count(log, []byte("\n")))
-	const unread = "the file couldn't be read to its end"
-	for name, c := range map[string]struct {
-		file io.Reader
-		want string
-	}{
-		"a wrong checksum in a gzip file": {bytes.NewReader(wrongSum), broken},
-		"an empty line after a gzip file": {io.MultiReader(&zipped, strings.NewReader("\n")), broken},
-		"a disk that fails":               {io.MultiReader(bytes.NewReader(log), iotest.ErrReader(errors.New("input/output error"))), unread},
-		"a folder instead of a log":       {folder, unread},
-	} {
-		if res, _ := Check(c.file); res.Outcome != core.Invalid || res.Reason != c.want {
-			t.Errorf("%s: got %s, %q, want %q", name, res.Outcome, res.Reason, c.want)
-		}
-	}
-}
-
 // TestReasonNamesTheRightRule checks that a run that can't be judged says why. Tests
 // that only look at the outcome can't tell when two reasons trade places, and then the
 // published results blame the wrong thing. There's a log here for every reason that
-// comes from the rules in DESIGN.md. The ones for unreadable files are above.
+// comes from the rules in DESIGN.md. The ones for unreadable files are in internal/core.
 func TestReasonNamesTheRightRule(t *testing.T) {
 	logs := map[string][]byte{}
 	for _, c := range golden.Cases() {

@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/chrisjacksonn/faultline/internal/core"
 )
@@ -74,13 +73,4 @@ func (p Parts) run(ctx context.Context, args []string, stdout io.Writer) error {
 // don't answer says so on two lines.
 func oneLine(reason string) string {
 	return strings.ReplaceAll(reason, "\n", " ")
-}
-
-// line sums up one run in one line.
-func line(r core.Result) string {
-	if r.Judged == nil {
-		return fmt.Sprintf("%s  %s: %s", r.Run.ID, r.Outcome, oneLine(r.Reason))
-	}
-	return fmt.Sprintf("%s  %s: %d confirmed, %d unknown, %d lost, down %.1fs (longest %.1fs)", r.Run.ID, r.Outcome,
-		r.Confirmed, r.Unknown, r.Judged.Lost, time.Duration(r.Judged.Downtime).Seconds(), time.Duration(r.Judged.Worst).Seconds())
 }
