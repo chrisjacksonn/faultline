@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/chrisjacksonn/faultline/internal/core"
 	"github.com/chrisjacksonn/faultline/internal/golden"
 )
 
@@ -45,7 +46,7 @@ func TestReplaySaysWhichRunAndHowItWasJudged(t *testing.T) {
 	dir, html := build(t, "--log", logFile(t, "clean"))
 	has(t, html,
 		"fake-default-failover-0001: a failover of fake default, handmade, none.",
-		"Valid run: 12 writes confirmed, 3 unknown, 0 lost. The middle writer was down for 5.5 s and the worst for 7.5 s.",
+		"Valid run: 12 writes confirmed, 3 unknown, 0 lost, checked on 6 keys. The middle writer was down for 5.5 s and the worst for 7.5 s. Outages added up: 5.5 s.",
 		"pretend database in memory", "judged it by the rules in DESIGN.md",
 		"Proof of the crash: the pretend database went down and came back.",
 		`<script src="data.js"></script>`, `<td class="num">7.5 s</td>`,
@@ -58,7 +59,7 @@ func TestReplaySaysWhichRunAndHowItWasJudged(t *testing.T) {
 
 func TestReplayOfARunThatCannotBeJudged(t *testing.T) {
 	for name, want := range map[string]string{
-		"stuck":    "Stuck: the database didn&#39;t settle",
+		"stuck":    "Stuck: the database didn&#39;t settle in time.",
 		"no-proof": "Invalid run: nothing proves that the crash happened.",
 		"cut-off":  "Invalid run: the log is cut off or damaged",
 	} {
@@ -88,4 +89,9 @@ func TestNoLogNoReplay(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, "data.js")); err == nil {
 		t.Error("data.js was written")
 	}
+}
+
+func TestReplayShowsMissingWritesInARunThatCannotBeJudged(t *testing.T) {
+	got := verdict(core.Result{Outcome: core.Invalid, Reason: "x", Missing: 4})
+	has(t, got, "Confirmed writes missing when it was read back: 4. A person has to look at the log.")
 }

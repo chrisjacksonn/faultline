@@ -116,17 +116,24 @@ func dataFile(recs []core.Record, lost map[core.Write]bool, downtimes []int64, w
 func verdict(r core.Result) string {
 	switch r.Outcome {
 	case core.Stuck:
-		return "Stuck: " + r.Reason + ". Nothing is known about lost writes."
+		return "Stuck: " + r.Reason + ". Nothing is known about lost writes." + missing(r)
 	case core.Invalid:
-		return "Invalid run: " + r.Reason + ". Nothing is concluded from it, lost writes included."
+		return "Invalid run: " + r.Reason + ". Nothing is concluded from it, lost writes included." + missing(r)
 	}
 	j := r.Judged
-	s := fmt.Sprintf("Valid run: %d writes confirmed, %d unknown, %d lost. The middle writer was down for %s and the worst for %s.",
-		r.Confirmed, r.Unknown, j.Lost, seconds(j.Downtime), seconds(j.Worst))
+	s := fmt.Sprintf("Valid run: %d writes confirmed, %d unknown, %d lost, checked on %d keys. The middle writer was down for %s and the worst for %s. Outages added up: %s.",
+		r.Confirmed, r.Unknown, j.Lost, r.Keys, seconds(j.Downtime), seconds(j.Worst), seconds(j.Total))
 	if j.Late > 0 {
-		s += fmt.Sprintf(" Missing on the first read and back on the second, so not lost: %d.", j.Late)
+		s += fmt.Sprintf(" Missing on an earlier read and back on the last, so not lost: %d.", j.Late)
 	}
 	return s
+}
+
+func missing(r core.Result) string {
+	if r.Missing == 0 {
+		return ""
+	}
+	return fmt.Sprintf(" Confirmed writes missing when it was read back: %d. A person has to look at the log.", r.Missing)
 }
 
 // perWriter counts each writer's writes straight from the log, before any

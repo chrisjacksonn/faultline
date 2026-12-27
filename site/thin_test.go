@@ -37,3 +37,16 @@ func TestThinKeepsEveryEdge(t *testing.T) {
 		t.Errorf("end %d", got.End)
 	}
 }
+
+// A database that never comes back leaves no writes to show for most of the run.
+func TestThinShowsTheQuietUntilTheRunEnds(t *testing.T) {
+	end := core.Record{T: int64(30 * time.Second), E: core.EvEnd, S: core.EndStuck}
+	if got := thin([]core.Record{line(20, core.EvOK, 1), end}, nil, nil, 1, shortestPause); got.End != 30_000 {
+		t.Errorf("stuck run ends at %d", got.End)
+	}
+	read := core.Record{T: int64(5 * time.Second), E: core.EvRead, P: 1, W: 1, K: 1}
+	end.T = int64(70 * time.Second)
+	if got := thin([]core.Record{line(20, core.EvOK, 1), read, end}, nil, nil, 1, shortestPause); got.End != 5_000 {
+		t.Errorf("the wait between the reads is drawn too: ends at %d", got.End)
+	}
+}

@@ -21,7 +21,7 @@ func made(id, target string, crash core.CrashType, outcome core.Outcome, lost in
 	}
 	if outcome == core.Valid {
 		ns := int64(down * 1e9)
-		r.Judged = &core.Judged{Lost: lost, Downtime: ns, Worst: 2 * ns}
+		r.Judged, r.Keys = &core.Judged{Lost: lost, Downtime: ns, Worst: 2 * ns, Total: 3 * ns}, 20
 	}
 	return r
 }
@@ -78,7 +78,7 @@ func TestTable(t *testing.T) {
 		made("p-1", "aurora", core.PowerCut, core.Stuck, 0, 0),
 	))
 	has(t, html,
-		`<th scope="row">aurora</th>`, "0 lost in 2 crashes", ">5.0 s<", ">12.0 s<", `data-label="Invalid">1<`,
+		`<th scope="row">aurora</th>`, "0 lost in 2 crashes", ">5.0 s<", ">12.0 s<", ">15.0 s<", `data-label="Keys checked">40<`, `data-label="Invalid">1<`,
 		`class="bad">3 lost in 1 crash<`,
 		"<h3>Failover</h3>", "<h3>Power cut</h3>", "never came back", "no valid crashes",
 	)
@@ -120,4 +120,14 @@ func TestOnlyTheResultsFolderOfARunIsRead(t *testing.T) {
 	write(t, filepath.Join(out, "count.json"), `{"used": 3}`)
 	_, html := build(t, "--results", out)
 	has(t, html, "0 lost in 1 crash")
+}
+
+func TestMissingWritesInARunThatCannotBeJudgedAreShown(t *testing.T) {
+	r := made("a-1", "aurora", core.Failover, core.Invalid, 0, 0)
+	r.Missing = 4
+	_, html := build(t, "--results", saved(t, r))
+	has(t, html, "a person has to look at their logs. aurora default: 1 stuck or invalid run.")
+	if _, html := build(t, "--results", saved(t, made("a-1", "aurora", core.Failover, core.Invalid, 0, 0))); strings.Contains(html, "person has to look") {
+		t.Error("warns when nothing was missing")
+	}
 }

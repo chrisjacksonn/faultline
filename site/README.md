@@ -10,6 +10,18 @@ func Command(ctx context.Context, args []string, stdout io.Writer) error // faul
 faultline site --results DIR --log LOG --out DIR
 ```
 
+`--results` takes the `--out` folder of `faultline run`, or any folder of result files. `--log` takes one raw log, compressed or not. Both can be left out, and the page then has no table or no replay. To try it with the pretend database:
+
+```
+go run ./cmd/faultline run --setup undo --count 3 --out /tmp/try
+go run ./cmd/faultline site --results /tmp/try --log /tmp/try/logs/fake-undo-failover-0001.jsonl.gz --out /tmp/try/page
+open /tmp/try/page/index.html
+```
+
+The output is `index.html`, `style.css` and, with a log, `replay.js` and `data.js`. The tables are plain HTML, so only the replay needs JavaScript.
+
+The replay draws confirmed writes that came less than 100 ms apart as one bar. It never merges across an unknown write, a lost write or a writer's longest gap. If a log is still too big, it doubles the 100 ms until the page fits, and the page says what it used.
+
 ## What it must do
 
 - **Table:** one row per database, setup and crash type, from `core.Table`. It shows crashes, lost writes, the middle and longest downtime, stuck runs and invalid runs. The words are "0 lost in 150 crashes", never that a database doesn't lose data. Failovers are only compared with failovers.
@@ -26,3 +38,10 @@ faultline site --results DIR --log LOG --out DIR
 - A test reads the built page back and finds the same writes, gaps and lost writes as the log has.
 - It looks right at 390 and 1440 pixels wide, light and dark, checked in a real browser.
 - Text from logs and results can't inject HTML or a script.
+
+## What only a real account can show
+
+- How the page reads with real results: real engine names and settings in "How it was measured", several crash types side by side, and downtimes of real length.
+- How a real log thins. The size limit has only been tested with made up logs and the pretend database.
+- The link to the raw logs goes to the GitHub releases page, which is empty until the logs are published.
+

@@ -21,13 +21,14 @@
 {{range .Crashes}}
 <h3>{{.Title}}</h3>
 <table class="results">
-<thead><tr><th>Database</th><th>Setup</th><th class="num">Crashes</th><th>Lost writes</th><th class="num">Middle downtime</th><th class="num">Longest downtime</th><th class="num">Stuck</th><th class="num">Invalid</th></tr></thead>
+<thead><tr><th>Database</th><th>Setup</th><th class="num">Crashes</th><th>Lost writes</th><th class="num">Keys checked</th><th class="num">Middle downtime</th><th class="num">Longest downtime</th><th class="num">Outages added up</th><th class="num">Stuck</th><th class="num">Invalid</th></tr></thead>
 <tbody>
-{{range .Rows}}<tr><th scope="row">{{.Target}}</th><td data-label="Setup">{{.Setup}}</td><td class="num" data-label="Crashes">{{.Crashes}}</td><td data-label="Lost writes"{{if .HasLost}} class="bad"{{end}}>{{.Lost}}</td><td class="num" data-label="Middle downtime">{{.Median}}</td><td class="num" data-label="Longest downtime">{{.Worst}}</td><td class="num" data-label="Stuck">{{.Stuck}}</td><td class="num" data-label="Invalid">{{.Invalid}}</td></tr>
+{{range .Rows}}<tr><th scope="row">{{.Target}}</th><td data-label="Setup">{{.Setup}}</td><td class="num" data-label="Crashes">{{.Crashes}}</td><td data-label="Lost writes"{{if .HasLost}} class="bad"{{end}}>{{.Lost}}</td><td class="num" data-label="Keys checked">{{.Keys}}</td><td class="num" data-label="Middle downtime">{{.Median}}</td><td class="num" data-label="Longest downtime">{{.Worst}}</td><td class="num" data-label="Outages added up">{{.Total}}</td><td class="num" data-label="Stuck">{{.Stuck}}</td><td class="num" data-label="Invalid">{{.Invalid}}</td></tr>
 {{end}}</tbody>
 </table>
+{{if .Unclear}}<p class="warning">Confirmed writes were missing from runs that can't be judged. That isn't a result, and a person has to look at their logs. {{range .Unclear}}{{.}}. {{end}}</p>{{end}}
 {{end}}
-<p class="small">Crashes counts the valid ones. Middle downtime is the median crash, and a crash's own downtime is its median writer's. Longest is the worst writer in any crash. A stuck run never settled, so it counts as the longest downtime there is. An invalid run went wrong for a reason other than the database and is counted only here.</p>
+<p class="small">Crashes counts the valid ones. Middle downtime is the median crash, and a crash's own downtime is its median writer's longest pause. Longest is the worst writer in any crash. Outages added up is for a database that went away more than once. Only the newest write on a key can be checked, so keys checked says how many checks there were. A stuck run never settled, so it counts as the longest downtime there is. An invalid run went wrong for a reason other than the database and is counted only here.</p>
 {{end}}
 </section>
 {{with .Replay}}
@@ -36,7 +37,7 @@
 <p>{{.Run}}: a {{.Crash}} of {{.What}}.</p>
 {{if .Pretend}}<p class="warning">This crash is of the pretend database in memory, not of a real one.</p>{{end}}
 <p><strong>{{.Verdict}}</strong></p>
-<p class="small">The checker read the raw log and judged it by the rules in DESIGN.md. A confirmed write is lost if the second read finds neither it nor a newer one. A writer's downtime is the longest gap between two confirmed writes in a row that ends after the crash command.{{if .Note}} Proof of the crash: {{.Note}}.{{end}}</p>
+<p class="small">The checker read the raw log and judged it by the rules in DESIGN.md. A confirmed write is lost if the last read finds neither it nor a newer one. A writer's downtime is the longest gap between two confirmed writes in a row that ends after the crash command.{{if .Note}} Proof of the crash: {{.Note}}.{{end}}</p>
 <noscript><p>The picture needs JavaScript. The table below it has the same facts.</p></noscript>
 <div id="player" hidden>
 <p class="controls"><button type="button" id="play">Play</button> <input type="range" id="time" min="0" step="100" aria-label="Time in the run"></p>
@@ -58,7 +59,7 @@
 {{end}}
 <section id="method">
 <h2>How it was measured</h2>
-<p>Each writer has one connection and sends each write once, with every automatic retry turned off. A write is logged before it is sent and again when the database confirms it. After the crash every key is read back twice, and the second read decides what was lost.</p>
+<p>Each writer has one connection and sends each write once, with every automatic retry turned off. A write is logged before it is sent and again when the database confirms it. After the crash every key is read back at least twice, and the last read decides what was lost.</p>
 <p><a href="https://github.com/chrisjacksonn/faultline/blob/main/DESIGN.md">The rules in full (DESIGN.md)</a>, <a href="https://github.com/chrisjacksonn/faultline">the code</a> and <a href="https://github.com/chrisjacksonn/faultline/releases">the raw logs</a>.</p>
 {{range .Setups}}
 <details>

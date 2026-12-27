@@ -9,7 +9,7 @@ import (
 // timeline is what the replay draws, in data.js. Times are in milliseconds since
 // the run started.
 type timeline struct {
-	End     int64  `json:"end"`     // when the last write got its answer
+	End     int64  `json:"end"`     // when the writing was over
 	Crash   int64  `json:"crash"`   // when the crash command was sent, -1 if it wasn't
 	Crashed int64  `json:"crashed"` // when the crash was proven, -1 if it wasn't
 	Pause   int64  `json:"pause"`   // confirmed writes closer together than this are drawn as one bar
@@ -46,8 +46,15 @@ func thin(recs []core.Record, lost map[core.Write]bool, downtimes []int64, write
 		confirmed bool // it has had a confirmed write
 	}
 	states := make([]state, writers)
+	over := false
 	for _, r := range recs {
 		ms := r.T / int64(time.Millisecond)
+		// The writing is over when the reading back starts, or when the run ends
+		// without one. A database that stays down leaves a long quiet stretch
+		// before that, and it has to be seen.
+		if !over && (r.E == core.EvRead || r.E == core.EvEnd) {
+			t.End, over = max(t.End, ms), true
+		}
 		switch r.E {
 		case core.EvCrash:
 			t.Crash = ms

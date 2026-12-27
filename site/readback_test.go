@@ -47,7 +47,9 @@ func TestPageAgreesWithAPretendCrash(t *testing.T) {
 				fmt.Sprintf("%d lost in 1 crash", row.Lost),
 				`data-label="Middle downtime">`+seconds(row.Median),
 				`data-label="Longest downtime">`+seconds(row.Worst),
-				fmt.Sprintf("%d writes confirmed, %d unknown, %d lost.", results[0].Confirmed, results[0].Unknown, row.Lost),
+				fmt.Sprintf("%d writes confirmed, %d unknown, %d lost, checked on %d keys.", results[0].Confirmed, results[0].Unknown, row.Lost, row.Keys),
+				`data-label="Keys checked">`+fmt.Sprint(row.Keys),
+				`data-label="Outages added up">`+seconds(row.Total),
 			)
 			sameAsTheLog(t, drawn(t, dir), log)
 		})

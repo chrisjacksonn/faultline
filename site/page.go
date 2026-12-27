@@ -5,8 +5,10 @@ import (
 	"embed"
 	"fmt"
 	"html/template"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -33,14 +35,17 @@ type page struct {
 type crashTable struct {
 	Title string
 	Rows  []row
+	// Runs that can't be judged but had confirmed writes missing. It isn't a
+	// result, and leaving it out would hide it.
+	Unclear []string
 }
 
 // row is one line of a table, already in words.
 type row struct {
-	Target, Setup                        string
-	Crashes, Lost, Median, Worst         string
-	Stuck, Invalid                       int
-	HasLost, HasStuck, HasInvalid, Never bool
+	Target, Setup                       string
+	Crashes, Lost, Median, Worst, Total string
+	Keys, Stuck, Invalid, Unclear       int
+	HasLost                             bool
 }
 
 var crashTitles = []struct {
@@ -55,20 +60,30 @@ var crashTitles = []struct {
 
 func (p *page) addResults(results []core.Result) {
 	p.Setups = setups(results)
-	byCrash := map[core.CrashType][]row{}
+	byCrash := map[core.CrashType]*crashTable{}
 	for _, r := range core.Table(results) {
-		byCrash[r.Crash] = append(byCrash[r.Crash], words(r))
+		t := byCrash[r.Crash]
+		if t == nil {
+			t = &crashTable{Title: string(r.Crash)}
+			byCrash[r.Crash] = t
+		}
+		t.Rows = append(t.Rows, words(r))
+		if r.Unclear > 0 {
+			t.Unclear = append(t.Unclear, fmt.Sprintf("%s %s: %s", r.Target, r.Setup,
+				plural(r.Unclear, "stuck or invalid run", "stuck or invalid runs")))
+		}
 		p.Pretend = p.Pretend || r.Target == "fake"
 	}
 	for _, c := range crashTitles {
-		if rows := byCrash[c.crash]; rows != nil {
-			p.Crashes = append(p.Crashes, crashTable{c.title, rows})
+		if t := byCrash[c.crash]; t != nil {
+			t.Title = c.title
+			p.Crashes = append(p.Crashes, *t)
 			delete(byCrash, c.crash)
 		}
 	}
 	// A type this page has no title for is still shown, under its own name.
-	for crash, rows := range byCrash {
-		p.Crashes = append(p.Crashes, crashTable{string(crash), rows})
+	for _, crash := range slices.Sorted(maps.Keys(byCrash)) {
+		p.Crashes = append(p.Crashes, *byCrash[crash])
 	}
 }
 
@@ -76,15 +91,16 @@ func words(r core.Row) row {
 	w := row{
 		Target: r.Target, Setup: r.Setup,
 		Crashes: fmt.Sprint(r.Valid),
-		Lost:    "no valid crashes", Median: "none", Worst: "none",
+		Lost:    "no valid crashes", Median: "none", Worst: "none", Total: "none",
+		Keys:  r.Keys,
 		Stuck: r.Stuck, Invalid: r.Invalid,
-		HasLost: r.Lost > 0, HasStuck: r.Stuck > 0, HasInvalid: r.Invalid > 0,
+		HasLost: r.Lost > 0,
 	}
 	if r.Valid > 0 {
 		w.Lost = fmt.Sprintf("%d lost in %s", r.Lost, plural(r.Valid, "crash", "crashes"))
 	}
 	if len(r.Downtimes) > 0 {
-		w.Median, w.Worst = downtime(r.Median), downtime(r.Worst)
+		w.Median, w.Worst, w.Total = downtime(r.Median), downtime(r.Worst), downtime(r.Total)
 	}
 	return w
 }

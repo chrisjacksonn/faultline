@@ -65,8 +65,8 @@ func factsOf(run core.RunInfo) []fact {
 	add("Connecting", fmt.Sprintf("one try takes at most %s, with %s between tries", inSeconds(s.OpenTimeout), inSeconds(s.RetryPause)))
 	add("Clean writing before the crash", inSeconds(s.WarmUp))
 	add("Clean writing after the crash", inSeconds(s.Settle))
-	add("Stuck after", inSeconds(s.GiveUp))
-	add("Between the two reads", inSeconds(s.Reread))
+	add("Writing stops at the latest after", inSeconds(s.GiveUp))
+	add("Between one read and the next, at least", inSeconds(s.Reread))
 	return facts
 }
 
