@@ -17,6 +17,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/fis"
 
 	"github.com/chrisjacksonn/faultline/internal/core"
+	"github.com/chrisjacksonn/faultline/internal/redispair"
 )
 
 // strict is an AWS that looks at what it's asked, as the real one does. The
@@ -25,6 +26,17 @@ type strict struct {
 	*pretend
 	t    *testing.T
 	down error // what it answers when it's asked about a crash, if it's set
+	mute bool  // it never answers when it's asked about a crash
+}
+
+// silent returns what a question about a crash gets, if it isn't an answer. The SDK
+// has no limit of its own, so without an answer the call lasts as long as ctx.
+func (s *strict) silent(ctx context.Context) error {
+	if s.mute {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	return s.down
 }
 
 // askStrict puts a strict AWS behind a target. The nodes stay pretended.
@@ -57,8 +69,8 @@ func (s *strict) DescribeCacheClusters(ctx context.Context, in *ec.DescribeCache
 }
 
 func (s *strict) DescribeEvents(ctx context.Context, in *ec.DescribeEventsInput, o ...func(*ec.Options)) (*ec.DescribeEventsOutput, error) {
-	if s.down != nil {
-		return nil, s.down
+	if err := s.silent(ctx); err != nil {
+		return nil, err
 	}
 	s.is("the group to get events of", in.SourceIdentifier, "g")
 	if in.SourceType != types.SourceTypeReplicationGroup || in.StartTime == nil || time.Since(*in.StartTime) > time.Hour {
@@ -81,8 +93,8 @@ func (s *strict) ListExperiments(ctx context.Context, in *fis.ListExperimentsInp
 }
 
 func (s *strict) GetExperiment(ctx context.Context, in *fis.GetExperimentInput, o ...func(*fis.Options)) (*fis.GetExperimentOutput, error) {
-	if s.down != nil {
-		return nil, s.down
+	if err := s.silent(ctx); err != nil {
+		return nil, err
 	}
 	return s.pretend.GetExperiment(ctx, in, o...)
 }
@@ -147,30 +159,56 @@ func TestANewServerFindsOutWhatWasUsed(t *testing.T) {
 }
 
 // Between the crash and the promotion nobody is the primary, and here AWS can't
-// be asked either. Giving up then would throw away every good run.
+// be asked either. The database itself is the proof, so giving up then, or waiting
+// for an answer that never comes, would throw away every good run.
 func TestProofGoesOnWhileNobodyIsThePrimary(t *testing.T) {
-	for _, crash := range []core.CrashType{core.Failover, core.PowerCut} {
-		t.Run(string(crash), func(t *testing.T) {
+	for name, c := range map[string]struct {
+		crash core.CrashType
+		mute  bool // AWS says nothing at all
+	}{
+		"failover":                 {core.Failover, false},
+		"power cut":                {core.PowerCut, false},
+		"failover, AWS is silent":  {core.Failover, true},
+		"power cut, AWS is silent": {core.PowerCut, true},
+	} {
+		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				p := newPretend()
 				aws, target, injectors := askStrict(t, p)
 				var gone atomic.Bool
-				target.finder.probe = func(ctx context.Context, n node) (state, error) {
-					if n.name == "a" && gone.Load() {
-						return state{}, errors.New("connection refused")
+				target.Probe = func(ctx context.Context, n redispair.Node) (redispair.State, error) {
+					if n.Name == "a" && gone.Load() {
+						return redispair.State{}, errors.New("connection refused")
 					}
 					return p.probe(ctx, n)
 				}
-				note, err := crashOnce(t, injectors[crash], func() {
+				start := time.Now()
+				note, err := crashOnce(t, injectors[c.crash], func() {
 					gone.Store(true)
-					aws.down = errors.New("too many requests")
+					aws.down, aws.mute = errors.New("too many requests"), c.mute
 				})
 				if err != nil || !strings.Contains(note, "from node a to node b") {
 					t.Errorf("got %q, %v", note, err)
 				}
+				if took := time.Since(start); took > takesOver+time.Minute {
+					t.Errorf("the other node took over after %s, and the proof took %s", takesOver, took)
+				}
 			})
 		})
 	}
+}
+
+// What AWS logged in the last minute can only save a run that would turn out invalid.
+// If there's no answer, that mustn't stop all of them.
+func TestHealthyGoesOnWithoutTheEvents(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		aws, target, _ := askStrict(t, newPretend())
+		aws.mute = true
+		start := time.Now()
+		if err := target.Healthy(t.Context()); err != nil || time.Since(start) > time.Minute {
+			t.Errorf("after %s: %v", time.Since(start), err)
+		}
+	})
 }
 
 // The limits are for the whole account, so clusters that run side by side on one
@@ -192,7 +230,7 @@ func TestAllClustersShareOneCount(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				next.(*Target).finder.probe = p.probe
+				next.(*Target).Probe = p.probe
 				if err := injectors[crash].Prepare(t.Context()); !errors.Is(err, core.ErrLimit) {
 					t.Errorf("the other cluster used all %d, and this one got %v", aDay, err)
 				}

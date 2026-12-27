@@ -13,6 +13,7 @@ import (
 	"github.com/chrisjacksonn/faultline/internal/awscall"
 	"github.com/chrisjacksonn/faultline/internal/core"
 	"github.com/chrisjacksonn/faultline/internal/limit"
+	"github.com/chrisjacksonn/faultline/internal/redispair"
 )
 
 // AWS allows FailoverShard 5 times in any 24 hours.
@@ -27,9 +28,9 @@ type failover struct {
 	trail cloudTrail
 	count *limit.File
 
-	shard            string // what to fail over, from Prepare
-	primary, standby node   // who was which before the crash
-	fired            time.Time
+	shard string         // what to fail over, from Prepare
+	old   redispair.Node // the primary before the crash
+	fired time.Time
 }
 
 func newFailover(t *Target, trail cloudTrail) *failover {
@@ -59,22 +60,8 @@ func (f *failover) Prepare(ctx context.Context) error {
 		return err
 	}
 	f.shard = aws.ToString(cluster.Shards[0].Name)
-	f.primary, f.standby = node{}, node{}
-	for _, n := range nodesOf(cluster) {
-		r, err := f.t.ask(ctx, n.addr)
-		if err != nil {
-			return fmt.Errorf("%s doesn't answer: %w", n.name, err)
-		}
-		if r.primary {
-			f.primary = n
-		} else {
-			f.standby = n
-		}
-	}
-	if f.primary.addr == "" || f.standby.addr == "" {
-		return errors.New("expected one primary and one replica")
-	}
-	return nil
+	f.old, err = f.t.Primary(ctx)
+	return err
 }
 
 // Fire sends FailoverShard once.

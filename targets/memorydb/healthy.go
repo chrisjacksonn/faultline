@@ -2,68 +2,59 @@ package memorydb
 
 import (
 	"context"
-	"errors"
 	"fmt"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/memorydb/types"
 )
 
-const available = "available" // the status of a cluster or node that's ready
-
-// Healthy returns nil when there's a primary and a replica that's ready to take
-// over, which is where every crash has to start.
+// Healthy asks AWS whether anything is still changing, then the nodes themselves,
+// and then AWS once more, whether a failover is on its way.
 func (t *Target) Healthy(ctx context.Context) error {
-	if t.aws != nil {
-		cluster, err := t.describe(ctx)
-		if err != nil {
-			return err
-		}
-		if s := aws.ToString(cluster.Status); s != available {
-			return fmt.Errorf("the cluster is %q", s)
-		}
+	if t.aws == nil {
+		return t.Pair.Healthy(ctx)
 	}
-	nodes, err := t.nodes(ctx)
+	cluster, err := t.describe(ctx)
 	if err != nil {
 		return err
 	}
-	if t.aws != nil {
-		if len(nodes) != 2 {
-			return fmt.Errorf("expected a primary and a replica, got %d nodes", len(nodes))
-		}
-		for _, n := range nodes {
-			if n.status != available {
-				return fmt.Errorf("%s is %q", n.name, n.status)
-			}
-		}
-		if nodes[0].zone == nodes[1].zone {
-			return fmt.Errorf("both nodes are in %s", nodes[0].zone)
-		}
+	if err := ready(cluster); err != nil {
+		return err
 	}
-	// The nodes are asked before they're counted, so a server that doesn't
-	// answer is reported as that.
-	primaries, replicas := 0, 0
-	for _, n := range nodes {
-		r, err := t.ask(ctx, n.addr)
-		switch {
-		case err != nil:
-			return fmt.Errorf("%s doesn't answer: %w", n.name, err)
-		case r.primary:
-			primaries++
-		case !r.linked:
-			return fmt.Errorf("%s hasn't caught up with its primary", n.name)
-		default:
-			replicas++
-		}
+	t.SetNodes(nodesOf(cluster)) // in case AWS has replaced one
+	if err := t.Pair.Healthy(ctx); err != nil {
+		return err
 	}
-	if primaries != 1 || replicas != 1 {
-		return errors.New("expected one primary and one replica")
+	// Everything looks fine for the seconds between the command and the failover, also
+	// to a new process that knows nothing about it. If AWS doesn't answer, go on: this
+	// can only save a run that would turn out invalid.
+	if events, _ := t.events(ctx, time.Now().Add(-time.Minute)); len(events) > 0 {
+		return fmt.Errorf("less than a minute ago AWS logged %q", events[len(events)-1])
 	}
 	return nil
 }
 
-// askRole asks a node for its role on a connection of its own.
-func (t *Target) askRole(ctx context.Context, addr string) (role, error) {
-	c := t.dial(addr)
-	defer c.Close()
-	return c.role(ctx)
+// ready says what AWS is still doing to the cluster, if anything.
+func ready(cluster types.Cluster) error {
+	const available = "available"
+	if s := aws.ToString(cluster.Status); s != available {
+		return fmt.Errorf("the cluster is %q", s)
+	}
+	shard := cluster.Shards[0]
+	if s := aws.ToString(shard.Status); s != available {
+		return fmt.Errorf("the shard is %q", s)
+	}
+	if len(shard.Nodes) != 2 {
+		return fmt.Errorf("expected a primary and a replica, got %d nodes", len(shard.Nodes))
+	}
+	for _, n := range shard.Nodes {
+		if s := aws.ToString(n.Status); s != available {
+			return fmt.Errorf("%s is %q", aws.ToString(n.Name), s)
+		}
+	}
+	if zone := aws.ToString(shard.Nodes[0].AvailabilityZone); zone == aws.ToString(shard.Nodes[1].AvailabilityZone) {
+		return fmt.Errorf("both nodes are in %s", zone)
+	}
+	return nil
 }

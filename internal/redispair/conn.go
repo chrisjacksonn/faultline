@@ -1,4 +1,4 @@
-package elasticache
+package redispair
 
 import (
 	"context"
@@ -21,15 +21,23 @@ type server struct {
 	user, password string
 }
 
+// Session is one connection to one node. Every writer has its own.
+type Session struct {
+	Node Node // where it leads
+
+	client *redis.Client
+	conn   *redis.Conn
+}
+
 // dial makes a client for one node, and the single connection it will use. It
 // doesn't touch the network. The first command does.
 //
 // Nothing here may retry or reconnect, or a crash would be hidden. That's why it
 // is a plain client and not a cluster client, and why it uses Conn(), which
 // never dials a second time.
-func (s server) dial(addr string) (*redis.Client, *redis.Conn) {
+func (s server) dial(n Node) *Session {
 	o := &redis.Options{
-		Addr:                  addr,
+		Addr:                  n.Addr,
 		Dialer:                s.once(),
 		Username:              s.user,
 		Password:              s.password,
@@ -44,8 +52,20 @@ func (s server) dial(addr string) (*redis.Client, *redis.Conn) {
 	}
 	c := redis.NewClient(o)
 	c.AddHook(&hangUpOnCancel{})
-	return c, c.Conn()
+	return &Session{Node: n, client: c, conn: c.Conn()}
 }
+
+// Write sends one SET, without an expiry.
+func (s *Session) Write(ctx context.Context, key, value string) error {
+	// The driver only looks at the deadline, so it would still send this.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return s.conn.Set(ctx, key, value, 0).Err()
+}
+
+// Close drops the connection without saying goodbye to the server.
+func (s *Session) Close() error { return errors.Join(s.conn.Close(), s.client.Close()) }
 
 // hangUpOnCancel closes the connection when the context of a command is
 // cancelled. The driver only looks at deadlines, so without this a call on a
@@ -75,7 +95,7 @@ func (h *hangUpOnCancel) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
 	return func(ctx context.Context, cmd redis.Cmder) error {
 		stop := context.AfterFunc(ctx, h.hangUp)
 		defer stop()
-		return next(ctx, cmd)
+		return because(ctx, next(ctx, cmd))
 	}
 }
 
@@ -83,8 +103,17 @@ func (h *hangUpOnCancel) ProcessPipelineHook(next redis.ProcessPipelineHook) red
 	return func(ctx context.Context, cmds []redis.Cmder) error {
 		stop := context.AfterFunc(ctx, h.hangUp)
 		defer stop()
-		return next(ctx, cmds)
+		return because(ctx, next(ctx, cmds))
 	}
+}
+
+// because adds that the context ended. Otherwise the error is only about a closed
+// connection, which hides why.
+func because(ctx context.Context, err error) error {
+	if err != nil && ctx.Err() != nil {
+		return fmt.Errorf("%w: %w", ctx.Err(), err)
+	}
+	return err
 }
 
 // once returns a dialer that works a single time. DialerRetries isn't enough:
@@ -107,70 +136,64 @@ func (s server) once() func(context.Context, string, string) (net.Conn, error) {
 	}
 }
 
-// session is one writer's connection.
-type session struct {
-	client *redis.Client
-	conn   *redis.Conn
+// State is what a node says about itself.
+type State struct {
+	Primary bool
+	LinkUp  bool // a replica that is connected to its primary and has its data
+	Down    bool // its cluster counts as down, so it refuses every write
+	Epoch   int  // goes up with every promotion, so the newest primary has the highest
 }
 
-func (s *session) Write(ctx context.Context, key, value string) error {
-	// The driver only looks at the deadline, so it would still send this.
-	if err := ctx.Err(); err != nil {
-		return err
+func (s State) String() string {
+	switch {
+	case !s.Primary:
+		return "a replica"
+	case s.Down:
+		return "a primary whose cluster is down"
 	}
-	return s.conn.Set(ctx, key, value, 0).Err()
-}
-
-func (s *session) Close() error { return errors.Join(s.conn.Close(), s.client.Close()) }
-
-// state is what a node says about itself.
-type state struct {
-	primary bool
-	linkUp  bool // a replica that is connected to its primary and has its data
-	down    bool // its cluster counts as down, so it refuses every write
-	epoch   int  // goes up with every promotion, so the newest primary has the highest
+	return fmt.Sprintf("a primary with epoch %d", s.Epoch)
 }
 
 // ask sends ROLE and CLUSTER INFO. The AWS API doesn't say who the primary is in
 // cluster mode, so only the nodes can.
-func ask(ctx context.Context, conn *redis.Conn) (state, error) {
+func (p *Pair) ask(ctx context.Context, s *Session) (State, error) {
 	var role *redis.Cmd
 	var info *redis.StringCmd
-	if _, err := conn.Pipelined(ctx, func(p redis.Pipeliner) error {
-		role = p.Do(ctx, "role")
-		info = p.ClusterInfo(ctx)
+	if _, err := s.conn.Pipelined(ctx, func(pipe redis.Pipeliner) error {
+		role = pipe.Do(ctx, "role")
+		info = pipe.ClusterInfo(ctx)
 		return nil
 	}); err != nil {
-		return state{}, err
+		return State{}, err
 	}
-	return parseState(role.Val(), info.Val())
+	return p.parseState(role.Val(), info.Val())
 }
 
 // parseState reads the two replies. ROLE is ["master", ...] on a primary and
 // ["slave", host, port, link, offset] on a replica.
-func parseState(role any, clusterInfo string) (state, error) {
+func (p *Pair) parseState(role any, clusterInfo string) (State, error) {
 	parts, _ := role.([]any)
 	if len(parts) == 0 {
-		return state{}, fmt.Errorf("unexpected reply to ROLE")
+		return State{}, errors.New("unexpected reply to ROLE")
 	}
-	var st state
+	var s State
 	switch parts[0] {
 	case "master":
-		st.primary = true
+		s.Primary = true
 	case "slave":
-		st.linkUp = len(parts) > 3 && parts[3] == "connected"
+		s.LinkUp = len(parts) > 3 && parts[3] == "connected"
 	default:
-		return state{}, fmt.Errorf("unexpected role %v", parts[0])
+		return State{}, fmt.Errorf("unexpected role %v", parts[0])
 	}
-	_, rest, found := strings.Cut(clusterInfo, "cluster_my_epoch:")
+	_, rest, _ := strings.Cut(clusterInfo, "cluster_my_epoch:")
 	line, _, _ := strings.Cut(rest, "\n")
 	epoch, err := strconv.Atoi(strings.TrimSpace(line))
-	if !found || err != nil {
-		return state{}, fmt.Errorf("CLUSTER INFO has no epoch")
+	if err != nil && !p.AnyEpoch {
+		return State{}, errors.New("CLUSTER INFO has no epoch")
 	}
-	st.epoch = epoch
+	s.Epoch = epoch
 	// A node that has just been promoted can say "master" for a few seconds
 	// before it takes a write.
-	st.down = strings.Contains(clusterInfo, "cluster_state:fail")
-	return st, nil
+	s.Down = strings.Contains(clusterInfo, "cluster_state:fail")
+	return s, nil
 }

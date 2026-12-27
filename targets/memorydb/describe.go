@@ -21,33 +21,17 @@ var nodePerHour = map[string]float64{"db.t4g.small": 0.0336}
 // version and most settings come from AWS's description of the running cluster,
 // because the database can't tell you them.
 func (t *Target) Describe(ctx context.Context) (core.Info, error) {
-	addr, err := t.onlyPrimary(ctx)
+	info, err := t.Info(ctx)
 	if err != nil {
 		return core.Info{}, err
-	}
-	c, err := t.connect(ctx, addr)
-	if err != nil {
-		return core.Info{}, err
-	}
-	defer c.Close()
-	server, err := c.info(ctx, "server")
-	if err != nil {
-		return core.Info{}, err
-	}
-	memory, err := c.info(ctx, "memory")
-	if err != nil {
-		return core.Info{}, err
-	}
-	info := core.Info{
-		Engine:   "valkey " + server["valkey_version"],
-		Size:     fmt.Sprintf("%d containers", len(t.addresses())),
-		Region:   t.cfg.Region,
-		Settings: map[string]string{"maxmemory_policy": memory["maxmemory_policy"]},
 	}
 	if t.aws == nil {
-		return info, nil
+		return core.Info{
+			Engine:   "valkey " + info["valkey_version"],
+			Size:     fmt.Sprintf("%d containers", len(t.Nodes())),
+			Settings: map[string]string{"maxmemory_policy": info["maxmemory_policy"]},
+		}, nil
 	}
-
 	cluster, err := t.describe(ctx)
 	if err != nil {
 		return core.Info{}, err
@@ -56,7 +40,7 @@ func (t *Target) Describe(ctx context.Context) (core.Info, error) {
 	if err != nil {
 		return core.Info{}, err
 	}
-	cloud.Settings["maxmemory_policy"] = memory["maxmemory_policy"]
+	cloud.Settings["maxmemory_policy"] = info["maxmemory_policy"]
 	return cloud, nil
 }
 

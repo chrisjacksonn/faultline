@@ -23,9 +23,12 @@ func (f *fakeTrail) LookupEvents(_ context.Context, in *cloudtrail.LookupEventsI
 	if f.fail != nil {
 		return nil, f.fail
 	}
+	// All of its events are failovers, and it only knows what it's asked for.
+	a := in.LookupAttributes
+	asked := len(a) == 1 && a[0].AttributeKey == types.LookupAttributeKeyEventName && aws.ToString(a[0].AttributeValue) == "FailoverShard"
 	var events []types.Event
 	for _, e := range f.events {
-		if !e.EventTime.Before(*in.StartTime) {
+		if asked && !e.EventTime.Before(*in.StartTime) {
 			events = append(events, e)
 		}
 	}

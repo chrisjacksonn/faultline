@@ -12,6 +12,8 @@ import (
 	ec "github.com/aws/aws-sdk-go-v2/service/elasticache"
 	"github.com/aws/aws-sdk-go-v2/service/elasticache/types"
 	"github.com/aws/aws-sdk-go-v2/service/fis"
+
+	"github.com/chrisjacksonn/faultline/internal/redispair"
 )
 
 // The calls this package makes, so that tests can pretend to be AWS.
@@ -49,8 +51,17 @@ type group struct {
 }
 
 type member struct {
-	node
+	redispair.Node
 	status string
+}
+
+// pair is the nodes without what AWS says about them.
+func (g group) pair() []redispair.Node {
+	nodes := make([]redispair.Node, len(g.nodes))
+	for i, m := range g.nodes {
+		nodes[i] = m.Node
+	}
+	return nodes
 }
 
 func readGroup(ctx context.Context, api cacheAPI, id string) (group, error) {
@@ -84,10 +95,10 @@ func readGroup(ctx context.Context, api cacheAPI, id string) (group, error) {
 		c := out.CacheClusters[0]
 		at := c.CacheNodes[0].Endpoint
 		g.nodes = append(g.nodes, member{
-			node: node{
-				name: name,
-				zone: aws.ToString(c.PreferredAvailabilityZone),
-				addr: net.JoinHostPort(aws.ToString(at.Address), strconv.Itoa(int(aws.ToInt32(at.Port)))),
+			Node: redispair.Node{
+				Name: name,
+				Zone: aws.ToString(c.PreferredAvailabilityZone),
+				Addr: net.JoinHostPort(aws.ToString(at.Address), strconv.Itoa(int(aws.ToInt32(at.Port)))),
 			},
 			status: aws.ToString(c.CacheClusterStatus),
 		})
@@ -105,10 +116,10 @@ func (g group) ready() error {
 	}
 	for _, n := range g.nodes {
 		if n.status != "available" {
-			return fmt.Errorf("waiting for node %s, it is %s", n.name, n.status)
+			return fmt.Errorf("waiting for node %s, it is %s", n.Name, n.status)
 		}
 	}
-	if g.nodes[0].zone == g.nodes[1].zone {
+	if g.nodes[0].Zone == g.nodes[1].Zone {
 		return errors.New("both nodes are in the same zone")
 	}
 	return nil

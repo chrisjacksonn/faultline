@@ -5,16 +5,12 @@ package memorydb
 import (
 	"context"
 	"errors"
-	"net"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/service/memorydb"
-	"github.com/aws/aws-sdk-go-v2/service/memorydb/types"
 	"github.com/redis/go-redis/v9"
 
 	"github.com/chrisjacksonn/faultline/campaign"
@@ -35,6 +31,8 @@ func open(t *testing.T, tg *Target) (core.Session, error) {
 	defer cancel()
 	return tg.Open(ctx)
 }
+
+var errNotYet = errors.New("the roles haven't changed yet")
 
 func write(t *testing.T, s core.Session, value string) error {
 	ctx, cancel := context.WithTimeout(t.Context(), patientCall)
@@ -68,7 +66,7 @@ func before(t *testing.T, tg *Target, s *shard) core.Session {
 	}
 	eventually(t, "copying to the replica", func(context.Context) error {
 		if primary, replica := offset(s.nodes[0]), offset(s.nodes[1]); replica < primary {
-			return errNotPrimary
+			return errors.New("it's behind")
 		}
 		return nil
 	})
@@ -77,14 +75,14 @@ func before(t *testing.T, tg *Target, s *shard) core.Session {
 
 func TestPromotedReplica(t *testing.T) {
 	s := startShard(t)
-	tg := target(s.nodes[0].Addr(), s.nodes[1].Addr())
+	tg := target(t, s.nodes[0].Addr(), s.nodes[1].Addr())
 	old := before(t, tg, s)
 	if err := takeover(t.Context(), s.nodes[1].Addr()); err != nil {
 		t.Fatal(err)
 	}
 	eventually(t, "demoting the old primary", func(context.Context) error {
 		if !strings.HasPrefix(cli(s.nodes[0], "role"), "slave") {
-			return errNotPrimary
+			return errNotYet
 		}
 		return nil
 	})
@@ -93,23 +91,19 @@ func TestPromotedReplica(t *testing.T) {
 
 func TestKilledPrimary(t *testing.T) {
 	s := startShard(t)
-	tg := target(s.nodes[0].Addr(), s.nodes[1].Addr())
+	tg := target(t, s.nodes[0].Addr(), s.nodes[1].Addr())
 	old := before(t, tg, s)
 	s.nodes[0].Kill()
-	if _, err := open(t, tg); err == nil {
+	short, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	if _, err := tg.Open(short); err == nil {
 		t.Fatal("Open worked although the primary is dead and nothing was promoted")
 	}
+	// The replica says that it's the primary at once, but the shard has just been
+	// without one, so it goes on refusing writes for a couple of seconds. Open waits.
 	if err := takeover(t.Context(), s.nodes[1].Addr()); err != nil {
 		t.Fatal(err)
 	}
-	// It says that it's the primary at once, but the shard has just been without
-	// one, so it goes on refusing commands for a couple of seconds.
-	eventually(t, "waiting for the cluster", func(context.Context) error {
-		if info := cli(s.nodes[1], "cluster", "info"); !strings.Contains(info, "cluster_state:ok") {
-			return errors.New("the cluster isn't ok yet")
-		}
-		return nil
-	})
 	findsNewPrimary(t, tg, old)
 }
 
@@ -121,7 +115,7 @@ func TestSilentPrimary(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { p.Close() })
-	tg := target(p.Addr(), s.nodes[1].Addr())
+	tg := target(t, p.Addr(), s.nodes[1].Addr())
 	old := before(t, tg, s)
 	p.Silence()
 	if err := takeover(t.Context(), s.nodes[1].Addr()); err != nil {
@@ -129,12 +123,10 @@ func TestSilentPrimary(t *testing.T) {
 	}
 	eventually(t, "promoting the replica", func(context.Context) error {
 		if !strings.HasPrefix(cli(s.nodes[1], "role"), "master") {
-			return errNotPrimary
+			return errNotYet
 		}
 		return nil
 	})
-	// An answer from before the silence is shared for a moment longer.
-	time.Sleep(reuse)
 	// The silent node must not use up the time that Open has.
 	var took time.Duration
 	eventually(t, "opening", func(context.Context) error {
@@ -179,7 +171,7 @@ func TestNothingIsSentTwice(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { p.Close() })
-	tg := target(p.Addr())
+	tg := target(t, p.Addr())
 	count := func(want, when string) {
 		t.Helper()
 		if got := sets(t, s.nodes[0].Addr()); got != want {
@@ -213,7 +205,7 @@ func TestNothingIsSentTwice(t *testing.T) {
 	}
 	eventually(t, "demoting the primary", func(context.Context) error {
 		if !strings.HasPrefix(cli(s.nodes[0], "role"), "slave") {
-			return errNotPrimary
+			return errNotYet
 		}
 		return nil
 	})
@@ -227,24 +219,41 @@ func TestNothingIsSentTwice(t *testing.T) {
 	}
 }
 
+// A computer that stands still for a second makes the run invalid, and Docker can
+// drop a connection before it begins. That says nothing about the database, so like
+// the faultline command this makes another run then, on a fresh shard.
 func TestOneWholeRun(t *testing.T) {
+	res, err := wholeRun(t)
+	for try := 1; try < 3 && (err != nil || res.Outcome == core.Invalid); try++ {
+		t.Logf("another run, because this one is %q: %s, %v", res.Outcome, res.Reason, err)
+		res, err = wholeRun(t)
+	}
+	if err != nil || res.Outcome != core.Valid {
+		t.Fatalf("the run is %q: %s, %v", res.Outcome, res.Reason, err)
+	}
+	t.Logf("%+v", res)
+	// AWS says most of this, but the eviction policy comes from the database.
+	info := res.Run.Info
+	if info.Settings["maxmemory_policy"] != "noeviction" || !info.Promise.Kept || info.Finds == "" {
+		t.Errorf("the run was described as %+v", info)
+	}
+}
+
+func wholeRun(t *testing.T) (core.Result, error) {
+	t.Helper()
 	s := startShard(t)
 	addrs := []string{s.nodes[0].Addr(), s.nodes[1].Addr()}
 	// The AWS part is pretend, and its FailoverShard kills the primary and
 	// promotes the replica in the containers.
 	f := newFakeAWS("one", "two")
 	for i, addr := range addrs {
-		host, port, _ := net.SplitHostPort(addr)
-		n, _ := strconv.Atoi(port)
-		f.cluster.Shards[0].Nodes[i].Endpoint = &types.Endpoint{Address: aws.String(host), Port: int32(n)}
+		f.cluster.Shards[0].Nodes[i].Endpoint = endpoint(addr)
 	}
 	f.cluster.TLSEnabled = aws.Bool(false)
 	f.failover = func() error {
+		f.events = logged(time.Now(), "Failover to replica node test-0001-002 completed")
 		s.nodes[0].Kill()
 		return takeover(context.Background(), addrs[1])
-	}
-	f.events = func(*memorydb.DescribeEventsInput) ([]types.Event, error) {
-		return []types.Event{{Message: aws.String("Failover to replica node test-0001-002 completed")}}, nil
 	}
 	cfg := awsConfig
 	cfg.StateDir = t.TempDir()
@@ -253,25 +262,12 @@ func TestOneWholeRun(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	tg.probeLimit = patientProbe
 	// One write that times out before the crash makes the run invalid.
 	settings := core.Quick()
 	settings.WriteTimeout, settings.OpenTimeout = patientCall, patientCall
 	batch := core.Batch{Target: "memorydb", Setup: "default", Crash: core.Failover, Count: 1, Settings: settings}
-	res, err := campaign.RunOnce(t.Context(), campaign.Job{
+	return campaign.RunOnce(t.Context(), campaign.Job{
 		Run: batch.Run(1, "test"), Target: tg, Injector: newFailover(tg, &fakeTrail{}),
 		LogPath: filepath.Join(t.TempDir(), "run.jsonl"), Secrets: addrs,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Logf("%+v", res)
-	if res.Outcome != core.Valid {
-		t.Errorf("the run is %v: %v", res.Outcome, res.Reason)
-	}
-	// AWS says most of this, but the eviction policy comes from the database.
-	info := res.Run.Info
-	if info.Settings["maxmemory_policy"] != "noeviction" || !info.Promise.Kept || info.Finds == "" {
-		t.Errorf("the run was described as %+v", info)
-	}
 }

@@ -18,6 +18,7 @@ import (
 	"github.com/chrisjacksonn/faultline/internal/core"
 	"github.com/chrisjacksonn/faultline/internal/dockertest"
 	"github.com/chrisjacksonn/faultline/internal/proxy"
+	"github.com/chrisjacksonn/faultline/internal/redispair"
 	"github.com/chrisjacksonn/faultline/internal/targettest"
 )
 
@@ -57,11 +58,15 @@ func startCluster(t *testing.T, image string) *cluster {
 		out, _ := c.replica.TryExec("redis-cli", "cluster", "replicate", id)
 		return strings.TrimSpace(out) == "OK"
 	})
-	c.until("the cluster is up", func() bool {
-		return strings.Contains(c.primary.Exec("redis-cli", "cluster", "info"), "cluster_state:ok") &&
+	c.until("both nodes say that the cluster is up", func() bool {
+		return up(c.primary) && up(c.replica) &&
 			strings.Contains(c.replica.Exec("redis-cli", "info", "replication"), "master_link_status:up")
 	})
 	return c
+}
+
+func up(node *dockertest.Container) bool {
+	return strings.Contains(node.Exec("redis-cli", "cluster", "info"), "cluster_state:ok")
 }
 
 func (c *cluster) until(what string, ok func() bool) {
@@ -165,17 +170,18 @@ func TestPrimaryGone(t *testing.T) {
 			if err := write(t, s, "k2", "lost cause"); err == nil {
 				t.Error("a write to a dead primary was confirmed")
 			}
-			ctx, cancel := context.WithTimeout(t.Context(), patient)
+			short, cancel := context.WithTimeout(t.Context(), time.Second)
 			defer cancel()
-			if _, err := target.Open(ctx); !errors.Is(err, errNoPrimary) {
+			if _, err := target.Open(short); !errors.Is(err, redispair.ErrNoPrimary) {
 				t.Errorf("Open with only a replica left: %v", err)
 			}
+			ctx, cancel := context.WithTimeout(t.Context(), 3*patient)
+			defer cancel()
 			if err := target.Healthy(ctx); err == nil {
 				t.Error("healthy with a dead node")
 			}
 
 			c.promote()
-			time.Sleep(reuse)
 			if err := write(t, c.open(target), "k3", "after"); err != nil {
 				t.Fatalf("writing to the new primary: %v", err)
 			}
@@ -247,9 +253,7 @@ func TestNothingIsSentTwice(t *testing.T) {
 		t.Errorf("the write that was refused arrived %d times", got)
 	}
 	c.primary.Exec("redis-cli", "cluster", "addslotsrange", "0", "16383")
-	c.until("the cluster is up again", func() bool {
-		return strings.Contains(c.primary.Exec("redis-cli", "cluster", "info"), "cluster_state:ok")
-	})
+	c.until("the cluster is up again", func() bool { return up(c.primary) })
 	c.primary.Exec("redis-cli", "config", "resetstat")
 
 	// The demoted server answers with the new primary's address.

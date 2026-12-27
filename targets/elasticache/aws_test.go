@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -23,6 +24,7 @@ import (
 	smithyhttp "github.com/aws/smithy-go/transport/http"
 
 	"github.com/chrisjacksonn/faultline/internal/core"
+	"github.com/chrisjacksonn/faultline/internal/redispair"
 )
 
 // pretend is an AWS account with one replication group of two nodes, a and b.
@@ -43,6 +45,7 @@ type pretend struct {
 	code       string // why the experiment failed
 	trail      []trailtypes.Event
 	earlier    []fistypes.ExperimentSummary
+	events     []types.Event
 
 	fired    int
 	template string
@@ -72,17 +75,17 @@ func (p *pretend) target(t *testing.T, stateDir string) (*Target, map[core.Crash
 	if err != nil {
 		t.Fatal(err)
 	}
-	target.(*Target).finder.probe = p.probe
+	target.(*Target).Probe = p.probe
 	return target.(*Target), injectors
 }
 
-func (p *pretend) probe(_ context.Context, n node) (state, error) {
+func (p *pretend) probe(_ context.Context, n redispair.Node) (redispair.State, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if n.name == p.primary {
-		return state{primary: true, epoch: p.epoch}, nil
+	if n.Name == p.primary {
+		return redispair.State{Primary: true, Epoch: p.epoch}, nil
 	}
-	return state{linkUp: true, epoch: p.epoch}, nil
+	return redispair.State{LinkUp: true, Epoch: p.epoch}, nil
 }
 
 func (p *pretend) promote() {
@@ -126,11 +129,25 @@ func (p *pretend) DescribeCacheClusters(_ context.Context, in *ec.DescribeCacheC
 	}}}, nil
 }
 
-func (p *pretend) DescribeEvents(context.Context, *ec.DescribeEventsInput, ...func(*ec.Options)) (*ec.DescribeEventsOutput, error) {
-	return &ec.DescribeEventsOutput{Events: []types.Event{
-		{Message: aws.String("Test Failover API called for node group 0001")},
-		{Message: aws.String("Snapshot succeeded")},
-	}}, nil
+func (p *pretend) DescribeEvents(_ context.Context, in *ec.DescribeEventsInput, _ ...func(*ec.Options)) (*ec.DescribeEventsOutput, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	out := &ec.DescribeEventsOutput{}
+	for _, e := range p.events {
+		if !e.Date.Before(*in.StartTime) {
+			out.Events = append(out.Events, e)
+		}
+	}
+	return out, nil
+}
+
+// log adds what AWS writes about the group.
+func (p *pretend) log(messages ...string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, m := range messages {
+		p.events = append(p.events, types.Event{Date: aws.Time(time.Now()), Message: &m})
+	}
 }
 
 func (p *pretend) TestFailover(_ context.Context, _ *ec.TestFailoverInput, opts ...func(*ec.Options)) (*ec.TestFailoverOutput, error) {
@@ -140,8 +157,11 @@ func (p *pretend) TestFailover(_ context.Context, _ *ec.TestFailoverInput, opts 
 	}
 	p.fired++
 	p.attempts = o.Retryer.MaxAttempts()
-	if p.fireErr == nil && !p.ignore {
-		time.AfterFunc(takesOver, p.promote)
+	if p.fireErr == nil {
+		p.log("Test Failover API called for node group 0001", "Snapshot succeeded")
+		if !p.ignore {
+			time.AfterFunc(takesOver, p.promote)
+		}
 	}
 	return &ec.TestFailoverOutput{}, p.fireErr
 }
@@ -312,23 +332,28 @@ func TestPrimaryMovesBeforeThePowerCut(t *testing.T) {
 // still getting ready, so this can't be the cut. When the cut does come, it
 // misses the new primary.
 func TestPromotionThatIsTooSoonForAPowerCut(t *testing.T) {
-	// The old primary either keeps answering until the other one takes over, or
-	// is already gone when the command is sent.
-	for name, goneFirst := range map[string]bool{"until then it answered": false, "nobody was the primary for a while": true} {
+	for name, c := range map[string]struct {
+		experiment fistypes.ExperimentStatus
+		goneFirst  bool // the old primary is already gone when the command is sent
+	}{
+		"until then it answered":             {fistypes.ExperimentStatusInitiating, false},
+		"nobody was the primary for a while": {fistypes.ExperimentStatusInitiating, true},
+		"the experiment hasn't even started": {fistypes.ExperimentStatusPending, false},
+	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				p := newPretend()
-				p.experiment = fistypes.ExperimentStatusInitiating
+				p.experiment = c.experiment
 				target, injectors := p.target(t, t.TempDir())
 				var gone atomic.Bool
-				target.finder.probe = func(ctx context.Context, n node) (state, error) {
-					if n.name == "a" && gone.Load() {
-						return state{}, errors.New("connection refused")
+				target.Probe = func(ctx context.Context, n redispair.Node) (redispair.State, error) {
+					if n.Name == "a" && gone.Load() {
+						return redispair.State{}, errors.New("connection refused")
 					}
 					return p.probe(ctx, n)
 				}
 				note, err := crashOnce(t, injectors[core.PowerCut], func() {
-					gone.Store(goneFirst)
+					gone.Store(c.goneFirst)
 					time.AfterFunc(5*time.Second, p.promote)
 				})
 				if err == nil {
@@ -341,24 +366,40 @@ func TestPromotionThatIsTooSoonForAPowerCut(t *testing.T) {
 }
 
 func TestExperimentThatFails(t *testing.T) {
-	for code, limit := range map[string]bool{"SomethingElse": false, "QuotaExceededFailure": true} {
-		t.Run(code, func(t *testing.T) {
+	for name, c := range map[string]struct {
+		status fistypes.ExperimentStatus
+		code   string
+		limit  bool
+	}{
+		"for some reason": {fistypes.ExperimentStatusFailed, "SomethingElse", false},
+		"over the limit":  {fistypes.ExperimentStatusFailed, "QuotaExceededFailure", true},
+		"cancelled":       {fistypes.ExperimentStatusCancelled, "", false},
+	} {
+		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				p := newPretend()
-				p.experiment, p.code = fistypes.ExperimentStatusFailed, code
+				p.experiment, p.code = c.status, c.code
 				_, injectors := p.target(t, t.TempDir())
 				start := time.Now()
 				_, err := crashOnce(t, injectors[core.PowerCut])
-				if err == nil || errors.Is(err, core.ErrLimit) != limit {
+				if err == nil || errors.Is(err, core.ErrLimit) != c.limit {
 					t.Fatalf("got %v", err)
 				}
 				if strings.Contains(err.Error(), "123456789012") {
 					t.Errorf("the error holds the account number: %v", err)
 				}
 				if took := time.Since(start); took > time.Minute {
-					t.Errorf("it waited %s although the experiment had failed", took)
+					t.Errorf("it waited %s although the experiment was over", took)
 				}
+
+				// The next one works, but the answer to its start gets lost, so nobody
+				// knows its name. The last one says nothing about it.
 				time.Sleep(takesOver)
+				p.fireErr = context.DeadlineExceeded
+				note, err := crashOnce(t, injectors[core.PowerCut], func() { time.AfterFunc(takesOver, p.promote) })
+				if err != nil || !strings.Contains(note, "from node a to node b") {
+					t.Errorf("the next power cut: %q, %v", note, err)
+				}
 			})
 		})
 	}
@@ -395,6 +436,44 @@ func TestAnswersToTheCrashCommand(t *testing.T) {
 				t.Errorf("the command was sent %d times", p.fired)
 			}
 		})
+	}
+}
+
+// AWS turns a command down with more than one status: 402 is a quota, 403 a missing
+// permission, 404 a cluster that isn't there and 409 a conflict. Nothing crashed, so
+// the run mustn't wait 15 minutes for a proof.
+func TestAWSCanRefuseInManyWays(t *testing.T) {
+	for _, crash := range []core.CrashType{core.Failover, core.PowerCut} {
+		for _, status := range []int{400, 402, 403, 404, 409, 429} {
+			p := newPretend()
+			_, injectors := p.target(t, t.TempDir())
+			p.fireErr = answered(status, errors.New("no"))
+			if _, err := crashOnce(t, injectors[crash]); err == nil || !errors.Is(err, p.fireErr) {
+				t.Errorf("%s: AWS answered %d, and Fire says that the command may have worked: %v", crash, status, err)
+			}
+		}
+	}
+}
+
+// The count can still be read here but not saved, as on a full disk. AWS's own
+// records can't make up for that, because CloudTrail shows a call minutes later.
+func TestACrashThatCannotBeCountedIsNotSent(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can write everywhere")
+	}
+	for _, crash := range []core.CrashType{core.Failover, core.PowerCut} {
+		p, dir := newPretend(), t.TempDir()
+		_, injectors := p.target(t, dir)
+		if err := injectors[crash].Prepare(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(dir, 0o555); err != nil {
+			t.Fatal(err)
+		}
+		defer os.Chmod(dir, 0o755) // or it can't be deleted
+		if err := injectors[crash].Fire(t.Context()); err == nil || p.fired > 0 {
+			t.Errorf("%s: nothing was counted, %d commands were sent, and Fire returned %v", crash, p.fired, err)
+		}
 	}
 }
 
@@ -479,6 +558,23 @@ func TestARefusedCommandIsNotCounted(t *testing.T) {
 	}
 }
 
+// If both nodes are the primary or neither is, nobody could take over. The proof would
+// wait for that until the run is over, after one of the day's crashes is spent.
+func TestPrepareNeedsOnePrimary(t *testing.T) {
+	for name, says := range map[string]redispair.State{
+		"two primaries": {Primary: true, Epoch: 1},
+		"two replicas":  {LinkUp: true, Epoch: 1},
+	} {
+		target, injectors := newPretend().target(t, t.TempDir())
+		target.Probe = func(context.Context, redispair.Node) (redispair.State, error) { return says, nil }
+		for crash, in := range injectors {
+			if err := in.Prepare(t.Context()); err == nil {
+				t.Errorf("a %s was prepared with %s", crash, name)
+			}
+		}
+	}
+}
+
 func TestHealthyAsksAWSToo(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		for name, spoil := range map[string]func(*pretend){
@@ -504,25 +600,39 @@ func TestHealthyAsksAWSToo(t *testing.T) {
 func TestHealthyWaitsForTheOldPrimary(t *testing.T) {
 	for _, c := range []struct {
 		old     string
-		says    state
+		says    redispair.State
 		err     error
 		healthy bool
 	}{
 		{old: "silent", err: errors.New("no answer")},
-		{old: "still a primary", says: state{primary: true, epoch: 1}},
-		{old: "a replica without its data", says: state{epoch: 2}},
-		{old: "a good replica", says: state{linkUp: true, epoch: 2}, healthy: true},
+		{old: "still a primary", says: redispair.State{Primary: true, Epoch: 1}},
+		{old: "a replica without its data", says: redispair.State{Epoch: 2}},
+		{old: "a good replica", says: redispair.State{LinkUp: true, Epoch: 2}, healthy: true},
 	} {
 		target, _ := newPretend().target(t, t.TempDir())
-		target.finder.probe = func(_ context.Context, n node) (state, error) {
-			if n.name == "a" {
+		target.Probe = func(_ context.Context, n redispair.Node) (redispair.State, error) {
+			if n.Name == "a" {
 				return c.says, c.err
 			}
-			return state{primary: true, epoch: 2}, nil
+			return redispair.State{Primary: true, Epoch: 2}, nil
 		}
 		if err := target.Healthy(t.Context()); (err == nil) != c.healthy {
 			t.Errorf("the old primary is %s, and Healthy says: %v", c.old, err)
 		}
+	}
+}
+
+// AWS can replace a node after a crash. The writers don't ask AWS where the nodes
+// are, so the health check before the next crash has to tell them.
+func TestHealthyRemembersWhereTheNodesAre(t *testing.T) {
+	p := newPretend()
+	target, _ := p.target(t, t.TempDir())
+	p.addr["a"] = "127.0.0.1:3"
+	if err := target.Healthy(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := target.Primary(t.Context()); err != nil || n.Addr != "127.0.0.1:3" {
+		t.Errorf("the primary has moved to port 3, and it's looked for at %q: %v", n.Addr, err)
 	}
 }
 
@@ -587,6 +697,66 @@ func TestHealthyWaitsForAPowerCutThatIsStillComing(t *testing.T) {
 		p.ignore = true
 		if note, err := crashOnce(t, injectors[core.Failover]); err == nil {
 			t.Errorf("a failover that never happened was proven by the last run's power cut: %q", note)
+		}
+	})
+}
+
+// The same for a failover, which takes AWS 15 to 24 seconds. AWS lists what it was
+// asked to do in the group's events, so a new process knows about it too.
+func TestHealthyWaitsForAFailoverThatIsStillComing(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p, dir := newPretend(), t.TempDir()
+		_, injectors := p.target(t, dir)
+		if _, err := crashOnce(t, injectors[core.Failover]); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(time.Hour)
+		target, _ := p.target(t, dir)
+		if err := target.Healthy(t.Context()); err != nil {
+			t.Fatalf("an hour after the last failover: %v", err)
+		}
+		if err := injectors[core.Failover].Fire(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(takesOver - time.Second)
+		if err := target.Healthy(t.Context()); err == nil || !strings.Contains(err.Error(), "Test Failover API called") {
+			t.Errorf("a second before the primary fails over: %v", err)
+		}
+		time.Sleep(time.Minute)
+		if err := target.Healthy(t.Context()); err != nil {
+			t.Errorf("a minute later: %v", err)
+		}
+	})
+}
+
+// The power goes most of a minute after FIS is asked, and until the experiment is
+// over the next crash would land in it. An answer that says nothing about the last
+// one, because it's on the second page or there's no answer at all, isn't a yes.
+func TestHealthyWaitsUntilThePowerCutIsOver(t *testing.T) {
+	cut := func(s fistypes.ExperimentStatus) fistypes.ExperimentSummary {
+		return fistypes.ExperimentSummary{ExperimentTemplateId: aws.String("cut-zone-1"), State: &fistypes.ExperimentState{Status: s}}
+	}
+	synctest.Test(t, func(t *testing.T) {
+		p := newPretend()
+		target, _ := p.target(t, t.TempDir())
+		for status, ready := range map[fistypes.ExperimentStatus]bool{
+			fistypes.ExperimentStatusPending:    false,
+			fistypes.ExperimentStatusInitiating: false,
+			fistypes.ExperimentStatusRunning:    false,
+			fistypes.ExperimentStatusStopping:   false,
+			fistypes.ExperimentStatusCompleted:  true,
+			fistypes.ExperimentStatusStopped:    true,
+			fistypes.ExperimentStatusFailed:     true,
+			fistypes.ExperimentStatusCancelled:  true,
+		} {
+			p.earlier = []fistypes.ExperimentSummary{cut(fistypes.ExperimentStatusCompleted), cut(status)}
+			if err := target.Healthy(t.Context()); (err == nil) != ready {
+				t.Errorf("the last power cut is %s, and Healthy says %v", status, err)
+			}
+		}
+		target.aws.fis = &strict{pretend: p, down: errors.New("too many requests")}
+		if err := target.Healthy(t.Context()); err == nil {
+			t.Error("healthy, although FIS didn't say whether a power cut is on its way")
 		}
 	})
 }

@@ -71,3 +71,23 @@ run "only_our_own_clusters" {
     error_message = "Every cluster has the maintenance hour from the README, the parameter group that never evicts, and lets in nobody but the runner."
   }
 }
+
+# Two stacks can be up at the same time, with clusters that have the same short
+# name. FIS looks for the tag in the whole account and region.
+run "the_tag_names_the_stack" {
+  command = apply
+
+  variables {
+    stack = "second"
+  }
+
+  assert {
+    condition     = { for name, g in aws_elasticache_replication_group.this : name => g.tags.faultline-cluster } == { a = "second-a", b = "second-b" }
+    error_message = "Another stack's cluster with the same name may not have the same tag."
+  }
+
+  assert {
+    condition     = toset([for t in aws_fis_experiment_template.power_cut : one(one(t.target).resource_tag).value]) == toset(["second-a", "second-b"])
+    error_message = "A power cut looks for this stack's cluster, and not for any with that name."
+  }
+}

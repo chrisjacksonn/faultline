@@ -6,10 +6,14 @@ import (
 	"fmt"
 	"net"
 	"strconv"
+	"strings"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/memorydb"
 	"github.com/aws/aws-sdk-go-v2/service/memorydb/types"
+
+	"github.com/chrisjacksonn/faultline/internal/redispair"
 )
 
 // memoryDB is the part of the MemoryDB API that's used, so tests can pretend.
@@ -17,11 +21,6 @@ type memoryDB interface {
 	DescribeClusters(context.Context, *memorydb.DescribeClustersInput, ...func(*memorydb.Options)) (*memorydb.DescribeClustersOutput, error)
 	DescribeEvents(context.Context, *memorydb.DescribeEventsInput, ...func(*memorydb.Options)) (*memorydb.DescribeEventsOutput, error)
 	FailoverShard(context.Context, *memorydb.FailoverShardInput, ...func(*memorydb.Options)) (*memorydb.FailoverShardOutput, error)
-}
-
-// node is one server of the cluster. Off AWS only the address is known.
-type node struct {
-	name, zone, status, addr string
 }
 
 // describe looks the cluster up, with its one shard.
@@ -39,39 +38,45 @@ func (t *Target) describe(ctx context.Context) (types.Cluster, error) {
 	return out.Clusters[0], nil
 }
 
-func nodesOf(cluster types.Cluster) []node {
-	var nodes []node
+// nodesOf returns the nodes that can be reached. One that AWS is still making has
+// no address yet.
+func nodesOf(cluster types.Cluster) []redispair.Node {
+	var nodes []redispair.Node
 	for _, n := range cluster.Shards[0].Nodes {
-		var addr string
 		if e := n.Endpoint; e != nil {
-			addr = net.JoinHostPort(aws.ToString(e.Address), strconv.Itoa(int(e.Port)))
+			nodes = append(nodes, redispair.Node{
+				Name: aws.ToString(n.Name),
+				Zone: aws.ToString(n.AvailabilityZone),
+				Addr: net.JoinHostPort(aws.ToString(e.Address), strconv.Itoa(int(e.Port))),
+			})
 		}
-		nodes = append(nodes, node{aws.ToString(n.Name), aws.ToString(n.AvailabilityZone), aws.ToString(n.Status), addr})
 	}
 	return nodes
 }
 
-// nodes returns the nodes as they are now, and remembers their addresses for
-// Open, which can't ask AWS on every try.
-func (t *Target) nodes(ctx context.Context) ([]node, error) {
-	var nodes []node
-	if t.aws == nil {
-		for i, addr := range t.addresses() {
-			nodes = append(nodes, node{name: fmt.Sprintf("node %d", i+1), addr: addr})
-		}
-		return nodes, nil
-	}
-	cluster, err := t.describe(ctx)
+// askTimeout is how long AWS gets to answer a question about its events. The SDK
+// has no limit of its own.
+const askTimeout = 10 * time.Second
+
+// events returns what AWS has logged about failovers and recoveries since then.
+// They can be late or go missing, so nothing is ever proven with them.
+func (t *Target) events(ctx context.Context, since time.Time) ([]string, error) {
+	ctx, cancel := context.WithTimeout(ctx, askTimeout)
+	defer cancel()
+	out, err := t.aws.DescribeEvents(ctx, &memorydb.DescribeEventsInput{
+		SourceType: types.SourceTypeCluster,
+		SourceName: aws.String(t.cfg.IDs["cluster"]),
+		StartTime:  aws.Time(since),
+	})
 	if err != nil {
 		return nil, err
 	}
-	nodes = nodesOf(cluster)
-	var addrs []string
-	for _, n := range nodes {
-		if n.addr != "" {
-			addrs = append(addrs, n.addr)
+	var found []string
+	for _, e := range out.Events {
+		m := aws.ToString(e.Message)
+		if lower := strings.ToLower(m); strings.Contains(lower, "failover") || strings.Contains(lower, "recover") {
+			found = append(found, m)
 		}
 	}
-	t.setAddresses(addrs)
-	return nodes, nil
+	return found, nil
 }

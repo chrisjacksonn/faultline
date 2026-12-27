@@ -14,6 +14,7 @@ import (
 	"github.com/chrisjacksonn/faultline/internal/awscall"
 	"github.com/chrisjacksonn/faultline/internal/core"
 	"github.com/chrisjacksonn/faultline/internal/limit"
+	"github.com/chrisjacksonn/faultline/internal/redispair"
 )
 
 // FIS allows this many replication groups to be hit in a day, for the account
@@ -24,7 +25,7 @@ const powerCutsADay = 20
 type powercut struct {
 	t        *Target
 	count    *limit.File
-	old      node
+	old      redispair.Node
 	template string
 	id       string // of the experiment, empty if the answer to the start got lost
 	fired    time.Time
@@ -46,7 +47,7 @@ func (p *powercut) Prepare(ctx context.Context) error {
 	if err := p.count.Check(time.Now()); err != nil {
 		return err
 	}
-	if p.old, err = p.t.finder.newest(ctx); err != nil {
+	if p.old, err = p.t.Primary(ctx); err != nil {
 		return err
 	}
 	// The primary moves after every crash, and there is one template for each
@@ -57,8 +58,8 @@ func (p *powercut) Prepare(ctx context.Context) error {
 	}
 	var zone string
 	for _, n := range g.nodes {
-		if n.name == p.old.name {
-			zone = n.zone
+		if n.Name == p.old.Name {
+			zone = n.Zone
 		}
 	}
 	p.template, p.id = p.t.cfg.IDs["template-"+zone], ""
@@ -150,8 +151,8 @@ func (p *powercut) Fire(ctx context.Context) error {
 func (p *powercut) Proof(ctx context.Context) (string, error) {
 	// The power takes most of a minute to go. If the other node is already the
 	// primary, it took over for some other reason and the cut will miss it.
-	if n, err := p.t.finder.newest(ctx); err == nil && n.name != p.old.name {
-		return "", fmt.Errorf("the primary moved from node %s to node %s before the power could go", p.old.name, n.name)
+	if n, err := p.t.Successor(ctx, p.old); err == nil {
+		return "", fmt.Errorf("the primary moved from node %s to node %s before the power could go", p.old.Name, n.Name)
 	}
 	now, err := p.t.waitForPromotion(ctx, p.old, p.failed)
 	if err != nil {
@@ -161,10 +162,10 @@ func (p *powercut) Proof(ctx context.Context) (string, error) {
 	// If FIS still hasn't started the cut now, something else moved the primary.
 	if s := p.state(ctx); s != nil && (s.Status == types.ExperimentStatusPending || s.Status == types.ExperimentStatusInitiating) {
 		return "", fmt.Errorf("the primary moved from node %s to node %s while the FIS experiment was still %s",
-			p.old.name, now.name, s.Status)
+			p.old.Name, now.Name, s.Status)
 	}
 	return fmt.Sprintf("the power was cut in zone %s, and the primary moved from node %s to node %s%s",
-		p.old.zone, p.old.name, now.name, p.t.events(ctx, p.fired)), nil
+		p.old.Zone, p.old.Name, now.Name, p.t.evidence(ctx, p.fired)), nil
 }
 
 // state returns what FIS says about the experiment, or nil if there's no finding
@@ -173,6 +174,8 @@ func (p *powercut) state(ctx context.Context) *types.ExperimentState {
 	if p.id == "" {
 		return nil
 	}
+	ctx, cancel := context.WithTimeout(ctx, askTimeout)
+	defer cancel()
 	out, err := p.t.aws.fis.GetExperiment(ctx, &fis.GetExperimentInput{Id: &p.id})
 	if err != nil || out.Experiment == nil {
 		return nil

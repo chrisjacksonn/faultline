@@ -5,110 +5,65 @@ package memorydb
 import (
 	"context"
 	"errors"
-	"slices"
-	"strings"
-	"sync"
-	"time"
 
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/cloudtrail"
 	"github.com/aws/aws-sdk-go-v2/service/memorydb"
 
 	"github.com/chrisjacksonn/faultline/internal/core"
+	"github.com/chrisjacksonn/faultline/internal/redispair"
 )
 
-// Target is one MemoryDB cluster.
+// Target is one MemoryDB cluster. Its two nodes are a Pair, which opens the
+// connections, empties the database and reads it back.
 type Target struct {
+	*redispair.Pair
 	cfg core.Config
 	aws memoryDB // nil when it isn't on AWS, and then nothing calls AWS
-
-	// ask finds out a node's role. Tests that have no server replace it.
-	ask func(ctx context.Context, addr string) (role, error)
-
-	probeLimit time.Duration // probeTimeout, except in a test on a busy machine
-
-	mu      sync.Mutex
-	addrs   []string          // of every node
-	replies map[string]*reply // to the last question each node was asked
 }
 
-func newTarget(cfg core.Config, api memoryDB) *Target {
-	t := &Target{cfg: cfg, aws: api, probeLimit: probeTimeout, replies: map[string]*reply{}}
-	t.ask = t.askRole
+func newTarget(cfg core.Config, api memoryDB, nodes []redispair.Node) *Target {
+	t := &Target{redispair.New(cfg, nodes), cfg, api}
+	// ElastiCache's old primary can go on confirming writes after it was cut off, so
+	// there a lower epoch keeps the writers away from it. Here it can't confirm any
+	// without the log that both nodes share, and nobody has seen yet what the epoch
+	// does in a failover. Ignoring it loses nothing if it does matter. Using it would
+	// lock every writer out for good if it doesn't go up.
+	t.AnyEpoch = true
 	return t
 }
 
 // New is this target's core.NewFunc.
 func New(ctx context.Context, cfg core.Config) (core.Target, map[core.CrashType]core.Injector, error) {
-	var api memoryDB
-	var trail cloudTrail
-	if cfg.Region != "" {
-		login, err := config.LoadDefaultConfig(ctx, config.WithRegion(cfg.Region))
+	if cfg.Region == "" {
+		nodes, err := redispair.Listed(cfg)
 		if err != nil {
 			return nil, nil, err
 		}
-		api = memorydb.NewFromConfig(login)
-		trail = cloudtrail.NewFromConfig(login)
+		// Off AWS there's no FailoverShard to offer.
+		return newTarget(cfg, nil, nodes), nil, nil
 	}
-	t, err := connect(ctx, cfg, api)
+	login, err := config.LoadDefaultConfig(ctx, config.WithRegion(cfg.Region))
 	if err != nil {
 		return nil, nil, err
 	}
-	// Off AWS there's no FailoverShard to offer.
-	injectors := map[core.CrashType]core.Injector{}
-	if trail != nil {
-		injectors[core.Failover] = newFailover(t, trail)
+	t, err := connect(ctx, cfg, memorydb.NewFromConfig(login))
+	if err != nil {
+		return nil, nil, err
 	}
-	return t, injectors, nil
+	return t, map[core.CrashType]core.Injector{core.Failover: newFailover(t, cloudtrail.NewFromConfig(login))}, nil
 }
 
-// connect finds the nodes. On AWS it asks for them, and off AWS they're listed
-// in the config.
+// connect asks AWS for the two nodes.
 func connect(ctx context.Context, cfg core.Config, api memoryDB) (*Target, error) {
-	t := newTarget(cfg, api)
-	if api == nil {
-		if cfg.IDs["nodes"] == "" {
-			return nil, errors.New(`off AWS, IDs["nodes"] has to list the address of every node`)
-		}
-		t.addrs = strings.Split(cfg.IDs["nodes"], ",")
-		return t, nil
-	}
 	if cfg.IDs["cluster"] == "" {
 		return nil, errors.New(`IDs["cluster"] has to hold the cluster name`)
 	}
-	if _, err := t.nodes(ctx); err != nil {
+	t := newTarget(cfg, api, nil)
+	cluster, err := t.describe(ctx)
+	if err != nil {
 		return nil, err
 	}
+	t.SetNodes(nodesOf(cluster))
 	return t, nil
 }
-
-func (t *Target) addresses() []string {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	return slices.Clone(t.addrs)
-}
-
-func (t *Target) setAddresses(addrs []string) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	t.addrs = addrs
-}
-
-// Open makes one writer's connection to whichever node is the primary now.
-func (t *Target) Open(ctx context.Context) (core.Session, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	addr, err := t.findPrimary(ctx)
-	if err != nil {
-		return nil, err
-	}
-	c, err := t.connect(ctx, addr)
-	if err != nil {
-		return nil, err
-	}
-	return c, nil
-}
-
-// Close has nothing to do, because every call closes what it opened.
-func (t *Target) Close() error { return nil }

@@ -16,6 +16,7 @@ import (
 	"github.com/chrisjacksonn/faultline/internal/awscall"
 	"github.com/chrisjacksonn/faultline/internal/core"
 	"github.com/chrisjacksonn/faultline/internal/limit"
+	"github.com/chrisjacksonn/faultline/internal/redispair"
 )
 
 // AWS allows this many TestFailover calls in any 24 hours, for the whole account.
@@ -25,7 +26,7 @@ const failoversADay = 15
 type failover struct {
 	t     *Target
 	count *limit.File
-	old   node
+	old   redispair.Node
 	fired time.Time
 }
 
@@ -46,7 +47,7 @@ func (f *failover) Prepare(ctx context.Context) error {
 	if err := f.count.Check(time.Now()); err != nil {
 		return err
 	}
-	f.old, err = f.t.finder.newest(ctx)
+	f.old, err = f.t.Primary(ctx)
 	return err
 }
 
@@ -111,5 +112,5 @@ func (f *failover) Proof(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("the primary moved from node %s to node %s%s", f.old.name, now.name, f.t.events(ctx, f.fired)), nil
+	return fmt.Sprintf("the primary moved from node %s to node %s%s", f.old.Name, now.Name, f.t.evidence(ctx, f.fired)), nil
 }

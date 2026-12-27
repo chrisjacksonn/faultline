@@ -17,18 +17,15 @@ import (
 
 	"github.com/chrisjacksonn/faultline/internal/core"
 	"github.com/chrisjacksonn/faultline/internal/dockertest"
+	"github.com/chrisjacksonn/faultline/internal/redispair"
 	"github.com/chrisjacksonn/faultline/internal/targettest"
 )
 
 const image = "valkey/valkey:8-alpine"
 
-// These tests are about what happens, not how fast, and they often give a call
-// one try. A busy machine can stall a container for longer than a writer waits
-// before it tries again, so they wait longer.
-const (
-	patientProbe = 5 * time.Second
-	patientCall  = 5 * time.Second
-)
+// patientCall is how long one call gets. These tests are about what happens, not
+// how fast, and a busy machine can stall a container for a while.
+const patientCall = 5 * time.Second
 
 // server starts one Valkey node in cluster mode, with no slots yet.
 func server(t *testing.T, network, alias string) *dockertest.Container {
@@ -85,8 +82,8 @@ func mustOpen(t *testing.T, tg *Target) (s core.Session) {
 func mustReadBack(t *testing.T, tg *Target, keys ...string) (got map[string]string) {
 	t.Helper()
 	eventually(t, "reading back", func(context.Context) (err error) {
-		// ReadBack asks every node, so a silent one holds it up for a whole probe.
-		ctx, cancel := context.WithTimeout(t.Context(), patientProbe+patientCall)
+		// ReadBack asks both nodes, and a silent one holds it up for 5 seconds.
+		ctx, cancel := context.WithTimeout(t.Context(), 3*patientCall)
 		defer cancel()
 		got, err = tg.ReadBack(ctx, keys)
 		return err
@@ -137,17 +134,19 @@ func (s *shard) waitHealthy(t *testing.T) {
 }
 
 // target makes a Target that reaches the servers at these addresses.
-func target(addrs ...string) *Target {
-	t := newTarget(core.Config{Target: "memorydb", Setup: "default"}, nil)
-	t.addrs = addrs
-	t.probeLimit = patientProbe
-	return t
+func target(t *testing.T, addrs ...string) *Target {
+	t.Helper()
+	tg, _, err := New(t.Context(), core.Config{Target: "memorydb", Setup: "default", IDs: map[string]string{"nodes": strings.Join(addrs, ",")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tg.(*Target)
 }
 
 func TestOpenFindsThePrimary(t *testing.T) {
 	s := startShard(t)
 	// The replica comes first, so taking the first node would be wrong.
-	tg := target(s.nodes[1].Addr(), s.nodes[0].Addr())
+	tg := target(t, s.nodes[1].Addr(), s.nodes[0].Addr())
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	sess := mustOpen(t, tg)
@@ -157,14 +156,16 @@ func TestOpenFindsThePrimary(t *testing.T) {
 	if got := cli(s.nodes[0], "get", "k"); got != "v" {
 		t.Errorf("the primary holds %q", got)
 	}
-	if _, err := target(s.nodes[1].Addr()).Open(ctx); !errors.Is(err, errNoPrimary) {
+	short, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	if _, err := target(t, s.nodes[1].Addr()).Open(short); !errors.Is(err, redispair.ErrNoPrimary) {
 		t.Errorf("Open on a replica: %v", err)
 	}
 }
 
 func TestReadBack(t *testing.T) {
 	s := startShard(t)
-	tg := target(s.nodes[0].Addr(), s.nodes[1].Addr())
+	tg := target(t, s.nodes[0].Addr(), s.nodes[1].Addr())
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	sess := mustOpen(t, tg)
@@ -184,7 +185,7 @@ func TestReadBack(t *testing.T) {
 
 func TestSetUp(t *testing.T) {
 	s := startShard(t)
-	tg := target(s.nodes[0].Addr(), s.nodes[1].Addr())
+	tg := target(t, s.nodes[0].Addr(), s.nodes[1].Addr())
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 
@@ -220,21 +221,14 @@ func TestSharedChecks(t *testing.T) {
 		return nil
 	})
 	targettest.Run(t, targettest.Server{
-		Addr: s.Addr(),
-		Connect: func(t *testing.T, addr string) core.Target {
-			tg, _, err := New(t.Context(), core.Config{Target: "memorydb", Setup: "default", IDs: map[string]string{"nodes": addr}})
-			if err != nil {
-				t.Fatal(err)
-			}
-			tg.(*Target).probeLimit = patientProbe
-			return tg
-		},
+		Addr:    s.Addr(),
+		Connect: func(t *testing.T, addr string) core.Target { return target(t, addr) },
 	})
 }
 
 func TestHealthy(t *testing.T) {
 	s := startShard(t)
-	tg := target(s.nodes[0].Addr(), s.nodes[1].Addr())
+	tg := target(t, s.nodes[0].Addr(), s.nodes[1].Addr())
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	if err := tg.Healthy(ctx); err != nil {
@@ -251,7 +245,7 @@ func TestHealthy(t *testing.T) {
 
 func TestDescribe(t *testing.T) {
 	s := startShard(t)
-	tg := target(s.nodes[0].Addr(), s.nodes[1].Addr())
+	tg := target(t, s.nodes[0].Addr(), s.nodes[1].Addr())
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	info, err := tg.Describe(ctx)

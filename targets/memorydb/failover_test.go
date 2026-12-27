@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -18,6 +19,7 @@ import (
 	smithyhttp "github.com/aws/smithy-go/transport/http"
 
 	"github.com/chrisjacksonn/faultline/internal/core"
+	"github.com/chrisjacksonn/faultline/internal/redispair"
 )
 
 // pretend makes a failover injector on a healthy pretend cluster, where the node
@@ -31,9 +33,7 @@ func pretend(t *testing.T, stateDir string, trail *fakeTrail) (*failover, *fakeA
 	if err != nil {
 		t.Fatal(err)
 	}
-	tg.ask = func(_ context.Context, addr string) (role, error) {
-		return role{primary: addr == "one:6379", linked: addr != "one:6379"}, nil
-	}
+	tg.Probe = states{"one:6379": primary, "two:6379": replica}.probe
 	return newFailover(tg, trail), f
 }
 
@@ -67,12 +67,17 @@ func TestSixthFailoverIsRefused(t *testing.T) {
 	if err := restarted.Prepare(ctx); !errors.Is(err, core.ErrLimit) {
 		t.Errorf("after a restart: %v", err)
 	}
+	// The limit doesn't care which cluster it is.
+	restarted.t.cfg.IDs = map[string]string{"cluster": "another"}
+	if err := newFailover(restarted.t, trail).Prepare(ctx); !errors.Is(err, core.ErrLimit) {
+		t.Errorf("on another cluster: %v", err)
+	}
 }
 
 func TestCloudTrailRemembersWhenTheFileIsGone(t *testing.T) {
 	trail := &fakeTrail{}
 	for i := range 5 {
-		at := time.Now().Add(-time.Duration(i+1) * time.Hour)
+		at := time.Now().Add(-time.Duration(i+1) * 4 * time.Hour)
 		trail.events = append(trail.events, called(at, "memorydb.amazonaws.com", `{}`))
 	}
 	in, f := pretend(t, t.TempDir(), trail)
@@ -94,6 +99,35 @@ func TestPrepareNeedsAnswers(t *testing.T) {
 	f.fail = errors.New("throttled")
 	if err := in.Prepare(t.Context()); err == nil {
 		t.Error("Prepare worked without knowing the cluster")
+	}
+	// Nobody could take over then, and the proof would wait for it until the run is
+	// over, after one of the 5 failovers a day is spent.
+	for name, s := range map[string]redispair.State{"two primaries": primary, "two replicas": replica} {
+		in, _ := pretend(t, t.TempDir(), &fakeTrail{})
+		in.t.Probe = states{"one:6379": s, "two:6379": s}.probe
+		if err := in.Prepare(t.Context()); err == nil {
+			t.Errorf("Prepare worked with %s", name)
+		}
+	}
+}
+
+// The count can still be read here but not saved, as on a full disk. CloudTrail can't
+// make up for that, because it shows a call minutes later.
+func TestAFailoverThatCannotBeCountedIsNotSent(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can write everywhere")
+	}
+	dir := t.TempDir()
+	in, f := pretend(t, dir, &fakeTrail{})
+	if err := in.Prepare(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(dir, 0o755) // or it can't be deleted
+	if err := in.Fire(t.Context()); err == nil || len(f.called) > 0 {
+		t.Errorf("nothing was counted, %d commands were sent, and Fire returned %v", len(f.called), err)
 	}
 }
 
@@ -169,7 +203,7 @@ func TestFireSendsOnce(t *testing.T) {
 			})
 			cfg := awsConfig
 			cfg.StateDir = t.TempDir()
-			in := newFailover(newTarget(cfg, client), &fakeTrail{})
+			in := newFailover(newTarget(cfg, client, nil), &fakeTrail{})
 
 			err := in.Fire(t.Context())
 			if (err != nil) != c.refused || errors.Is(err, core.ErrLimit) != c.limit {

@@ -1,11 +1,11 @@
 # targets
 
-One folder per database. Each has the Go code that writes, reads back and causes the crash, the Terraform for the smallest setup in `terraform/`, and tests that run against a container.
+One folder per database. Each has the Go code that writes, reads back and causes the crash, the Terraform for the smallest setup in `terraform/`, and tests that run against a container. ElastiCache and MemoryDB share the part that writes and reads back, `internal/redispair`, because their downtimes can only be compared if the client does the same on both.
 
 Every one follows these rules, on top of the comments on `core.Target`, `core.Session` and `core.Injector`:
 
 - `New(ctx, cfg)` connects to a database that already exists. If `cfg.Region` is empty, it isn't on AWS: nothing may call AWS, and the AWS crash types aren't offered. That's how the container tests run.
-- **One connection per writer, one try per write.** No pool, no retry, no reconnecting and no following a redirect, in the driver or in our code. The MongoDB driver also keeps a connection of its own to every server, to watch them, and that can't be turned off. `Open` looks the address up again every time and returns an error unless the server takes writes right now, so a writer doesn't waste a key on a server that has just been demoted.
+- **One connection per writer, one try per write.** No pool, no retry, no reconnecting and no following a redirect, in the driver or in our code. The MongoDB driver also keeps a connection of its own to every server, to watch them, and that can't be turned off. `Open` looks the address up again every time and only returns a connection to a server that takes writes right now, so a writer doesn't waste a key on one that has just been demoted.
 - **Every call gives up when its context ends,** even if the server has gone silent. `Close` never waits for the server.
 - **A key holds one value,** and writing it again replaces the value. What a confirmed write means is whatever the database promises by default. `SetUp` refuses to run if a setting that affects this isn't what the setup says.
 - **Reading back** goes to the server that takes writes, and checks that it still does after the read.
