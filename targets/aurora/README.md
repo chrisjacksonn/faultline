@@ -15,13 +15,14 @@ Setups: `default`.
 ## What it must do
 
 - **Write:** one table, `INSERT ... ON CONFLICT (key) DO UPDATE`, each in its own transaction, with pgx. Use `sslmode=verify-full` on AWS, with `internal/rdsca`.
+- **One connection:** pgx would dial every address of a name in turn, and after a write times out it dials again to cancel it. Both are blocked, so one `Open` is one connection.
 - **Open:** fail if `transaction_read_only` is on. After a failover the cluster address keeps pointing at the old writer for a few seconds, and by then that's a reader.
-- **`SetUp`** checks `synchronous_commit`, `fsync` and `full_page_writes`, and empties the table.
+- **`SetUp`** checks `synchronous_commit`, `fsync` and `full_page_writes`, and empties the table. On AWS it only insists on `synchronous_commit`: the other two belong to Aurora's storage, which you can't change, so `Describe` records them.
 - **Crashing with SQL:** a lost connection, `57P01`, `57P02` or a timeout all mean that it probably worked. Any other error from the server, such as "permission denied", means that it didn't.
-- **Proof of a restart:** on a new connection, `pg_postmaster_start_time()` or the oldest background process is newer than before the crash. A crash can restart PostgreSQL without a new postmaster, so check both. Say so in the note if the writer also moved to the other instance.
-- **Proof of a failover:** `aurora_db_instance_identifier()` on a connection that takes writes is the other instance. The API can lag minutes behind, so it isn't the proof.
+- **Proof of a restart:** on a new connection, `pg_postmaster_start_time()` or the oldest background process is newer than before the crash. A crash can restart PostgreSQL without a new postmaster, so check both. Say so in the note if the writer also moved to the other instance. A writer that moved counts as proof by itself, because the new writer needn't have restarted, and throwing that run out would hide a crash that did happen.
+- **Proof of a failover:** `aurora_db_instance_identifier()` on a connection that takes writes is the other instance. The API can lag minutes behind, so it isn't the proof. After the move, `Proof` watches for 30 more seconds. A writer that goes back is noted and the run still counts, because the writers felt both moves. If the old writer is still taking writes after 5 minutes, the failover didn't happen and the run is invalid.
 - **Healthy:** the cluster and both instances are `available`, there's one writer and one reader, the reader is keeping up, and SQL and the API agree on who the writer is.
-- **Terraform:** Standard storage, because that's what most people run. Two instances in two zones, one day of backups (the least Aurora allows), and engine 17.11 with extended support turned off.
+- **Terraform:** Standard storage, because that's what most people run. Two instances in two zones, one day of backups (the least Aurora allows), and engine 17.11 with extended support turned off. Backups run 17:00 to 17:30 UTC and maintenance Mondays 18:00 to 18:30 UTC, so don't test then. Terraform makes up the password on the first apply.
 - **Price:** $0.146 an hour for both instances, and about $0.20 per million writes, because one small write costs about one I/O.
 
 ## How we'll know it works
@@ -30,3 +31,17 @@ Setups: `default`.
 - A function called `aurora_inject_crash` in the container really crashes PostgreSQL, so the injector and its proof are tested against a real restart. A connection that drops without a restart isn't accepted as proof.
 - With a pretend AWS: a failover that works, one that's accepted and never happens, one that undoes itself, and calls that fail now and then.
 - One whole run with `campaign.RunOnce` against the container is valid and loses nothing.
+
+Run them with `make docker-test PKG=./targets/aurora/...`, and the Terraform tests with `make tf-check`.
+
+## What only a real account can show
+
+- What a client gets back from `aurora_inject_crash`, and which start time moves when it restarts PostgreSQL.
+- Whether the master user may run it, and whether it can see when every background process started. If it could only see some, a newer one could pass for a restart.
+- Whether `'node'` ever moves the writer.
+- What `fsync` and `full_page_writes` say on Aurora, and that `aurora_replica_status()` reports lag the way `Healthy` expects.
+- That a failover works from the runner: the DNS change, the certificate check, and how long the API lags.
+- The wording of the failover events, and how often AWS accepts a failover and doesn't do it.
+- That the IAM policy is enough, and that `terraform apply` twice changes nothing and `terraform destroy` works first time.
+- That `db.t4g.medium` and 17.11 are offered in the first two zones.
+- How many I/Os one small write really costs.

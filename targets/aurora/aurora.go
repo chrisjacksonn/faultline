@@ -50,7 +50,7 @@ func (t *target) sqlCrash(kind string) *sqlCrash {
 	return &sqlCrash{kind: kind, look: t.look, connect: func(ctx context.Context) (commander, error) {
 		conn, err := t.connect(ctx)
 		if err != nil {
-			return nil, err // a nil *pgx.Conn would not be a nil commander
+			return nil, err
 		}
 		return pgCommander{conn}, nil
 	}}
