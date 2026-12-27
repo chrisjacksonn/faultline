@@ -23,14 +23,7 @@ type Target struct {
 }
 
 func newTarget(cfg core.Config, api memoryDB, nodes []redispair.Node) *Target {
-	t := &Target{redispair.New(cfg, nodes), cfg, api}
-	// ElastiCache's old primary can go on confirming writes after it was cut off, so
-	// there a lower epoch keeps the writers away from it. Here it can't confirm any
-	// without the log that both nodes share, and nobody has seen yet what the epoch
-	// does in a failover. Ignoring it loses nothing if it does matter. Using it would
-	// lock every writer out for good if it doesn't go up.
-	t.AnyEpoch = true
-	return t
+	return &Target{redispair.New(cfg, nodes), cfg, api}
 }
 
 // New is this target's core.NewFunc.

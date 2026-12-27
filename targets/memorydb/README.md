@@ -13,7 +13,6 @@ Setups: `default`.
 ## What it must do
 
 - **Write, open and read back** with `internal/redispair`, the client that `targets/elasticache` uses too: plain connections, one dial and one try, `ROLE` to find the primary, one search that all the writers share, and a pipeline of `GET`s. Downtimes can only be compared if the client does the same on both. ElastiCache's README explains it.
-- **One thing is different:** ElastiCache doesn't believe a node whose config epoch is lower than one seen before, because an old primary that was cut off can go on confirming writes there. Here it can't confirm any without the log that both nodes share, and nobody has seen yet what a failover does to the epoch. So it's ignored. If it does matter, that loses nothing. If we relied on it and it didn't go up, no writer would ever get back in.
 - **`SetUp`** empties it and refuses to run unless `maxmemory_policy` is `noeviction` on both nodes. It only goes ahead if exactly one of them says it's the primary, and so do `ReadBack`, `Describe` and `Prepare`.
 - **The limit:** count with `internal/limit` and refuse a sixth crash before asking AWS. Also look in CloudTrail for `FailoverShard` in the last 24 hours, because the file disappears with the server. The error says when the next one is allowed. A failover is counted before it's sent. If AWS refuses it, nothing crashed and the count is given back.
 - **Proof:** the other node now says that it's the primary. AWS's events go in the note. Its documentation has two different wordings for them, so accept both. Each question to AWS gets 10 seconds, because the SDK has no limit of its own. If the answer never comes, the note says so, and the proof counts all the same.
@@ -28,17 +27,14 @@ Setups: `default`.
 - The sixth crash in 24 hours is refused, also after a restart and also when the file is gone but CloudTrail remembers.
 - The number of commands that the server counts matches what was sent, so nothing retries in secret.
 - With a pretend AWS: a failover that works, one that never happens, and calls that fail or never get an answer.
-- After a failover that lowers the config epoch, the writers get back in.
 - One whole run with `campaign.RunOnce` against the containers is valid.
 
 ## What only a real account can show
 
 - That the runner's permissions are enough, that `terraform destroy` works first time, and that MemoryDB accepts subnets in all three of the runner's zones.
-- That a node answers `ROLE`, `CLUSTER INFO` and `INFO` as open source Valkey does, including `maxmemory_policy` and the replica's link state.
-- What a failover does to the config epoch.
+- That a node answers `ROLE`, `CLUSTER INFO`, `CLUSTER NODES` and `INFO` as open source Valkey does, including `maxmemory_policy` and the replica's link state.
 - That the certificate matches the node names that AWS returns.
 - Which error the sixth `FailoverShard` in 24 hours gets, and whether the limit is per region or per account.
 - How long CloudTrail takes to list a failover. Until it does, only the file knows about it.
 - How long a failover takes, how long until the next one is possible, the wording of its events, and how soon AWS lists them.
-- Whether a failover ever leaves two nodes calling themselves the primary.
 - Whether a newly promoted node refuses writes for a moment although `ROLE` already calls it the primary, as a one shard cluster in a container does.

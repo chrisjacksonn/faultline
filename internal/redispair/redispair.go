@@ -33,19 +33,15 @@ type Pair struct {
 	// server replace it.
 	Probe func(context.Context, Node) (State, error)
 
-	// AnyEpoch is for a database where nobody knows yet what the epoch does in a
-	// failover. Without it, a primary with a lower epoch than one seen before is an
-	// old one, and nobody is sent there.
-	AnyEpoch bool
-
 	server server
 
-	mu    sync.Mutex
-	nodes []Node
-	epoch int                // the highest one seen on a primary
-	asked time.Time          // when a search last asked the nodes
-	said  map[string]*answer // the last answer to that from each node, by its name
-	news  chan struct{}      // closed when there's another one, and then replaced
+	mu     sync.Mutex
+	nodes  []Node
+	roles  map[string]answer  // the last answer from each node that wasn't an error
+	newest string             // the node that was last seen taking over, until it steps down
+	asked  time.Time          // when a search last asked the nodes
+	said   map[string]*answer // the last answer to that from each node, by its name
+	news   chan struct{}      // closed when there's another one, and then replaced
 }
 
 // New makes no connection yet.
@@ -55,13 +51,14 @@ func New(cfg core.Config, nodes []Node) *Pair {
 	p := &Pair{
 		server: server{tls: cfg.TLS, user: cfg.User, password: cfg.Password},
 		nodes:  nodes,
+		roles:  map[string]answer{},
 		said:   map[string]*answer{},
 		news:   make(chan struct{}),
 	}
 	p.Probe = func(ctx context.Context, n Node) (State, error) {
 		s := p.server.dial(n)
 		defer s.Close()
-		return p.ask(ctx, s)
+		return s.ask(ctx)
 	}
 	return p
 }
@@ -112,10 +109,10 @@ func (p *Pair) open(ctx context.Context) (*Session, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := p.server.dial(n)
-	st, err := p.ask(ctx, s)
+	s, asked := p.server.dial(n), time.Now()
+	st, err := s.ask(ctx)
 	if err == nil {
-		_, err = p.only(answer{node: n, state: st})
+		_, err = p.only(answer{node: n, asked: asked, state: st})
 	}
 	if err != nil {
 		s.Close()

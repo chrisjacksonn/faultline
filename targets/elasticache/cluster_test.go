@@ -325,3 +325,29 @@ func TestSetUpAndDescribe(t *testing.T) {
 		node.Exec("redis-cli", "config", "set", "maxmemory-policy", "noeviction")
 	}
 }
+
+// The replica was replaced. The new one has joined the cluster, but nobody has told it
+// yet whose replica it is, so it calls itself a primary and says that the cluster is up.
+// It has nothing and sends every write away. Taking it for the new primary would keep the
+// writers out, and it would count as the proof of a failover that never happened.
+func TestAnEmptyNodeIsNotThePrimary(t *testing.T) {
+	c := startCluster(t, valkey9)
+	target := c.target(t, c.primary.Addr())
+	ip := strings.Fields(c.primary.Exec("hostname", "-i"))[0]
+	c.replica.Exec("redis-cli", "cluster", "reset", "hard")
+	c.replica.Exec("redis-cli", "cluster", "meet", ip, "6379")
+	c.until("the empty node calls itself a primary in a cluster that's up", func() bool {
+		return up(c.replica) && strings.HasPrefix(c.replica.Exec("redis-cli", "role"), "master")
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), patient)
+	defer cancel()
+	if now, err := target.Primary(ctx); err != nil || now.Addr != c.primary.Addr() {
+		t.Errorf("the primary is at %s, and it found %q: %v", c.primary.Addr(), now.Addr, err)
+	}
+	if now, err := target.Successor(ctx, redispair.Node{Name: "node 1"}); err == nil {
+		t.Errorf("the empty %s counts as the proof of a failover", now.Name)
+	}
+	if err := write(t, c.open(target), "k", "v"); err != nil {
+		t.Errorf("a writer was sent to the wrong node: %v", err)
+	}
+}

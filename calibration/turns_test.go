@@ -87,8 +87,11 @@ func (n *node) serve(c net.Conn) {
 			n.rows.Store(command[1], command[2])
 			answer = "+OK\r\n"
 		case "cluster":
-			info := "cluster_state:ok\r\ncluster_my_epoch:1\r\n"
-			answer = fmt.Sprintf("$%d\r\n%s\r\n", len(info), info)
+			text := "cluster_state:ok\r\n"
+			if strings.EqualFold(command[1], "nodes") {
+				text = "07c37df 10.0.0.1:6379@16379 myself,master - 0 0 1 connected 0-16383\n"
+			}
+			answer = fmt.Sprintf("$%d\r\n%s\r\n", len(text), text)
 		case "role":
 			time.Sleep(answerTime)
 			answer = n.role()

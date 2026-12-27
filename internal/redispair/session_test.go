@@ -6,6 +6,7 @@ import (
 	"runtime/debug"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -35,7 +36,7 @@ func TestOpenSaysNoWhileTheClusterIsDown(t *testing.T) {
 	node := redistest.Start(t, func(command string) string {
 		switch command {
 		case "cluster info":
-			return redistest.ClusterInfo("fail", 2)
+			return redistest.Text("cluster_state:fail\r\n")
 		case "set k v":
 			return "-CLUSTERDOWN The cluster is down\r\n"
 		}
@@ -49,6 +50,43 @@ func TestOpenSaysNoWhileTheClusterIsDown(t *testing.T) {
 	}
 	defer s.Close()
 	t.Errorf("Open worked, and the first write got: %v", s.Write(ctx, "k", "v"))
+}
+
+// A replica that was replaced comes back empty. From the moment it joins the cluster until
+// it's told whose replica it is, it calls itself a primary and says that all is well.
+// Valkey 9 does this in a container. It sends every read and write away, so it hasn't
+// taken over from anybody.
+func TestAnEmptyNodeIsNotThePrimary(t *testing.T) {
+	var replaced atomic.Bool
+	other := redistest.Start(t, func(command string) string {
+		if replaced.Load() {
+			return redistest.Empty(command)
+		}
+		return redistest.Replica(command)
+	})
+	p := pairOf(t, redistest.Start(t, redistest.Primary), other)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	for _, empty := range []bool{false, true, false} {
+		replaced.Store(empty)
+		time.Sleep(2 * reuse) // for the last answers to be too old
+		if now, err := p.Primary(ctx); err != nil || now.Name != "node 1" {
+			t.Errorf("empty %v: the primary is node 1, and it found %q, %v", empty, now.Name, err)
+		}
+		if now, err := p.Successor(ctx, Node{Name: "node 1"}); err == nil {
+			t.Errorf("empty %v: %s counts as the proof of a failover", empty, now.Name)
+		}
+		if err := p.Healthy(ctx); (err != nil) != empty {
+			t.Errorf("empty %v: Healthy says %v", empty, err)
+		}
+		s, err := p.Open(ctx)
+		if err != nil {
+			t.Fatalf("empty %v: nobody gets in: %v", empty, err)
+		}
+		if s.Close(); s.(*Session).Node.Name != "node 1" {
+			t.Errorf("empty %v: a writer was sent to %s", empty, s.(*Session).Node.Name)
+		}
+	}
 }
 
 // The server goes silent and then the run is stopped, long before the deadline.
@@ -172,7 +210,7 @@ func TestAWriteIsAPlainSet(t *testing.T) {
 // demoted since then has to be noticed on the new connection.
 func TestOpenAsksAgainOnItsOwnConnection(t *testing.T) {
 	p := pairOf(t, redistest.Start(t, redistest.Replica))
-	p.Probe = func(context.Context, Node) (State, error) { return State{Primary: true, Epoch: 1}, nil }
+	p.Probe = func(context.Context, Node) (State, error) { return State{Primary: true}, nil }
 	if s, err := p.Open(t.Context()); err == nil {
 		s.Close()
 		t.Error("Open worked on a server that has just been demoted")
@@ -211,7 +249,7 @@ func TestNoConnectionStaysOpen(t *testing.T) {
 	}
 	// A connection that turns out to lead to a replica is no use to a writer.
 	wrong := pairOf(t, replica)
-	wrong.Probe = func(context.Context, Node) (State, error) { return State{Primary: true, Epoch: 1}, nil }
+	wrong.Probe = func(context.Context, Node) (State, error) { return State{Primary: true}, nil }
 	if _, err := wrong.Open(ctx); err == nil {
 		t.Error("Open worked on a replica")
 	}

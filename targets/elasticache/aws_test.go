@@ -32,7 +32,6 @@ type pretend struct {
 	mu sync.Mutex
 
 	primary    string
-	epoch      int
 	addr       map[string]string
 	zone       map[string]string
 	status     string // of the group
@@ -56,7 +55,7 @@ const takesOver = 20 * time.Second // from the command to the promotion
 
 func newPretend() *pretend {
 	return &pretend{
-		primary: "a", epoch: 1,
+		primary:    "a",
 		addr:       map[string]string{"a": "127.0.0.1:1", "b": "127.0.0.1:2"},
 		zone:       map[string]string{"a": "zone-1", "b": "zone-2"},
 		status:     "available",
@@ -83,16 +82,15 @@ func (p *pretend) probe(_ context.Context, n redispair.Node) (redispair.State, e
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if n.Name == p.primary {
-		return redispair.State{Primary: true, Epoch: p.epoch}, nil
+		return redispair.State{Primary: true}, nil
 	}
-	return redispair.State{LinkUp: true, Epoch: p.epoch}, nil
+	return redispair.State{LinkUp: true}, nil
 }
 
 func (p *pretend) promote() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.primary = map[string]string{"a": "b", "b": "a"}[p.primary]
-	p.epoch++
 }
 
 func (p *pretend) complete() {
@@ -562,8 +560,8 @@ func TestARefusedCommandIsNotCounted(t *testing.T) {
 // wait for that until the run is over, after one of the day's crashes is spent.
 func TestPrepareNeedsOnePrimary(t *testing.T) {
 	for name, says := range map[string]redispair.State{
-		"two primaries": {Primary: true, Epoch: 1},
-		"two replicas":  {LinkUp: true, Epoch: 1},
+		"two primaries": {Primary: true},
+		"two replicas":  {LinkUp: true},
 	} {
 		target, injectors := newPretend().target(t, t.TempDir())
 		target.Probe = func(context.Context, redispair.Node) (redispair.State, error) { return says, nil }
@@ -605,16 +603,16 @@ func TestHealthyWaitsForTheOldPrimary(t *testing.T) {
 		healthy bool
 	}{
 		{old: "silent", err: errors.New("no answer")},
-		{old: "still a primary", says: redispair.State{Primary: true, Epoch: 1}},
-		{old: "a replica without its data", says: redispair.State{Epoch: 2}},
-		{old: "a good replica", says: redispair.State{LinkUp: true, Epoch: 2}, healthy: true},
+		{old: "still a primary", says: redispair.State{Primary: true}},
+		{old: "a replica without its data", says: redispair.State{}},
+		{old: "a good replica", says: redispair.State{LinkUp: true}, healthy: true},
 	} {
 		target, _ := newPretend().target(t, t.TempDir())
 		target.Probe = func(_ context.Context, n redispair.Node) (redispair.State, error) {
 			if n.Name == "a" {
 				return c.says, c.err
 			}
-			return redispair.State{Primary: true, Epoch: 2}, nil
+			return redispair.State{Primary: true}, nil
 		}
 		if err := target.Healthy(t.Context()); (err == nil) != c.healthy {
 			t.Errorf("the old primary is %s, and Healthy says: %v", c.old, err)

@@ -573,6 +573,24 @@ of them to a small server that was only just back. In a simulation that added 1.
 the downtime. Now each answer lets go of one search that has waited, and of those that have
 only just begun.
 
+### A server that had nothing and claimed everything
+
+After a failover, two Redis servers can both say that they're the primary. Redis counts its
+failovers, and the tool used to believe the server with the higher count. Then a real Valkey 9
+in a container had the higher count and no data at all. It had just been put in as a
+replacement, and nobody had told it yet whose replica it is. The tool would have sent every
+writer there. Later it would have refused the real primary, because of its lower count.
+
+MemoryDB had the opposite problem. Nobody knows what a failover does to that count there, so
+the tool ignored it. In a simulation, an old primary that answered quicker than the new one
+kept all the writers for 20 seconds, although the new one was ready after 2.
+
+Now the count doesn't matter. The tool asks both servers before every run and all through an
+outage anyway, so it remembers which one it saw turning from a replica into the primary, and
+only believes that one. And a server that has no part of the data isn't the primary, whatever
+it says. That's less code, it's the same for both databases, and it doesn't depend on
+something that only AWS can answer.
+
 ### Three red checks that weren't the tool's fault
 
 GitHub runs the unit tests again on each push, on Linux. That found three things in one

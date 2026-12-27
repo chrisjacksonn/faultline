@@ -20,18 +20,18 @@ func TestHealthyNeedsAReplicaWithTheData(t *testing.T) {
 		if err := p.Healthy(t.Context()); err != nil {
 			t.Fatalf("a primary and its replica: %v", err)
 		}
-		primary, replica := State{Primary: true, Epoch: 1}, State{LinkUp: true, Epoch: 1}
+		primary, replica := State{Primary: true}, State{LinkUp: true}
 		for name, c := range map[string]struct {
 			a, b   State
 			silent bool // b
 			want   string
 		}{
 			"a node that doesn't answer":               {a: primary, silent: true, want: "b doesn't answer"},
-			"a replica that is still copying the data": {a: primary, b: State{Epoch: 1}, want: "b hasn't caught up"},
-			"two primaries":                            {a: primary, b: State{Primary: true, Epoch: 2}, want: "2 and 0"},
+			"a replica that is still copying the data": {a: primary, b: State{}, want: "b hasn't caught up"},
+			"two primaries":                            {a: primary, b: State{Primary: true}, want: "2 and 0"},
 			"no primary":                               {a: replica, b: replica, want: "0 and 2"},
-			"a primary whose cluster is down":          {a: State{Primary: true, Down: true, Epoch: 1}, b: replica, want: "a says that the cluster is down"},
-			"a replica whose cluster is down":          {a: primary, b: State{LinkUp: true, Down: true, Epoch: 1}, want: "b says that the cluster is down"},
+			"a primary whose cluster is down":          {a: State{Primary: true, Down: true}, b: replica, want: "a says that the cluster is down"},
+			"a replica whose cluster is down":          {a: primary, b: State{LinkUp: true, Down: true}, want: "b says that the cluster is down"},
 		} {
 			n.set("a", c.a, false)
 			n.set("b", c.b, c.silent)

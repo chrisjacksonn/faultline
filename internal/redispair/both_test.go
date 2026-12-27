@@ -3,7 +3,6 @@ package redispair_test
 import (
 	"context"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -47,51 +46,5 @@ func TestBothDatabasesAskASilentNodeAsOften(t *testing.T) {
 	wg.Wait()
 	if fewer, more := min(asked[0], asked[1]), max(asked[0], asked[1]); more == 0 || fewer*4 < more {
 		t.Errorf("in 2 seconds the silent node was asked %d times by %s and %d times by %s", asked[0], names[0], asked[1], names[1])
-	}
-}
-
-// The one thing that's different. After this failover the new primary has a lower
-// epoch than the old one had. On ElastiCache that's how an old primary that was cut
-// off gives itself away. On MemoryDB it can't do any harm, and nobody knows yet what
-// the epoch does there, so the writers have to get back in.
-func TestOnlyElastiCacheLooksAtTheEpoch(t *testing.T) {
-	for name, c := range map[string]struct {
-		open  core.NewFunc
-		back  bool
-		limit time.Duration // Open that finds nobody uses all of it
-	}{
-		"elasticache": {elasticache.New, false, time.Second},
-		"memorydb":    {memorydb.New, true, 10 * time.Second},
-	} {
-		t.Run(name, func(t *testing.T) {
-			var failedOver atomic.Bool
-			node := func(epoch int, primaryAfter bool) *redistest.Node {
-				return redistest.Start(t, func(command string) string {
-					if failedOver.Load() != primaryAfter {
-						return redistest.Replica(command)
-					}
-					if command == "cluster info" {
-						return redistest.ClusterInfo("ok", epoch)
-					}
-					return redistest.Primary(command)
-				})
-			}
-			target := connect(t, c.open, node(7, false), node(3, true))
-			s, err := target.Open(t.Context())
-			if err != nil {
-				t.Fatal(err)
-			}
-			s.Close()
-			failedOver.Store(true)
-			time.Sleep(200 * time.Millisecond) // writers share an answer for 0.1 seconds
-			ctx, cancel := context.WithTimeout(t.Context(), c.limit)
-			defer cancel()
-			if s, err = target.Open(ctx); err == nil {
-				s.Close()
-			}
-			if (err == nil) != c.back {
-				t.Errorf("Open after the failover: %v", err)
-			}
-		})
 	}
 }

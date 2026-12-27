@@ -60,7 +60,7 @@ func TestOneDialAndOnlyOverTLS(t *testing.T) {
 	defer cancel()
 	s := p.server.dial(Node{Addr: addr})
 	defer s.Close()
-	if _, err := p.ask(ctx, s); err == nil {
+	if _, err := s.ask(ctx); err == nil {
 		t.Fatal("a server that hangs up answered")
 	}
 	if b := <-first; b != 0x16 {
@@ -89,31 +89,44 @@ func TestDialerWorksOnce(t *testing.T) {
 }
 
 func TestParseState(t *testing.T) {
-	const info = "cluster_state:ok\r\ncluster_my_epoch:7\r\ncluster_size:1\r\n"
+	const up, down = "cluster_state:ok\r\ncluster_size:1\r\n", "cluster_state:fail\r\n"
+	// Each node has its own line, and it isn't always the first.
+	line := func(self string) string {
+		return "07c37df 10.0.0.1:6379@16379,one.example master - 0 1426238317239 1 connected 0-16383\n" +
+			"824fe11 10.0.0.2:6379@16379,two.example " + self + "\n"
+	}
+	const full, empty = "myself,master - 0 0 2 connected 0-16383", "myself,master - 0 0 2 connected"
+	const follower = "myself,slave 07c37df 0 0 1 connected"
+	primary := []any{"master", int64(10), []any{}}
 	replica := func(link string) []any { return []any{"slave", "10.0.0.1", int64(6379), link, int64(10)} }
-	p := New(core.Config{}, nil)
 	for name, c := range map[string]struct {
 		role []any
 		info string
+		self string
 		want State
 	}{
-		"a primary":                       {[]any{"master", int64(10), []any{}}, info, State{Primary: true, Epoch: 7}},
-		"a replica":                       {replica("connected"), info, State{LinkUp: true, Epoch: 7}},
-		"a replica that has no link yet":  {replica("connect"), info, State{Epoch: 7}},
-		"a replica that is connecting":    {replica("connecting"), info, State{Epoch: 7}},
-		"a replica that copies the data":  {replica("sync"), info, State{Epoch: 7}},
-		"a primary whose cluster is down": {[]any{"master"}, "cluster_state:fail\r\ncluster_my_epoch:7\r\n", State{Primary: true, Down: true, Epoch: 7}},
+		"a primary":                       {primary, up, full, State{Primary: true}},
+		"a primary with some of the data": {primary, up, empty + " 5461-10922 12000", State{Primary: true}},
+		"a new node without data":         {primary, up, empty, State{}},
+		"a replica":                       {replica("connected"), up, follower, State{LinkUp: true}},
+		"a replica that has no link yet":  {replica("connect"), up, follower, State{}},
+		"a replica that is connecting":    {replica("connecting"), up, follower, State{}},
+		"a replica that copies the data":  {replica("sync"), up, follower, State{}},
+		"a primary whose cluster is down": {primary, down, full, State{Primary: true, Down: true}},
 	} {
-		if got, err := p.parseState(c.role, c.info); err != nil || got != c.want {
+		if got, err := parseState(c.role, c.info, line(c.self)); err != nil || got != c.want {
 			t.Errorf("%s: got %+v, %v", name, got, err)
 		}
 	}
-	if _, err := p.parseState([]any{"master"}, "cluster_state:ok"); err == nil {
-		t.Error("CLUSTER INFO without an epoch was accepted")
-	}
-	p.AnyEpoch = true
-	if got, err := p.parseState([]any{"master"}, "cluster_state:ok"); err != nil || !got.Primary {
-		t.Errorf("nobody looks at the epoch, and without one it said %+v, %v", got, err)
+	for name, nodes := range map[string]string{
+		"no list":                      "",
+		"a list without its own line":  line("slave 07c37df 0 0 1 connected"),
+		"a line that ends too early":   line("myself,master - 0"),
+		"nothing but the other's line": line("myself,") + "4a1e2c0 10.0.0.3:6379@16379 master - 0 0 3 connected 0-5460\n",
+	} {
+		if got, err := parseState(primary, up, nodes); err == nil {
+			t.Errorf("%s: it said %+v", name, got)
+		}
 	}
 }
 

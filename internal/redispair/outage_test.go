@@ -54,12 +54,12 @@ func (a *away) connect(ctx context.Context) error {
 
 func (a *away) probe(ctx context.Context, n Node) (State, error) {
 	if n.Name == "b" {
-		return State{LinkUp: true, Epoch: 1}, nil
+		return State{LinkUp: true}, nil
 	}
 	if err := a.connect(ctx); err != nil {
 		return State{}, err
 	}
-	return State{Primary: true, Epoch: 1}, nil
+	return State{Primary: true}, nil
 }
 
 func (a *away) Open(ctx context.Context) (core.Session, error) {
@@ -98,30 +98,36 @@ func (o *oks) Append(r core.Record) error {
 	return nil
 }
 
-// downtime runs all the writers through an outage and returns the median of
-// their longest gaps, as DESIGN.md counts it.
-func downtime(t *testing.T, a *away, outage time.Duration) time.Duration {
+// medianGap has all the writers write to a pretend database for this long, and returns
+// the median of their longest gaps, as DESIGN.md counts it.
+func medianGap(t *testing.T, target core.Target, long time.Duration) time.Duration {
+	log, clock := &oks{at: map[int][]int64{}}, core.NewClock()
+	run := core.Batch{Target: "elasticache", Setup: "valkey", Crash: core.PowerCut, Count: 1, Settings: core.Defaults()}.Run(1, "test")
+	g := writer.Start(t.Context(), run, target, clock, log)
+	time.Sleep(long)
+	g.Stop()
 	var gaps []time.Duration
+	for _, at := range log.at {
+		longest := clock.Now() - at[len(at)-1] // a writer that never got back
+		for i := 1; i < len(at); i++ {
+			longest = max(longest, at[i]-at[i-1])
+		}
+		gaps = append(gaps, time.Duration(longest))
+	}
+	time.Sleep(openTimeout) // for the last question to be over
+	slices.Sort(gaps)
+	return (gaps[len(gaps)/2-1] + gaps[len(gaps)/2]) / 2
+}
+
+// downtime runs all the writers through an outage.
+func downtime(t *testing.T, a *away, outage time.Duration) (down time.Duration) {
 	synctest.Test(t, func(t *testing.T) {
 		a.from = time.Now().Add(time.Second)
 		a.till = a.from.Add(outage)
 		a.pair = pairWith(a.probe)
-		log, clock := &oks{at: map[int][]int64{}}, core.NewClock()
-		run := core.Batch{Target: "elasticache", Setup: "valkey", Crash: core.PowerCut, Count: 1, Settings: core.Defaults()}.Run(1, "test")
-		g := writer.Start(t.Context(), run, a, clock, log)
-		time.Sleep(outage + 3*a.login + 3*time.Second)
-		g.Stop()
-		for _, at := range log.at {
-			longest := clock.Now() - at[len(at)-1] // a writer that never got back
-			for i := 1; i < len(at); i++ {
-				longest = max(longest, at[i]-at[i-1])
-			}
-			gaps = append(gaps, time.Duration(longest))
-		}
-		time.Sleep(openTimeout)
+		down = medianGap(t, a, outage+3*a.login+3*time.Second)
 	})
-	slices.Sort(gaps)
-	return (gaps[len(gaps)/2-1] + gaps[len(gaps)/2]) / 2
+	return down
 }
 
 // A node that was silent when it was asked never answers that question. If the
@@ -164,4 +170,69 @@ func TestTheWritersDoNotAllLogInAtOnce(t *testing.T) {
 			t.Errorf("%d writers logged in %d times at once (silent: %v)", writers, a.max, silent)
 		}
 	}
+}
+
+// split is a pair that the network has cut in two. The old primary a still lets everybody
+// in and says that it's the primary, but no write on it is answered. b takes over.
+type split struct {
+	core.Target // a writer only ever calls Open
+
+	pair                *Pair
+	from, taken, notice time.Time // a is cut off, b takes over, and a stops calling itself the primary
+}
+
+func (s *split) probe(_ context.Context, n Node) (State, error) {
+	now := time.Now()
+	primary := !now.Before(s.taken)
+	if n.Name == "a" {
+		primary = now.Before(s.notice)
+		time.Sleep(400 * time.Microsecond) // it's nearer to the writers
+	} else {
+		time.Sleep(1200 * time.Microsecond)
+	}
+	return State{Primary: primary, LinkUp: !primary}, nil
+}
+
+func (s *split) Open(ctx context.Context) (core.Session, error) {
+	n, err := s.pair.search(ctx)
+	if err != nil {
+		return nil, err
+	}
+	asked := time.Now()
+	st, _ := s.probe(ctx, n)
+	_, err = s.pair.only(answer{node: n, asked: asked, state: st})
+	return &splitSession{s, n}, err
+}
+
+type splitSession struct {
+	*split
+	node Node
+}
+
+func (s *splitSession) Write(ctx context.Context, _, _ string) error {
+	if s.node.Name == "a" && !time.Now().Before(s.from) {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	return nil
+}
+
+func (s *splitSession) Close() error { return nil }
+
+// One node is always nearer to the writers than the other, and the two take turns at
+// being the primary. So in every other failover the old one is the quicker one to say
+// that it's the primary, for as long as it doesn't know better. The database takes
+// writes again as soon as the other node has taken over, and what the writers wait
+// after that is their own fault.
+func TestAnOldPrimaryDoesNotKeepTheWriters(t *testing.T) {
+	const away, unaware = 2 * time.Second, 20 * time.Second
+	synctest.Test(t, func(t *testing.T) {
+		s := &split{from: time.Now().Add(time.Second)}
+		s.taken, s.notice = s.from.Add(away), s.from.Add(unaware)
+		s.pair = pairWith(s.probe)
+		// Two tries that the old primary never answers are fine.
+		if down := medianGap(t, s, unaware+5*time.Second); down > away+2*core.Defaults().WriteTimeout {
+			t.Errorf("the other node took over after %s, and the writers were down for %s", away, down.Round(time.Millisecond))
+		}
+	})
 }

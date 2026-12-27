@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"strconv"
 	"strings"
 	"sync/atomic"
 
@@ -138,60 +137,65 @@ func (s server) once() func(context.Context, string, string) (net.Conn, error) {
 
 // State is what a node says about itself.
 type State struct {
-	Primary bool
+	Primary bool // and it has the data, unlike a new node that nobody has told whose replica it is
 	LinkUp  bool // a replica that is connected to its primary and has its data
 	Down    bool // its cluster counts as down, so it refuses every write
-	Epoch   int  // goes up with every promotion, so the newest primary has the highest
 }
 
+// String is for the error of a search, which only names a primary that nobody can use.
 func (s State) String() string {
 	switch {
-	case !s.Primary:
-		return "a replica"
-	case s.Down:
+	case s.Primary && s.Down:
 		return "a primary whose cluster is down"
+	case s.Primary:
+		return "an old primary"
+	case s.LinkUp:
+		return "a replica"
 	}
-	return fmt.Sprintf("a primary with epoch %d", s.Epoch)
+	return "a node without a primary"
 }
 
-// ask sends ROLE and CLUSTER INFO. The AWS API doesn't say who the primary is in
+// ask finds out what the node is. The AWS API doesn't say who the primary is in
 // cluster mode, so only the nodes can.
-func (p *Pair) ask(ctx context.Context, s *Session) (State, error) {
+func (s *Session) ask(ctx context.Context) (State, error) {
 	var role *redis.Cmd
-	var info *redis.StringCmd
+	var info, nodes *redis.StringCmd
 	if _, err := s.conn.Pipelined(ctx, func(pipe redis.Pipeliner) error {
-		role = pipe.Do(ctx, "role")
-		info = pipe.ClusterInfo(ctx)
+		role, info, nodes = pipe.Do(ctx, "role"), pipe.ClusterInfo(ctx), pipe.ClusterNodes(ctx)
 		return nil
 	}); err != nil {
 		return State{}, err
 	}
-	return p.parseState(role.Val(), info.Val())
+	return parseState(role.Val(), info.Val(), nodes.Val())
 }
 
-// parseState reads the two replies. ROLE is ["master", ...] on a primary and
-// ["slave", host, port, link, offset] on a replica.
-func (p *Pair) parseState(role any, clusterInfo string) (State, error) {
+// parseState reads the replies. ROLE is ["master", ...] on a primary and
+// ["slave", host, port, link, offset] on a replica. CLUSTER NODES has a line for
+// each node, and the one that was asked is marked in its own:
+//
+//	07c37df 10.0.0.1:6379@16379 myself,master - 0 0 1 connected 0-16383
+func parseState(role any, clusterInfo, clusterNodes string) (State, error) {
 	parts, _ := role.([]any)
 	if len(parts) == 0 {
 		return State{}, errors.New("unexpected reply to ROLE")
 	}
+	_, own, _ := strings.Cut(clusterNodes, "myself,")
+	own, _, _ = strings.Cut(own, "\n")
+	fields := strings.Fields(own)
+	if len(fields) < 6 {
+		return State{}, errors.New("unexpected reply to CLUSTER NODES")
+	}
 	var s State
 	switch parts[0] {
 	case "master":
-		s.Primary = true
+		// The slots come last. A new node has none and calls itself a primary all the
+		// same, until it's told whose replica it is. It sends every write away.
+		s.Primary = len(fields) > 6
 	case "slave":
 		s.LinkUp = len(parts) > 3 && parts[3] == "connected"
 	default:
 		return State{}, fmt.Errorf("unexpected role %v", parts[0])
 	}
-	_, rest, _ := strings.Cut(clusterInfo, "cluster_my_epoch:")
-	line, _, _ := strings.Cut(rest, "\n")
-	epoch, err := strconv.Atoi(strings.TrimSpace(line))
-	if err != nil && !p.AnyEpoch {
-		return State{}, errors.New("CLUSTER INFO has no epoch")
-	}
-	s.Epoch = epoch
 	// A node that has just been promoted can say "master" for a few seconds
 	// before it takes a write.
 	s.Down = strings.Contains(clusterInfo, "cluster_state:fail")

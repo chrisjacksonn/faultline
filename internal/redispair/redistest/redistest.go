@@ -37,11 +37,6 @@ const (
 // Text is how a server sends a string.
 func Text(s string) string { return fmt.Sprintf("$%d\r\n%s\r\n", len(s), s) }
 
-// ClusterInfo is the answer to CLUSTER INFO. The state is "ok" or "fail".
-func ClusterInfo(state string, epoch int) string {
-	return Text(fmt.Sprintf("cluster_state:%s\r\ncluster_my_epoch:%d\r\n", state, epoch))
-}
-
 // Primary answers like a healthy primary with nothing in it.
 func Primary(command string) string {
 	switch name, _, _ := strings.Cut(command, " "); name {
@@ -50,7 +45,10 @@ func Primary(command string) string {
 	case "role":
 		return primaryRole
 	case "cluster":
-		return ClusterInfo("ok", 1)
+		if command == "cluster nodes" {
+			return Text("07c37df 10.0.0.1:6379@16379 myself,master - 0 0 1 connected 0-16383\n")
+		}
+		return Text("cluster_state:ok\r\n")
 	case "set", "flushall":
 		return "+OK\r\n"
 	case "get":
@@ -63,8 +61,23 @@ func Primary(command string) string {
 
 // Replica answers like a replica that has its primary's data.
 func Replica(command string) string {
-	if command == "role" {
+	switch command {
+	case "role":
 		return replicaRole
+	case "cluster nodes":
+		return Text("824fe11 10.0.0.2:6379@16379 myself,slave 07c37df 0 0 1 connected\n")
+	}
+	return Primary(command)
+}
+
+// Empty answers like a node that has just joined the cluster and hasn't been told
+// whose replica it is.
+func Empty(command string) string {
+	switch name, _, _ := strings.Cut(command, " "); {
+	case command == "cluster nodes":
+		return Text("824fe11 10.0.0.2:6379@16379 myself,master - 0 0 2 connected\n")
+	case name == "get" || name == "set":
+		return "-MOVED 7629 10.0.0.1:6379\r\n"
 	}
 	return Primary(command)
 }

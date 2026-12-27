@@ -138,19 +138,29 @@ func noPrimary(answers []answer) error {
 	return err
 }
 
-// saw remembers the epoch of a primary. The caller holds the lock.
+// saw remembers which node was last seen going from replica to primary. Both were
+// asked before the writers started, so whoever takes over later is noticed. The
+// caller holds the lock.
 func (p *Pair) saw(a answer) {
-	if a.err == nil && a.state.Primary {
-		p.epoch = max(p.epoch, a.state.Epoch)
+	name := a.node.Name
+	before, known := p.roles[name]
+	if a.err != nil || known && a.asked.Before(before.asked) {
+		return // it says nothing about the role, or it's old news
+	}
+	p.roles[name] = a
+	switch {
+	case a.state.Primary && known && !before.state.Primary:
+		p.newest = name
+	case !a.state.Primary && p.newest == name:
+		p.newest = ""
 	}
 }
 
-// current says whether a is from a primary that takes writes and that no other one
-// has taken over from. An old primary that was cut off can go on calling itself
-// one. The caller holds the lock.
+// current says whether a is from a primary that takes writes and that the other node
+// hasn't taken over from. An old primary that was cut off can go on calling itself one,
+// and even go on confirming writes. The caller holds the lock.
 func (p *Pair) current(a answer) bool {
-	s := a.state
-	return a.err == nil && s.Primary && !s.Down && (p.AnyEpoch || s.Epoch >= p.epoch)
+	return a.err == nil && a.state.Primary && !a.state.Down && (p.newest == "" || p.newest == a.node.Name)
 }
 
 // look asks these nodes right now and waits for all the answers. It's for the
@@ -158,12 +168,12 @@ func (p *Pair) current(a answer) bool {
 func (p *Pair) look(ctx context.Context, nodes []Node) []answer {
 	ctx, cancel := context.WithTimeout(ctx, core.Defaults().OpenTimeout)
 	defer cancel()
-	answers := make([]answer, len(nodes))
+	answers, asked := make([]answer, len(nodes)), time.Now()
 	var wg sync.WaitGroup
 	for i, n := range nodes {
 		wg.Go(func() {
 			s, err := p.Probe(ctx, n)
-			answers[i] = answer{node: n, state: s, err: err}
+			answers[i] = answer{node: n, asked: asked, state: s, err: err}
 		})
 	}
 	wg.Wait()

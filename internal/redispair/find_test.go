@@ -23,7 +23,7 @@ type nodes struct {
 
 func pretend() (*nodes, *Pair) {
 	n := &nodes{
-		says:   map[string]State{"a": {Primary: true, Epoch: 1}, "b": {LinkUp: true, Epoch: 1}},
+		says:   map[string]State{"a": {Primary: true}, "b": {LinkUp: true}},
 		silent: map[string]bool{},
 		asked:  map[string]int{},
 	}
@@ -176,7 +176,7 @@ func TestAPromotionIsSeenWhileTheOtherNodeIsSilent(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			n, p := pretend()
 			n.set("a", State{}, true)
-			time.AfterFunc(after, func() { n.set("b", State{Primary: true, Epoch: 2}, false) })
+			time.AfterFunc(after, func() { n.set("b", State{Primary: true}, false) })
 			name, took, err := searchFor(t, p, openTimeout)
 			if err != nil || name != "b" {
 				t.Fatalf("got %q, %v", name, err)
@@ -205,7 +205,7 @@ func TestEveryTryAsksAgain(t *testing.T) {
 				return n.probe(ctx, node)
 			}
 			start := time.Now()
-			time.AfterFunc(promotion, func() { n.set("b", State{Primary: true, Epoch: 2}, false) })
+			time.AfterFunc(promotion, func() { n.set("b", State{Primary: true}, false) })
 			found := make(chan time.Duration, 10)
 			for range cap(found) {
 				go func() {
@@ -233,7 +233,7 @@ func TestALateFailureIsOldNews(t *testing.T) {
 			t.Fatal("a silent node was found")
 		}
 		time.Sleep(openTimeout - reuse/2)
-		n.set("a", State{Primary: true, Epoch: 1}, false)
+		n.set("a", State{Primary: true}, false)
 		if _, _, err := searchFor(t, p, openTimeout); err != nil {
 			t.Fatal(err)
 		}
@@ -250,7 +250,7 @@ func TestALateFailureIsOldNews(t *testing.T) {
 func TestOneAnswerLetsOneOfTheWaitingGo(t *testing.T) {
 	_, p := pretend()
 	now := time.Now()
-	p.said["a"] = &answer{node: p.nodes[0], asked: now, came: now, state: State{Primary: true, Epoch: 1}}
+	p.said["a"] = &answer{node: p.nodes[0], asked: now, came: now, state: State{Primary: true}}
 	justBegun, long := now.Add(-reuse/2), now.Add(-time.Second)
 	for i, c := range []struct {
 		began time.Time
@@ -262,16 +262,55 @@ func TestOneAnswerLetsOneOfTheWaitingGo(t *testing.T) {
 	}
 }
 
+// Which node is believed, after what the two have said about themselves. The numbers say
+// when each was asked, and the answers come in this order.
+func TestWhoIsBelieved(t *testing.T) {
+	primary, replica := State{Primary: true}, State{LinkUp: true}
+	type heard struct {
+		node  string
+		asked int
+		says  State
+		err   error
+	}
+	for name, c := range map[string]struct {
+		heard      []heard
+		aToo, bToo bool // whether it's believed if it says that it's the primary
+	}{
+		"nobody saw one of them take over":         {[]heard{{"a", 1, primary, nil}, {"b", 1, primary, nil}}, true, true},
+		"b took over":                              {[]heard{{"a", 1, primary, nil}, {"b", 1, replica, nil}, {"b", 2, primary, nil}, {"a", 2, primary, nil}}, false, true},
+		"b took over and doesn't take writes yet":  {[]heard{{"b", 1, replica, nil}, {"b", 2, State{Primary: true, Down: true}, nil}}, false, true},
+		"b took over and went silent":              {[]heard{{"b", 1, replica, nil}, {"b", 2, primary, nil}, {"b", 3, State{}, errors.New("timed out")}}, false, true},
+		"b took over and stepped down again":       {[]heard{{"b", 1, replica, nil}, {"b", 2, primary, nil}, {"b", 3, replica, nil}}, true, true},
+		"b took over, and an older answer is late": {[]heard{{"b", 1, replica, nil}, {"b", 3, primary, nil}, {"b", 2, replica, nil}}, false, true},
+		"a took it back":                           {[]heard{{"b", 1, replica, nil}, {"b", 2, primary, nil}, {"a", 3, replica, nil}, {"a", 4, primary, nil}}, true, false},
+	} {
+		_, p := pretend()
+		start := time.Now()
+		for _, h := range c.heard {
+			p.saw(answer{node: Node{Name: h.node}, asked: start.Add(time.Duration(h.asked) * time.Second), state: h.says, err: h.err})
+		}
+		a, b := p.current(answer{node: Node{Name: "a"}, state: primary}), p.current(answer{node: Node{Name: "b"}, state: primary})
+		if a != c.aToo || b != c.bToo {
+			t.Errorf("%s: a is believed: %v, and b: %v", name, a, b)
+		}
+	}
+}
+
+// The new primary stops answering, and the old one still says that it's the primary. It
+// may even confirm writes, but they'd all be lost, so nobody is sent back there.
 func TestAnOldPrimaryIsNotBelieved(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		n, p := pretend()
-		n.set("b", State{Primary: true, Epoch: 2}, false)
+		if name, _, err := searchFor(t, p, openTimeout); err != nil || name != "a" {
+			t.Fatalf("before the crash: %q, %v", name, err)
+		}
+		time.Sleep(time.Millisecond) // for b to have answered as well
+		n.set("b", State{Primary: true}, false)
 		if now, err := p.Primary(t.Context()); err != nil || now.Name != "b" {
 			t.Fatalf("with two primaries: %q, %v", now.Name, err)
 		}
-		// The new one stops answering, and the old one still says it's primary.
 		n.set("b", State{}, true)
-		if now, err := p.Primary(t.Context()); !errors.Is(err, ErrNoPrimary) {
+		if now, err := p.Primary(t.Context()); !errors.Is(err, ErrNoPrimary) || !strings.Contains(err.Error(), "a: an old primary") {
 			t.Errorf("Primary believed %q again: %v", now.Name, err)
 		}
 		if name, _, err := searchFor(t, p, openTimeout); !errors.Is(err, ErrNoPrimary) {
@@ -287,13 +326,16 @@ func TestAnOldPrimaryIsNotBelieved(t *testing.T) {
 func TestWritersLearnAboutTheNewPrimary(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		n, p := pretend()
-		n.set("b", State{Primary: true, Epoch: 2}, false)
 		p.Probe = func(ctx context.Context, node Node) (State, error) {
 			if node.Name == "b" {
 				time.Sleep(10 * time.Millisecond)
 			}
 			return n.probe(ctx, node)
 		}
+		if _, err := p.Primary(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		n.set("b", State{Primary: true}, false)
 		if _, _, err := searchFor(t, p, openTimeout); err != nil {
 			t.Fatal(err)
 		}
@@ -303,30 +345,36 @@ func TestWritersLearnAboutTheNewPrimary(t *testing.T) {
 				t.Errorf("got %q, %v", name, err)
 			}
 		}
-		synctest.Wait()
+		time.Sleep(openTimeout)
 	})
 }
 
-// On MemoryDB nobody knows yet what the epoch does. If it goes down in a failover,
-// the writers still have to get back in.
-func TestAnyEpochWillDo(t *testing.T) {
+// After a power cut the old primary is silent for minutes, and the new one can need
+// seconds to let anybody in. A writer waits that long for it, so whoever looks at both
+// nodes has to as well. If the silent one took up the time, or if a slow one were taken
+// for a dead one, nothing could be read back or proven, and a run that went fine would
+// count as stuck.
+func TestASlowPrimaryIsSeenNextToASilentOne(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		n, p := pretend()
-		p.AnyEpoch = true
-		n.set("a", State{Primary: true, Epoch: 7}, false)
-		if _, _, err := searchFor(t, p, openTimeout); err != nil {
-			t.Fatal(err)
-		}
 		n.set("a", State{}, true)
-		n.set("b", State{Primary: true, Epoch: 3}, false)
-		time.Sleep(reuse)
-		if name, _, err := searchFor(t, p, openTimeout); err != nil || name != "b" {
-			t.Errorf("a search found %q, %v", name, err)
+		n.set("b", State{Primary: true}, false)
+		p.Probe = func(ctx context.Context, node Node) (State, error) {
+			if node.Name == "b" {
+				select {
+				case <-time.After(4 * time.Second):
+				case <-ctx.Done():
+					return State{}, ctx.Err()
+				}
+			}
+			return n.probe(ctx, node)
 		}
 		if now, err := p.Primary(t.Context()); err != nil || now.Name != "b" {
 			t.Errorf("Primary found %q, %v", now.Name, err)
 		}
-		time.Sleep(openTimeout)
+		if now, err := p.Successor(t.Context(), Node{Name: "a"}); err != nil || now.Name != "b" {
+			t.Errorf("Successor found %q, %v", now.Name, err)
+		}
 	})
 }
 
@@ -340,16 +388,9 @@ func TestSuccessor(t *testing.T) {
 		if now, err := p.Successor(t.Context(), old); err == nil {
 			t.Errorf("before anything happened, %q had taken over", now.Name)
 		}
-		for name, a := range map[string]struct {
-			says   State
-			silent bool
-		}{
-			"the old primary is silent":                          {silent: true},
-			"the old primary says that it still is":              {says: State{Primary: true, Epoch: 1}},
-			"the old primary says so, and nobody counted epochs": {says: State{Primary: true, Epoch: 2}},
-		} {
-			n.set("a", a.says, a.silent)
-			n.set("b", State{Primary: true, Epoch: 2}, false)
+		for name, silent := range map[string]bool{"the old primary is silent": true, "the old primary says that it still is": false} {
+			n.set("a", State{Primary: true}, silent)
+			n.set("b", State{Primary: true}, false)
 			start := time.Now()
 			if now, err := p.Successor(t.Context(), old); err != nil || now.Name != "b" || time.Since(start) > 10*time.Millisecond {
 				t.Errorf("%s: after %s it found %q, %v", name, time.Since(start), now.Name, err)
