@@ -14,6 +14,7 @@ import (
 // the database is frozen and only its network still works. Every later read would
 // be fine.
 func TestReadBackGetsNoAnswer(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		s := newScripted().downFor(5 * time.Second)
 		reads := 0
@@ -35,6 +36,7 @@ func TestReadBackGetsNoAnswer(t *testing.T) {
 
 // TestHealthyGetsNoAnswer is the same for the first call of a run.
 func TestHealthyGetsNoAnswer(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		s := newScripted()
 		s.healthy = func(ctx context.Context) error {
@@ -51,6 +53,7 @@ func TestHealthyGetsNoAnswer(t *testing.T) {
 // come back when its time is up. The interfaces in core forbid that, but one
 // mistake in one driver shouldn't hang a whole campaign without a word.
 func TestIgnoresItsDeadline(t *testing.T) {
+	t.Parallel()
 	for _, what := range []string{"write", "attempt to connect"} {
 		t.Run(what, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {

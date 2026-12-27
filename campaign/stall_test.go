@@ -36,6 +36,7 @@ func (l *stalling) Append(r core.Record) error {
 // writer. DESIGN.md says a tool that freezes for more than 3 seconds makes the
 // run invalid, so this must not come out as the database's downtime.
 func TestStalledLog(t *testing.T) {
+	t.Parallel()
 	// The crash command goes out just after 10 seconds, and there are beats at 12, 13 and so on.
 	for name, log := range map[string]*stalling{
 		"stands still for 3.9 seconds":     {from: 12050 * time.Millisecond, until: 15950 * time.Millisecond},

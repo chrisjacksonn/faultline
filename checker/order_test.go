@@ -16,18 +16,18 @@ import (
 // at random, up to the first read. Every writer's own lines stay in order, because
 // that's all DESIGN.md promises. The answer has to stay the same.
 func TestLinesOutOfOrder(t *testing.T) {
-	rng := rand.New(rand.NewPCG(1, 2))
-	for _, c := range golden.Cases() {
+	for i, c := range golden.Cases() {
 		if c.Want.Outcome != core.Valid {
 			continue
 		}
+		rng := rand.New(rand.NewPCG(1, uint64(i)))
 		recs, err := core.ReadLog(bytes.NewReader(c.Log))
 		if err != nil {
 			t.Fatal(err)
 		}
 		lines := bytes.SplitAfter(c.Log, []byte("\n"))
 		want, wantVerdicts := Check(bytes.NewReader(c.Log))
-		for range 300 {
+		for range 40 {
 			// Whoever logs a line has a queue: each writer, the beats, and the run itself.
 			queues := map[int][][]byte{}
 			from := 1

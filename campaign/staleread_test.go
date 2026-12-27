@@ -17,6 +17,7 @@ import (
 // The failover event here is the first failover undoing itself, a second before the
 // read. Both servers share their storage, so that loses nothing.
 func TestStaleSecondRead(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		p := newPair()
 		p.crash = func() {

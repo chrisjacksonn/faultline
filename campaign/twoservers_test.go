@@ -29,13 +29,14 @@ type pair struct {
 	proof     func(context.Context) (string, error)
 	answer    func(context.Context) (map[string]string, error) // answers a read back instead of the main server
 	oldTakes  bool                                             // connections from before the failover still work, and still confirm
+	rate      int                                              // writes a second, all writers together
 }
 
 var errGone = errors.New("connection refused by the pair")
 
 // newPair makes one where the crash command does nothing yet.
 func newPair() *pair {
-	p := &pair{rows: map[string]string{}, main: 1, confirmed: map[string][]string{}}
+	p := &pair{rows: map[string]string{}, main: 1, confirmed: map[string][]string{}, rate: 50}
 	p.crash = func() {}
 	p.proof = func(ctx context.Context) (string, error) {
 		for {
@@ -190,7 +191,7 @@ func (c pairCrash) Proof(ctx context.Context) (string, error) { return c.p.proof
 func (p *pair) run(ctx context.Context, t *testing.T) (core.Result, []core.Record, time.Duration) {
 	t.Helper()
 	settings := core.Defaults()
-	settings.Writers, settings.Rate = 5, 50
+	settings.Writers, settings.Rate = 5, p.rate
 	batch := core.Batch{Target: "fake", Setup: "pair", Crash: core.Failover, Count: 1, Settings: settings}
 	path := filepath.Join(t.TempDir(), "run.jsonl")
 	start := time.Now()
@@ -209,6 +210,7 @@ func (p *pair) run(ctx context.Context, t *testing.T) (core.Result, []core.Recor
 // TestPair checks the pair itself, on failovers that Faultline judges right. The
 // outage is 28 seconds, because AWS measured 26 to 31 on ElastiCache.
 func TestPair(t *testing.T) {
+	t.Parallel()
 	const outage = 28 * time.Second
 	for name, c := range map[string]struct {
 		crash func(p *pair)

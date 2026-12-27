@@ -39,6 +39,7 @@ func (h *hangingReads) ReadBack(ctx context.Context, keys []string) (map[string]
 }
 
 func TestReadThatHangsIsTriedAgain(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		db := &hangingReads{DB: fake.NewDB(fake.Faults{}, 1)}
 		db.left.Store(3)

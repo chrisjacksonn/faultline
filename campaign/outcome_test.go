@@ -26,6 +26,7 @@ func after(d time.Duration, err error) func(context.Context) error {
 // can do to a run, and checks the verdict, how long it took, and that the crash
 // command went out once at most.
 func TestOutcomes(t *testing.T) {
+	t.Parallel()
 	const back = 5 * time.Second
 	limit := fmt.Errorf("aws says no: %w", core.ErrLimit)
 	for name, c := range map[string]struct {

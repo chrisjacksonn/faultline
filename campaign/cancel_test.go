@@ -15,6 +15,7 @@ import (
 // says that ends the run cleanly as invalid, so it can't take until the run
 // gives up by itself, and the reason can't be that the tool froze.
 func TestCancelDuringOutage(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		s := newScripted().downFor(time.Hour)
 		const at = 20 * time.Second
@@ -33,6 +34,7 @@ func TestCancelDuringOutage(t *testing.T) {
 // TestCancelAnyTime cancels a run at every moment from its start to its end. Only
 // a run that got to its end may count.
 func TestCancelAnyTime(t *testing.T) {
+	t.Parallel()
 	for at := time.Duration(0); at < 108*time.Second; at += 1777 * time.Millisecond {
 		t.Run(fmt.Sprint(at), func(t *testing.T) {
 			t.Parallel()

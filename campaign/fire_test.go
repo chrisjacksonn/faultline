@@ -18,6 +18,7 @@ func silent(ctx context.Context) error {
 // silent, because the server it was talking to is gone. The crash worked, the
 // database is back after 5 seconds, and there's proof for anyone who asks.
 func TestFireGetsNoAnswer(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		s := newScripted().downFor(5 * time.Second)
 		s.fire = silent

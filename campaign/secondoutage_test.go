@@ -17,6 +17,7 @@ import (
 // goes away for good before the second read. DESIGN.md says a run is invalid if
 // something other than the database went wrong. Here it's the database.
 func TestGoneForGoodWhileReading(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		p := newPair()
 		p.crash = func() {
@@ -32,6 +33,7 @@ func TestGoneForGoodWhileReading(t *testing.T) {
 
 // TestAwayBetweenTheReads has one that is gone for 10 minutes between the reads.
 func TestAwayBetweenTheReads(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		p := newPair()
 		const first, second = 28 * time.Second, 10 * time.Minute

@@ -19,6 +19,7 @@ import (
 // aws-advanced-jdbc-wrapper). Everything server 2 confirmed in those seconds can be
 // gone, so this is the run where somebody has to look.
 func TestUndoneBeforeTheProof(t *testing.T) {
+	t.Parallel()
 	for name, proof := range map[string]func(p *pair) func(context.Context) (string, error){
 		"nobody saw it": func(p *pair) func(context.Context) (string, error) {
 			return func(ctx context.Context) (string, error) {
@@ -44,6 +45,7 @@ func TestUndoneBeforeTheProof(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				p := newPair()
+				p.rate = 10 // the run can take 15 minutes
 				p.proof = proof(p)
 				p.crash = func() {
 					atCrash := maps.Clone(p.rows)
@@ -63,8 +65,10 @@ func TestUndoneBeforeTheProof(t *testing.T) {
 // failover and then drops every connection again and again, so it never settles.
 // It answers nearly all the time, so reading it back would have worked.
 func TestStuckRunIsNeverRead(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		p := newPair()
+		p.rate = 10 // the run takes 15 minutes
 		p.crash = func() {
 			behind := maps.Clone(p.rows)
 			for _, key := range slices.Sorted(maps.Keys(behind))[:5] {

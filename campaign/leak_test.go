@@ -12,6 +12,7 @@ import (
 // up, say to finish a call to AWS. core.Injector says that a run calls its three
 // methods in order, and the next run starts with Prepare on the same injector.
 func TestProofEndsWithRun(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		s := newScripted().downFor(time.Hour)
 		var asking atomic.Bool

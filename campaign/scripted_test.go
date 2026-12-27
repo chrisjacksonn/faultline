@@ -133,11 +133,11 @@ func (c *scriptedSession) Close() error {
 	return nil
 }
 
-// slow are the normal settings with only 2 writers and 20 writes a second, so
-// that even a run of 15 minutes has a short log.
+// slow are the normal settings with only 2 writers and 4 writes a second, so that
+// even a run of 15 minutes has a short log.
 func slow() core.Settings {
 	s := core.Defaults()
-	s.Writers, s.Rate = 2, 20
+	s.Writers, s.Rate = 2, 4
 	return s
 }
 

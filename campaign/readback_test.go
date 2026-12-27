@@ -36,6 +36,7 @@ func (s *scripted) away(d time.Duration) {
 // dies for good, which is the worst thing a failover can do. DESIGN.md says a run
 // is invalid if something other than the database went wrong, so this can't be.
 func TestDiesDuringReadBack(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		s := newScripted().downFor(5 * time.Second)
 		s.away(1000 * time.Hour)
@@ -49,6 +50,7 @@ func TestDiesDuringReadBack(t *testing.T) {
 // TestAwayDuringReadBack has a database that recovers from the crash, then goes
 // away again for 10 minutes. Whatever the verdict is, someone has to be told.
 func TestAwayDuringReadBack(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		s := newScripted().downFor(5 * time.Second)
 		s.away(10 * time.Minute)

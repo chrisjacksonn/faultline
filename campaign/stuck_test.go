@@ -16,6 +16,7 @@ import (
 // proof and every writer has gone 30 seconds without an unknown write, and by
 // then both are true. A stuck run would count as the longest downtime there is.
 func TestLateProof(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		s := newScripted().downFor(5 * time.Second)
 		s.proof = func(ctx context.Context) error { return sleep(ctx, 14*time.Minute+45*time.Second) }
@@ -30,6 +31,7 @@ func TestLateProof(t *testing.T) {
 // takes too long over one write every 25 seconds, and all the others work. It's
 // slow, and nobody would say that it's still down.
 func TestSlowNowAndThen(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		s := newScripted().downFor(5 * time.Second)
 		down := s.write

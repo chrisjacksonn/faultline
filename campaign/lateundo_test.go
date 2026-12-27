@@ -17,6 +17,7 @@ import (
 // The numbers are from the READMEs of elasticache-redis-primary-node-failover and
 // elasticache-az-power-interruption in github.com/aws-samples/fis-template-library.
 func TestOldServerComesBackLate(t *testing.T) {
+	t.Parallel()
 	for _, back := range []time.Duration{80 * time.Second, 8 * time.Minute} {
 		t.Run("back after "+back.String(), func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {

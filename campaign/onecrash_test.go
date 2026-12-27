@@ -15,6 +15,7 @@ import (
 // has to find exactly the writes that the pretend database knows it lost. Time is
 // simulated, so the real 60 second waits take no time.
 func TestOneCrash(t *testing.T) {
+	t.Parallel()
 	for setup, want := range map[string]struct {
 		outcome core.Outcome
 		loses   bool
