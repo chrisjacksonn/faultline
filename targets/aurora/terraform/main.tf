@@ -59,8 +59,9 @@ resource "aws_rds_cluster" "this" {
   # An old version must fail to start rather than cost extra.
   engine_lifecycle_support = "open-source-rds-extended-support-disabled"
 
-  database_name   = "faultline"
-  master_username = "faultline"
+  database_name = "faultline"
+  # Logs leave this name out, so it can't be a word that belongs in them.
+  master_username = "crashtester"
   # A password nobody has to choose. uuid() is different on every plan, so only
   # the first one is kept. It's in the state file, which is never committed.
   master_password = uuid()

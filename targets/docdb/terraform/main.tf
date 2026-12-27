@@ -62,7 +62,8 @@ resource "aws_docdb_cluster" "this" {
   # Standard storage charges for each I/O. It's what a cluster has unless asked.
   storage_type = "standard"
 
-  master_username = "faultline"
+  # Logs leave this name out, so it can't be a word that belongs in them.
+  master_username = "crashtester"
   # A password nobody has to choose. uuid() is different on every plan, so only
   # the first one is kept. It's in the state file, which is never committed.
   master_password = uuid()

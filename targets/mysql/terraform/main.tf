@@ -83,8 +83,9 @@ resource "aws_db_instance" "this" {
   allocated_storage = 20
   storage_encrypted = true
 
-  db_name  = "faultline"
-  username = "faultline"
+  db_name = "faultline"
+  # Logs leave this name out, so it can't be a word that belongs in them.
+  username = "crashtester"
   # A password nobody has to choose. uuid() is different on every plan, so only
   # the first one is kept. It's in the state file, which is never committed.
   password = uuid()
