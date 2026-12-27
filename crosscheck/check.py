@@ -6,6 +6,7 @@ write, the published numbers don't depend on one program being right.
 
     python3 check.py LOG...           one line of JSON per log
     python3 check.py --writes LOG...  one line per write of a valid run: w k n class
+    python3 check.py --all LOG...     the JSON with every write in it, for the test
 
 It needs Python 3.9 or newer and nothing else. A log can be plain or gzipped.
 The numbered reasons below are the ones under "Invalid runs and stuck runs".
@@ -308,11 +309,10 @@ def classify(run):
 def missing(run):
     """How many confirmed writes are gone in a run that can't be judged. The page
     doesn't have this number, only the answers next to the handmade logs do."""
-    newest = {}  # key -> what its latest read found, which may not be in every read
-    for p in sorted(run.reads):
-        for key, (_, n) in run.reads[p].items():
-            newest[key] = n
-    return sum((w, k) in newest and n > newest[w, k] for w, k, n in run.ok)
+    # "gone on the last read", as for a lost write. A key that read never got to
+    # could be anything.
+    last = run.reads[max(run.reads)] if run.reads else {}
+    return sum((w, k) in last and n > last[w, k][1] for w, k, n in run.ok)
 
 
 def median(values):
@@ -377,17 +377,20 @@ def judge(path):
 
 
 def main(args):
-    writes = args[:1] == ["--writes"]
-    logs = args[1:] if writes else args
+    flag = args[0] if args[:1] in (["--writes"], ["--all"]) else None
+    logs = args[1:] if flag else args
     if not logs:
         sys.exit(__doc__)
     for path in logs:
         result, classes = judge(path)
-        if writes:
-            for write in sorted(classes):
-                print(*write, classes[write])
-        else:
-            print(json.dumps({"log": path, **result}))
+        found = [(*write, classes[write]) for write in sorted(classes)]
+        if flag == "--writes":
+            for write in found:
+                print(*write)
+            continue
+        if flag == "--all":
+            result["writes"] = found
+        print(json.dumps({"log": path, **result}))
 
 
 if __name__ == "__main__":
