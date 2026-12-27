@@ -148,8 +148,4 @@ func (t *target) ReadBack(ctx context.Context, keys []string) (map[string]string
 	return found, nil
 }
 
-func (t *target) Describe(ctx context.Context) (core.Info, error) {
-	return core.Info{}, nil
-}
-
 func (t *target) Close() error { return nil }

@@ -1,0 +1,88 @@
+//go:build docker
+
+package aurora
+
+import (
+	"context"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/chrisjacksonn/faultline/campaign"
+	"github.com/chrisjacksonn/faultline/internal/core"
+)
+
+// One whole run, with a real crash in the middle of it.
+func TestOneRun(t *testing.T) {
+	t.Parallel()
+	p := startPostgres(t)
+	p.run(t, auroraFunctions...)
+	target, crash := injector(t, p.config(p.c.Addr()), core.InstanceCrash)
+
+	// The real waits are far too long for a test.
+	settings := core.Defaults()
+	settings.WarmUp, settings.Settle, settings.Reread = 2*time.Second, 3*time.Second, 2*time.Second
+	settings.GiveUp = time.Minute
+	batch := core.Batch{Target: "aurora", Setup: "default", Crash: core.InstanceCrash, Count: 1, Settings: settings}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	defer cancel()
+	res, err := campaign.RunOnce(ctx, campaign.Job{
+		Run: batch.Run(1, "test"), Target: target, Injector: crash,
+		LogPath: filepath.Join(t.TempDir(), "run.jsonl"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Outcome != core.Valid {
+		t.Fatalf("the run is %s: %s", res.Outcome, res.Reason)
+	}
+	if res.Judged.Lost != 0 || res.Confirmed == 0 || res.Unknown == 0 {
+		t.Errorf("lost %d, confirmed %d, unknown %d", res.Judged.Lost, res.Confirmed, res.Unknown)
+	}
+	if !strings.HasPrefix(res.Run.Info.Engine, "PostgreSQL 17") || res.Run.Info.Settings["synchronous_commit"] != "on" {
+		t.Errorf("described as %+v", res.Run.Info)
+	}
+	t.Logf("%d confirmed, %d unknown, down for %s", res.Confirmed, res.Unknown, time.Duration(res.Judged.Downtime))
+}
+
+// The parts of Healthy and Describe that ask the database Aurora's own
+// questions, with a pretend RDS API next to them.
+func TestHealthyOnAWS(t *testing.T) {
+	t.Parallel()
+	p := startPostgres(t)
+	p.run(t, auroraFunctions...)
+	p.run(t,
+		"CREATE TABLE replicas (server_id text, session_id text, replica_lag_in_msec float8, last_update_timestamp timestamptz)",
+		"INSERT INTO replicas VALUES ('aurora-1', 'MASTER_SESSION_ID', NULL, NULL), ('aurora-2', 'other', 15, now())",
+		`CREATE FUNCTION aurora_replica_status()
+			RETURNS TABLE (server_id text, session_id text, replica_lag_in_msec float8, last_update_timestamp timestamptz)
+			LANGUAGE sql AS 'SELECT * FROM replicas'`,
+		"CREATE FUNCTION aurora_version() RETURNS text LANGUAGE sql AS $$ SELECT '17.11.0' $$")
+
+	made, _, err := New(t.Context(), p.config(p.c.Addr()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, api := made.(*target), &pretendRDS{writer: "aurora-1"}
+	db.rds = api
+
+	if err := db.Healthy(within(t)); err != nil {
+		t.Errorf("Healthy: %v", err)
+	}
+	info, err := db.Describe(within(t))
+	if err != nil || !strings.HasPrefix(info.Engine, "Aurora PostgreSQL 17.11.0 (PostgreSQL 17") || info.Price.PerHour == 0 {
+		t.Errorf("Describe = %+v, %v", info, err)
+	}
+
+	api.writer = "aurora-2"
+	if err := db.Healthy(within(t)); err == nil || !strings.Contains(err.Error(), "the RDS API says aurora-2") {
+		t.Errorf("Healthy while the API disagrees: %v", err)
+	}
+	api.writer = "aurora-1"
+	p.run(t, "UPDATE replicas SET replica_lag_in_msec = 5000 WHERE server_id = 'aurora-2'")
+	if err := db.Healthy(within(t)); err == nil || !strings.Contains(err.Error(), "behind") {
+		t.Errorf("Healthy with a reader that lags: %v", err)
+	}
+}

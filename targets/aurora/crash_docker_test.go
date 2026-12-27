@@ -18,7 +18,7 @@ import (
 // and start its background processes again.
 var auroraFunctions = []string{
 	"CREATE TABLE writer_name (name text)",
-	"INSERT INTO writer_name VALUES ('instance-1')",
+	"INSERT INTO writer_name VALUES ('aurora-1')",
 	"CREATE FUNCTION aurora_db_instance_identifier() RETURNS text LANGUAGE sql AS 'SELECT name FROM writer_name'",
 	`CREATE FUNCTION aurora_inject_crash(kind text) RETURNS void LANGUAGE plpgsql AS $$
 		BEGIN
@@ -65,7 +65,7 @@ func TestCrashWithSQL(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if note != "PostgreSQL's background processes restarted on instance-1" {
+			if note != "PostgreSQL's background processes restarted on aurora-1" {
 				t.Errorf("note %q", note)
 			}
 			if err := s.Write(within(t), "b", "x"); err == nil {
