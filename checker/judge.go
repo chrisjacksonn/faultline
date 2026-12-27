@@ -57,7 +57,9 @@ func (c *check) judge(downtimes, totals []int64) (core.Result, []Verdict) {
 		}
 		for _, n := range k.writes {
 			v := Verdict{core.Write{W: id.w, K: id.k, N: n}, Unknown}
-			if slices.Contains(k.ok, n) {
+			// Numbers only go up, and a binary search stays quick however many
+			// writes one key got.
+			if _, ok := slices.BinarySearch(k.ok, n); ok {
 				v.Class = Confirmed
 				if n > k.found[c.last] {
 					v.Class = Lost

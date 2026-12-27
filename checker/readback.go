@@ -37,7 +37,8 @@ func (c *check) readBack() map[int]span {
 		n := 0
 		if r.V != nil {
 			n, ok = core.WriteOf(c.res.Run.ID, r.W, r.K, *r.V)
-			if ok && !slices.Contains(k.writes, n) {
+			_, sent := slices.BinarySearch(k.writes, n)
+			if ok && !sent {
 				c.damaged("key %d of writer %d holds write %d, but the log never sent that there", r.K, r.W, n)
 			}
 		}
