@@ -484,6 +484,11 @@ turned down. It looked just like one that had started, so a whole night could ha
 nothing running. The tool gave bad advice too. At a daily limit it said to run the same command
 again the next day, and by then the cleanup has deleted the server that it ran on.
 
+The last reader still found two more, both about saving things before they're gone. Whoever
+pasted the lines for a Redis cluster's settings also pasted MemoryDB's, which replaced them
+with an empty list. And the loop for a night saved the log of a batch called `main`, a name
+that no batch has on ElastiCache.
+
 ### Both checkers made the same mistake
 
 The second checker is there because two programs rarely make the same mistake. They did once.

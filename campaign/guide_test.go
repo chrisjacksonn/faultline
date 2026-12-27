@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -78,5 +79,50 @@ func copyOver(t *testing.T, from, to string) {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+// AWS forgets what it knew about a stack once that's gone, so the guide saves it first. Its
+// reader pastes whole blocks, for one stack after the other and maybe all in one window. So a
+// block has to say which folder it means, and one database can't replace what another one saved.
+func TestTheGuideSavesEveryStackInAFolderOfItsOwn(t *testing.T) {
+	t.Parallel()
+	guide, err := os.ReadFile("../docs/running-on-aws.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved := 0
+	for _, block := range regexp.MustCompile("(?ms)^```\n(.*?)^```").FindAllSubmatch(guide, -1) {
+		files := regexp.MustCompile(`> \$folder/\S+`).FindAllString(string(block[1]), -1)
+		saved += len(files)
+		if files != nil && !strings.HasPrefix(string(block[1]), "folder=runs-from-aws/$stack/$bucket\n") {
+			t.Errorf("this writes to whatever folder was used last:\n%s", block[1])
+		}
+		slices.Sort(files)
+		if once := slices.Compact(slices.Clone(files)); len(once) < len(files) {
+			t.Errorf("this writes over what it has just saved:\n%s", block[1])
+		}
+	}
+	if saved < 8 {
+		t.Errorf("the guide only saves %d files, and it used to be 8", saved)
+	}
+}
+
+// The reason why a batch stopped is only in the server's log, and that's gone with the stack. A
+// batch is named after its database, and on ElastiCache that's the name of a cluster.
+func TestTheGuideSavesTheLogOfEveryBatch(t *testing.T) {
+	t.Parallel()
+	guide, err := os.ReadFile("../docs/running-on-aws.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	loop := regexp.MustCompile(`on_server "journalctl -u '?([^ ']+)'? [^"]*" >> `).FindSubmatch(guide)
+	if loop == nil {
+		t.Fatal("the loop for a night has to save what the server says")
+	}
+	for _, batch := range []string{"batch-main", "batch-redis-a"} {
+		if ok, _ := path.Match(string(loop[1]), batch); !ok {
+			t.Errorf("the loop saves the log of %s, and that leaves out %s", loop[1], batch)
+		}
 	}
 }

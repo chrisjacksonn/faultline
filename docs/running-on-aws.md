@@ -328,7 +328,7 @@ finished crash the stack is gone, with every log in it:
 caffeinate -i -w $$ &
 while sleep 600; do
   aws s3 sync "s3://$bucket/runs" "runs-from-aws/$stack/$bucket"
-  on_server "journalctl -u batch-main -n 20 --no-pager" >> "runs-from-aws/$stack/$bucket/journal.txt"
+  on_server "journalctl -u 'batch-*' -n 20 --no-pager" >> "runs-from-aws/$stack/$bucket/journal.txt"
 done
 ```
 
@@ -354,11 +354,18 @@ aws rds describe-db-instances --output yaml > $folder/instances.yaml
 aws rds describe-events --duration 20160 --output yaml > $folder/events.yaml
 ```
 
-DocumentDB has the same three under `aws docdb`. ElastiCache and MemoryDB have:
+DocumentDB has the same three under `aws docdb`. For ElastiCache:
 
 ```
+folder=runs-from-aws/$stack/$bucket
 aws elasticache describe-replication-groups --output yaml > $folder/clusters.yaml
 aws elasticache describe-events --duration 20160 --output yaml > $folder/events.yaml
+```
+
+For MemoryDB:
+
+```
+folder=runs-from-aws/$stack/$bucket
 aws memorydb describe-clusters --show-shard-details --output yaml > $folder/clusters.yaml
 aws memorydb describe-events --duration 20160 --output yaml > $folder/events.yaml
 ```
@@ -369,6 +376,7 @@ The micro nodes of ElastiCache may only use a little CPU for long. A node that h
 credits gets slow, and that would look like downtime. This saves what was left of them:
 
 ```
+folder=runs-from-aws/$stack/$bucket
 for node in $(aws elasticache describe-cache-clusters --query 'CacheClusters[].CacheClusterId' --output text); do
   aws cloudwatch get-metric-statistics --namespace AWS/ElastiCache --metric-name CPUCreditBalance \
     --dimensions Name=CacheClusterId,Value=$node --period 300 --statistics Minimum --output yaml \
