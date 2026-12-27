@@ -96,9 +96,11 @@ func (s confirmingSession) Write(ctx context.Context, key, value string) error {
 // with a new log.
 // fresh is asked every time, because a crash can leave its database unusable.
 //
-// A run that can't be judged can still have found confirmed writes gone, and its
-// log goes away with the test. So their number is said, and the Missing of the
-// result that's returned adds it up over all the runs before.
+// A run that can't be judged can still have lost confirmed writes, and its log goes
+// away with the test. The tool only looks for 10 seconds, so this looks again with
+// its own list, once the server is back and before the next run empties it. Their
+// number is said, and the Missing of the result that's returned adds it up over all
+// the runs before.
 func crashOnce(t *testing.T, run core.RunInfo, fresh func() (core.Target, core.Injector)) (core.Result, []string) {
 	t.Helper()
 	var res core.Result
@@ -111,10 +113,11 @@ func crashOnce(t *testing.T, run core.RunInfo, fresh func() (core.Target, core.I
 			run.ID = fmt.Sprintf("%s-try%d", first, try)
 		}
 		target, injector := fresh()
+		promised := &confirmations{Target: target}
 		waitUntilHealthy(t, target, run.Settings.GiveUp)
 		log = filepath.Join(t.TempDir(), "run.jsonl")
 		var err error
-		res, err = campaign.RunOnce(t.Context(), campaign.Job{Run: run, Target: target, Injector: injector, LogPath: log})
+		res, err = campaign.RunOnce(t.Context(), campaign.Job{Run: run, Target: promised, Injector: injector, LogPath: log})
 		if err == nil && res.Outcome == core.Valid {
 			break
 		}
@@ -122,9 +125,13 @@ func crashOnce(t *testing.T, run core.RunInfo, fresh func() (core.Target, core.I
 		if err != nil {
 			why = err.Error()
 		}
-		if res.Missing > 0 {
-			why += fmt.Sprintf(" (%d confirmed writes were missing)", res.Missing)
-			missing += res.Missing
+		if len(promised.values) > 0 {
+			// The tool's number only covers as far as its own read got.
+			n := max(res.Missing, len(lookAgain(t, target, promised.values, run.Settings.GiveUp)))
+			if n > 0 {
+				why += fmt.Sprintf(" (%d confirmed writes were missing)", n)
+				missing += n
+			}
 		}
 		// An empty result means that the run never started. Docker's port forwarding
 		// on a Mac drops a connection now and then. Anything else, such as a database
@@ -161,6 +168,32 @@ func crashOnce(t *testing.T, run core.RunInfo, fresh func() (core.Target, core.I
 	}
 	slices.Sort(lost)
 	return res, lost
+}
+
+// lookAgain waits for the server and returns the confirmed writes it no longer has.
+// If it can't be read at all, nobody knows whether it lost any, so the test fails.
+func lookAgain(t *testing.T, target core.Target, confirmed []string, patience time.Duration) []string {
+	waitUntilHealthy(t, target, patience)
+	var keys []string
+	for _, v := range confirmed {
+		key, _ := keyAndNumber(t, v)
+		keys = append(keys, key)
+	}
+	slices.Sort(keys)
+	keys = slices.Compact(keys)
+	ctx, cancel := context.WithTimeout(t.Context(), patience)
+	defer cancel()
+	for {
+		holds, err := target.ReadBack(ctx, keys)
+		if err == nil {
+			return gone(t, holds, confirmed)
+		}
+		if ctx.Err() != nil {
+			t.Errorf("can't read the database back, to see what a spoiled run lost: %v", err)
+			return nil
+		}
+		time.Sleep(time.Second)
+	}
 }
 
 // busyComputer says whether a busy computer can be why a run is invalid: the tool
@@ -320,9 +353,28 @@ func (k *dockerKill) Proof(ctx context.Context) (string, error) {
 	}
 }
 
-// gone returns the confirmed writes that the table no longer has: the key is
-// missing, or holds an older write. It's worked out from the table itself, so it
-// doesn't lean on the checker.
+// gone returns the confirmed writes that a database no longer has, going by what
+// each key holds now: the key is missing, or holds an older write. It doesn't lean
+// on the checker.
+func gone(t *testing.T, holds map[string]string, confirmed []string) []string {
+	t.Helper()
+	now := map[string]int{} // the write number that each key holds
+	for key, value := range holds {
+		if key != ownerKey {
+			_, now[key] = keyAndNumber(t, value)
+		}
+	}
+	var lost []string
+	for _, v := range confirmed {
+		if key, n := keyAndNumber(t, v); now[key] < n {
+			lost = append(lost, v)
+		}
+	}
+	slices.Sort(lost)
+	return lost
+}
+
+// gone reads the table itself, on a connection of the test's own.
 func (p killedPostgres) gone(t *testing.T, confirmed []string) []string {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
@@ -336,24 +388,15 @@ func (p killedPostgres) gone(t *testing.T, confirmed []string) []string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	now := map[string]int{} // the write number that each key holds
+	holds := map[string]string{}
 	var key, value string
 	if _, err := pgx.ForEachRow(rows, []any{&key, &value}, func() error {
-		if key != ownerKey {
-			_, now[key] = keyAndNumber(t, value)
-		}
+		holds[key] = value
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
-	var gone []string
-	for _, v := range confirmed {
-		if key, n := keyAndNumber(t, v); now[key] < n {
-			gone = append(gone, v)
-		}
-	}
-	slices.Sort(gone)
-	return gone
+	return gone(t, holds, confirmed)
 }
 
 // keyAndNumber splits a value, which is run/writer/key/number/checksum.

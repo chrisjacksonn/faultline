@@ -27,7 +27,7 @@ The files that aren't in the table each guard a rule that its rows don't reach, 
 
 `make check` runs everything except the containers. Those need `make docker-test PKG=./calibration/...`. Filling a disk only works on a Mac, so that test skips itself elsewhere. To see how many writes each test with real databases confirmed and lost, put `GOFLAGS=-v` in front.
 
-A busy computer can stall for more than a second, or lose a connection, which makes a run invalid. The tests with containers then log why and make another run, with a run ID and keys of its own, once the database is healthy again, as the `faultline` command does. After three tries they fail. A run that's invalid for any other reason, such as a log that contradicts itself, fails them at once. Such a run can still have found confirmed writes gone. The tests then say how many, but they don't keep its log, and with `synchronous_commit=on` that fails the test.
+A busy computer can stall for more than a second, or lose a connection, which makes a run invalid. The tests with containers then log why and make another run, with a run ID and keys of its own, once the database is healthy again, as the `faultline` command does. After three tries they fail. A run that's invalid for any other reason, such as a log that contradicts itself, fails them at once. Such a run can still have lost confirmed writes, and the tool only looks for 10 seconds. So the tests wait for the server and look for themselves before the next run empties it. They say how many writes were gone, but they don't keep the run's log, and with `synchronous_commit=on` that fails the test.
 
 ## What only a real account can show
 
