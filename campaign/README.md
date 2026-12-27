@@ -1,0 +1,42 @@
+# campaign
+
+The `faultline` command. It runs batches of crashes, judges each one, and keeps the results. `RunOnce` in `run.go` does one crash. `cmd/faultline` only connects the parts.
+
+```
+faultline run     --target aurora --setup default --crash failover --count 25 --config ssm:/faultline/aurora --out DIR
+faultline run     --plan plan.json --config FILE --out DIR
+faultline check   [--writes] LOG...
+faultline report  DIR...
+faultline decide  DIR-A DIR-B
+faultline sweep   (from infra/cleanup)
+faultline site    (from site)
+```
+
+It keeps everything in `--out` (`runs` if it's left out, which git ignores):
+
+```
+results/<batch name>/<run id>.json   the summary of one crash, a core.Result
+logs/<run id>.jsonl.gz               its raw log
+```
+
+## What it must do
+
+- **Settings:** `core.Defaults()` for real databases and `core.Quick()` for the pretend one. A plan file is a `core.Plan` in JSON, and anything it leaves out gets the default. Refuse settings that `core.Batch.Validate` refuses.
+- **Connecting:** `--config` is a JSON file holding a `core.Config`, or `ssm:` and the name of an encrypted SSM parameter holding the same JSON. The address, the user name and the password go to `eventlog.Create` as secrets, and never into output, results or errors.
+- **Its own network:** on AWS, a beat needs a TCP connection to an AWS address in the same region that isn't the database.
+- **Between crashes:** wait until the database and its standby are healthy, up to 30 minutes.
+- **Cleanup deadline (rule 1):** after every finished crash, valid or invalid, move `delete-after` to 4 hours from then. A stuck run doesn't move it. If moving it keeps failing, stop the batch and say so, because the stack is about to be deleted.
+- **Picking up where it stopped:** count the valid and stuck results that are already there, run what's missing, and never use a run number twice. A log without a result means the tool was killed, so judge that log and keep it as an invalid run. Two copies can't use the same folder at once.
+- **Stopping:** stop when the count is reached, when the daily limit is used up (say when to try again), after 3 invalid runs in a row, or when the cost passes `--max-usd`. On Ctrl-C or SIGTERM, end the current run cleanly as invalid and keep its log.
+- **Cost:** add up the hours at `Info.Price.PerHour`, the writes at `PerMillionWrite` and each crash at `PerCrash`. Say that it's an estimate from list prices.
+- **Progress:** one line per crash with how it went, how many are done, writes lost so far, the middle and longest downtime so far, and dollars so far.
+- **`report`:** the results table in Markdown, one row per target, setup and crash type, from `core.Table`. Show invalid and stuck runs. Write "0 lost in 150 crashes" and never that a database doesn't lose data.
+- **`decide`:** the go or stop test from `core.Decide`, with the numbers behind it.
+
+## How we'll know it works
+
+- `faultline run --target fake --count 50` finishes, and so does the same command after being killed with SIGKILL halfway, with 50 good runs and the killed one kept as invalid.
+- The pretend database loses writes only in the setups that are meant to, and the results say exactly how many.
+- A full disk, a frozen tool and a lost network each give an invalid run and never a lost write.
+- Searching everything it writes for the address, the user name and the password finds nothing.
+- Tests cover each way of stopping, with `testing/synctest` so that the waits take no time.
