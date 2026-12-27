@@ -20,7 +20,7 @@
 {{if .Pretend}}<p class="warning">Rows for the target "fake" come from a pretend database in memory, not from a real one.</p>{{end}}
 {{range .Crashes}}
 <h3>{{.Title}}</h3>
-<table>
+<table class="results">
 <thead><tr><th>Database</th><th>Setup</th><th class="num">Crashes</th><th>Lost writes</th><th class="num">Middle downtime</th><th class="num">Longest downtime</th><th class="num">Stuck</th><th class="num">Invalid</th></tr></thead>
 <tbody>
 {{range .Rows}}<tr><th scope="row">{{.Target}}</th><td data-label="Setup">{{.Setup}}</td><td class="num" data-label="Crashes">{{.Crashes}}</td><td data-label="Lost writes"{{if .HasLost}} class="bad"{{end}}>{{.Lost}}</td><td class="num" data-label="Middle downtime">{{.Median}}</td><td class="num" data-label="Longest downtime">{{.Worst}}</td><td class="num" data-label="Stuck">{{.Stuck}}</td><td class="num" data-label="Invalid">{{.Invalid}}</td></tr>
@@ -50,7 +50,7 @@
 <table class="writers">
 <thead><tr><th>Writer</th><th class="num">Confirmed</th><th class="num">Unknown</th><th class="num">Lost</th><th class="num">Downtime</th></tr></thead>
 <tbody>
-{{range .Writers}}<tr><th scope="row">{{.N}}</th><td class="num" data-label="Confirmed">{{.Confirmed}}</td><td class="num" data-label="Unknown">{{.Unknown}}</td><td class="num" data-label="Lost">{{.Lost}}</td><td class="num" data-label="Downtime">{{.Downtime}}</td></tr>
+{{range .Writers}}<tr><th scope="row">{{.N}}</th><td class="num">{{.Confirmed}}</td><td class="num">{{.Unknown}}</td><td class="num">{{.Lost}}</td><td class="num">{{.Downtime}}</td></tr>
 {{end}}</tbody>
 </table>
 </details>

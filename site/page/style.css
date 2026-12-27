@@ -77,12 +77,14 @@ canvas { display: block; width: 100%; touch-action: pan-y; cursor: crosshair; }
 .key.crash { height: 14px; border-left: 2px solid var(--ink); }
 .key.proven { height: 14px; border-left: 2px dashed var(--quiet); }
 
-/* On a phone each row becomes a short list, so nothing scrolls sideways. */
+/* On a phone each row of the results becomes a short list, so nothing scrolls
+   sideways. The table of writers is narrow enough to stay a table. */
 @media (max-width: 45rem) {
-  table, tbody, tr, th, td { display: block; }
-  thead { display: none; }
-  tr { border-bottom: 1px solid var(--rule); padding: 0.75rem 0; }
-  th, td { border: 0; padding: 0; }
-  td { display: flex; justify-content: space-between; gap: 1rem; }
-  td::before { content: attr(data-label); color: var(--quiet); font-weight: 400; }
+  .results, .results tbody, .results tr, .results th, .results td { display: block; }
+  .results thead { display: none; }
+  .results tr { border-bottom: 1px solid var(--rule); padding: 0.75rem 0; }
+  .results th, .results td { border: 0; padding: 0; }
+  .results td { display: flex; justify-content: space-between; gap: 1rem; }
+  .results td::before { content: attr(data-label); color: var(--quiet); font-weight: 400; }
+  .writers { font-size: 0.875rem; }
 }
