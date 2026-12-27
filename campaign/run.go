@@ -43,10 +43,16 @@ const (
 	prepTimeout = 5 * time.Minute  // for everything before the writers start
 )
 
+// ownerKey holds the ID of the run that emptied the database last. If that changes
+// during a run, two runs were pointed at one database, and what the other one
+// deleted would look like lost writes.
+const ownerKey = "owner"
+
 // RunOnce does one crash from start to finish, as DESIGN.md describes, and
 // judges it. If it returns an empty result, the run never started and left no
-// log. Anything that goes wrong after the start makes the run invalid instead. The
-// error is core.ErrLimit if AWS turned the crash command down for the day.
+// log. Anything that goes wrong after the start makes the run invalid instead. A
+// result can come with an error: core.ErrLimit if AWS turned the crash command
+// down for the day, or the reason why the finished log couldn't be compressed.
 func RunOnce(ctx context.Context, j Job) (core.Result, error) {
 	info, err := prepare(ctx, j)
 	if err != nil {
@@ -79,8 +85,8 @@ func RunOnce(ctx context.Context, j Job) (core.Result, error) {
 		return core.Result{}, err
 	}
 	res, err := judge(j.LogPath)
-	if err == nil && errors.Is(runErr, core.ErrLimit) {
-		err = core.ErrLimit
+	if errors.Is(runErr, core.ErrLimit) {
+		err = errors.Join(err, core.ErrLimit)
 	}
 	return res, err
 }
@@ -95,6 +101,9 @@ func prepare(ctx context.Context, j Job) (core.Info, error) {
 	if err := j.Target.SetUp(ctx); err != nil {
 		return core.Info{}, fmt.Errorf("setting up: %w", err)
 	}
+	if err := claim(ctx, j); err != nil {
+		return core.Info{}, fmt.Errorf("claiming the database: %w", err)
+	}
 	info, err := j.Target.Describe(ctx)
 	if err != nil {
 		return core.Info{}, fmt.Errorf("describing the database: %w", err)
@@ -105,20 +114,29 @@ func prepare(ctx context.Context, j Job) (core.Info, error) {
 	return info, nil
 }
 
-// judge compresses a finished log and checks it.
-func judge(path string) (core.Result, error) {
-	gz, sum, err := eventlog.Compress(path)
+func claim(ctx context.Context, j Job) error {
+	conn, err := j.Target.Open(ctx)
 	if err != nil {
-		return core.Result{}, err
+		return err
+	}
+	return errors.Join(conn.Write(ctx, ownerKey, j.Run.ID), conn.Close())
+}
+
+// judge compresses a finished log and checks it. If it can't be compressed, because
+// the disk is full for example, it still says what's in it.
+func judge(path string) (core.Result, error) {
+	gz, sum, zerr := eventlog.Compress(path)
+	if zerr != nil {
+		gz = path
 	}
 	f, err := os.Open(gz)
 	if err != nil {
-		return core.Result{}, err
+		return core.Result{}, errors.Join(zerr, err)
 	}
 	defer f.Close()
 	res, _ := checker.Check(f)
 	res.Log, res.LogSHA256 = filepath.Base(gz), sum
-	return res, nil
+	return res, zerr
 }
 
 type run struct {
@@ -247,14 +265,11 @@ func (r *run) measure(ctx context.Context) error {
 }
 
 // standby waits until the standby is healthy too, because the moment the old
-// server comes back is when a failover can undo itself. That takes at least
-// Reread, and at most GiveUp. If it isn't healthy by then, the second read comes
+// server comes back is when a failover can undo itself. It logs whatever is wrong
+// until then. That takes at least Reread, and at most GiveUp. If it isn't healthy by then, the second read comes
 // anyway, because the writes have to be there with or without a standby.
 func (r *run) standby(ctx context.Context) error {
 	s, start := r.Run.Settings, time.Now()
-	if err := sleep(ctx, s.Reread); err != nil {
-		return err
-	}
 	for said := ""; ; {
 		try, cancel := context.WithTimeout(ctx, readTimeout)
 		err := r.Target.Healthy(try)
@@ -272,10 +287,15 @@ func (r *run) standby(ctx context.Context) error {
 				return err
 			}
 		}
-		if err == nil || time.Since(start) >= s.GiveUp {
+		switch waited := time.Since(start); {
+		case waited >= s.GiveUp, err == nil && waited >= s.Reread:
 			return nil
+		case waited < s.Reread:
+			err = sleep(ctx, min(healthEvery, s.Reread-waited))
+		default:
+			err = sleep(ctx, healthEvery)
 		}
-		if err := sleep(ctx, healthEvery); err != nil {
+		if err != nil {
 			return err
 		}
 	}
@@ -441,6 +461,15 @@ func (r *run) readBack(ctx context.Context, pass int, ids []core.Write, patience
 			}
 			gone = gone || n < r.confirmed[id]
 		}
+	}
+	found, err := r.read(ctx, []string{ownerKey}, deadline)
+	if err != nil {
+		return gone, err
+	}
+	// If the key is missing, that's no reason to stop. A database that lost
+	// everything looks like that.
+	if owner, ok := found[ownerKey]; ok && owner != r.Run.ID {
+		return gone, fmt.Errorf("another run, %s, emptied the database in the meantime", owner)
 	}
 	return gone, nil
 }
