@@ -133,11 +133,12 @@ func crashOnce(t *testing.T, run core.RunInfo, fresh func() (core.Target, core.I
 				missing += n
 			}
 		}
-		// An empty result means that the run never started. Docker's port forwarding
-		// on a Mac drops a connection now and then. Anything else, such as a database
-		// that got stuck or a log that contradicts itself, is an answer, and trying
-		// again would hide it.
-		again := res.Run.ID == "" || err == nil && res.Outcome == core.Invalid && busyComputer(res.Reason)
+		// No outcome and no log file mean that the run never started. Docker's port
+		// forwarding on a Mac drops a connection now and then. Anything else, such as a
+		// database that got stuck or a log that contradicts itself, is an answer, and
+		// trying again would hide it.
+		_, noLog := os.Stat(log)
+		again := res.Outcome == "" && errors.Is(noLog, os.ErrNotExist) || err == nil && res.Outcome == core.Invalid && busyComputer(res.Reason)
 		if !again || try == 3 {
 			t.Fatalf("try %d: %s", try, why)
 		}

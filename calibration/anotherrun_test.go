@@ -6,6 +6,7 @@ import (
 	"context"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -77,5 +78,64 @@ func TestOnlyABusyComputerGetsAnotherRun(t *testing.T) {
 				t.Errorf("that's no stall, and the kill tests carry on as if nothing had happened:\n%s", out)
 			}
 		})
+	}
+}
+
+// badStart is a tool with a bug: one bit of the first line of its log is wrong.
+type badStart struct {
+	core.Injector
+	logs string // matches the log
+}
+
+func (b badStart) Fire(ctx context.Context) error {
+	logs, err := filepath.Glob(b.logs)
+	if err != nil {
+		return err
+	}
+	for _, path := range logs {
+		f, err := os.OpenFile(path, os.O_RDWR, 0)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		if _, err := f.WriteAt([]byte{'{' ^ 1}, 0); err != nil {
+			return err
+		}
+	}
+	return b.Injector.Fire(ctx)
+}
+
+// TestDamagedStartGetsNoOtherRun has a run that went from the first write to the last,
+// and its log can't be read. The README says that only a busy computer gets a kill test
+// another run, and that any other reason fails it at once. Nobody can read the run's ID in
+// this one, which mustn't make it look like a run that never started.
+//
+// They fail the test they're called from. So this one runs itself once more, and looks at
+// how that ends.
+func TestDamagedStartGetsNoOtherRun(t *testing.T) {
+	const inside = "FAULTLINE_DAMAGED_START"
+	if os.Getenv(inside) != "" {
+		synctest.Test(t, func(t *testing.T) {
+			batch := core.Batch{Target: "fake", Setup: "default", Crash: core.Failover, Count: 1, Settings: killSettings()}
+			logs := filepath.Join(filepath.Dir(t.TempDir()), "*", "run.jsonl")
+			tries := 0
+			crashOnce(t, batch.Run(1, "test"), func() (core.Target, core.Injector) {
+				db := fake.NewDB(fake.Faults{}, 1)
+				if tries++; tries == 1 {
+					return db, badStart{db.Injector(), logs}
+				}
+				return db, db.Injector()
+			})
+		})
+		return
+	}
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	again := exec.CommandContext(t.Context(), self, "-test.v", "-test.run", "^"+t.Name()+"$")
+	again.Env = append(os.Environ(), inside+"=1")
+	if out, err := again.CombinedOutput(); err == nil {
+		t.Errorf("the log of a whole run was damaged, and the kill tests carry on as if it had never started:\n%s", out)
 	}
 }
