@@ -4,6 +4,8 @@ package docdb
 
 import (
 	"context"
+	"fmt"
+	"sync"
 	"testing"
 	"time"
 
@@ -31,16 +33,24 @@ func connectTo(t testing.TB, cfg core.Config) *target {
 	return made.(*target)
 }
 
-// startMongo starts a MongoDB server on its own, which takes writes by itself.
-func startMongo(t *testing.T, env map[string]string, cfg func(addr string) core.Config) *dockertest.Container {
+// startMongo starts a MongoDB server as a replica set of one. A server on its
+// own confirms a majority write before it's on disk, and loses it when it's
+// killed. In a replica set it waits for the disk, as DocumentDB does.
+func startMongo(t *testing.T) *dockertest.Container {
 	t.Helper()
-	return dockertest.Start(t, dockertest.Spec{Image: "mongo:8", Port: 27017, Env: env, Ready: func(ctx context.Context, addr string) error {
-		return connectTo(t, cfg(addr)).Healthy(ctx)
+	return dockertest.Start(t, dockertest.Spec{Image: "mongo:8", Port: 27017, Cmd: []string{"--replSet", "rs0"}, Ready: func(ctx context.Context, addr string) error {
+		target := connectTo(t, standalone(addr))
+		// This fails once it has been done, so what counts is whether the server
+		// takes writes afterwards.
+		_ = target.with(ctx, func(c client) error {
+			return c.Database("admin").RunCommand(ctx, bson.D{{Key: "replSetInitiate", Value: bson.D{}}}).Err()
+		})
+		return target.Healthy(ctx)
 	}})
 }
 
 func TestSharedChecks(t *testing.T) {
-	db := startMongo(t, nil, standalone)
+	db := startMongo(t)
 	targettest.Run(t, targettest.Server{
 		Addr:    db.Addr(),
 		Connect: func(t *testing.T, addr string) core.Target { return connectTo(t, standalone(addr)) },
@@ -48,7 +58,7 @@ func TestSharedChecks(t *testing.T) {
 }
 
 func TestAKilledServer(t *testing.T) {
-	db := startMongo(t, nil, standalone)
+	db := startMongo(t)
 	target := connectTo(t, standalone(db.Addr()))
 	s := open(t, target)
 	if err := write(t, s, "k1", "before"); err != nil {
@@ -72,7 +82,7 @@ func TestAKilledServer(t *testing.T) {
 }
 
 func TestASilentServer(t *testing.T) {
-	db := startMongo(t, nil, standalone)
+	db := startMongo(t)
 	target := connectTo(t, standalone(db.Addr()))
 	s := open(t, target)
 	db.Signal("SIGSTOP")
@@ -97,7 +107,10 @@ func TestAServerThatSaysNo(t *testing.T) {
 		cfg.User, cfg.Password = login["MONGO_INITDB_ROOT_USERNAME"], login["MONGO_INITDB_ROOT_PASSWORD"]
 		return cfg
 	}
-	db := startMongo(t, login, withPassword)
+	// On its own, because a replica set with a password also needs a key file.
+	db := dockertest.Start(t, dockertest.Spec{Image: "mongo:8", Port: 27017, Env: login, Ready: func(ctx context.Context, addr string) error {
+		return connectTo(t, withPassword(addr)).Healthy(ctx)
+	}})
 
 	wrong := withPassword(db.Addr())
 	wrong.Password = "wrong"
@@ -131,7 +144,7 @@ func TestAServerThatSaysNo(t *testing.T) {
 // With this write concern the driver reports no error for a write that nobody
 // confirmed.
 func TestAWriteNobodyConfirmed(t *testing.T) {
-	db := startMongo(t, nil, standalone)
+	db := startMongo(t)
 	cfg := standalone(db.Addr())
 	o, err := clientOptions(cfg)
 	if err != nil {
@@ -192,7 +205,7 @@ func (r *restart) Proof(ctx context.Context) (string, error) {
 }
 
 func TestOneRunAgainstMongoDB(t *testing.T) {
-	db := startMongo(t, nil, standalone)
+	db := startMongo(t)
 	target := connectTo(t, standalone(db.Addr()))
 	res := runOnce(t, target, &restart{db: db, target: target})
 	if res.Outcome != core.Valid {
@@ -200,5 +213,47 @@ func TestOneRunAgainstMongoDB(t *testing.T) {
 	}
 	if res.Judged.Lost != 0 || res.Unknown == 0 || res.Confirmed == 0 {
 		t.Errorf("%d confirmed, %d unknown, %d lost", res.Confirmed, res.Unknown, res.Judged.Lost)
+	}
+}
+
+// A kill must not take a confirmed write along, or the run against the container
+// finds a loss now and then.
+func TestAConfirmedWriteSurvivesAKill(t *testing.T) {
+	db := startMongo(t)
+	target := connectTo(t, standalone(db.Addr()))
+	if err := target.SetUp(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for kill := range 3 {
+		var (
+			mu        sync.Mutex
+			confirmed []string
+			writers   sync.WaitGroup
+		)
+		for w := range 20 {
+			s := open(t, target)
+			writers.Go(func() {
+				for n := 0; ; n++ {
+					key := fmt.Sprintf("%d/%d/%d", kill, w, n)
+					if write(t, s, key, "v") != nil {
+						return
+					}
+					mu.Lock()
+					confirmed = append(confirmed, key)
+					mu.Unlock()
+				}
+			})
+		}
+		time.Sleep(300 * time.Millisecond)
+		db.Kill()
+		writers.Wait()
+		db.Restart()
+		got, err := target.ReadBack(t.Context(), confirmed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if lost := len(confirmed) - len(got); lost != 0 {
+			t.Fatalf("kill %d: %d of %d confirmed writes are gone", kill+1, lost, len(confirmed))
+		}
 	}
 }

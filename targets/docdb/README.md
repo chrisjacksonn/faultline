@@ -27,7 +27,7 @@ Setups: `default`.
 
 ## How we'll know it works
 
-- Against MongoDB 8 in a container: writes, overwrites, read back, a killed server, a silent server, and a server that says no.
+- Against MongoDB 8 in a container: writes, overwrites, read back, a killed server that keeps every confirmed write, a silent server, and a server that says no. It runs as a replica set of one. A MongoDB server on its own confirms a majority write before it's on disk, so a kill really does lose the newest ones.
 - Against a small pretend server that speaks enough of the protocol to look like a cluster of two: a failover where the old primary closes connections, one where it stays up and answers 147 or 10107, and one where it goes silent. The writer finds the new primary, and a write is never sent twice.
 - With a pretend AWS: a failover that works, one that's accepted and never happens, one that undoes itself, and calls that fail now and then.
 - One whole run with `campaign.RunOnce` against the container is valid and loses nothing.

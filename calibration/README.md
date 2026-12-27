@@ -18,7 +18,9 @@ Tests whose right answer is known before the tool gives its own. [docs/calibrati
 
 ## Running it
 
-`make check` includes everything except the containers. Filling a disk only works on a Mac, so that test skips itself elsewhere. For those: `make docker-test PKG=./calibration/...`
+`make check` includes everything except the containers. Filling a disk only works on a Mac, so that test skips itself elsewhere. For those: `make docker-test PKG=./calibration/...`. To see how many writes each test with real databases confirmed and lost, put `GOFLAGS=-v` in front.
+
+A busy computer can stall for more than a second, which makes a run invalid. The tests with containers then log why and make another run, as the `faultline` command does. After three tries they fail.
 
 ## What only a real account can show
 

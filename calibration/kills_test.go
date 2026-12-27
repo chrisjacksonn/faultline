@@ -10,12 +10,15 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -25,6 +28,7 @@ import (
 	"github.com/chrisjacksonn/faultline/checker"
 	"github.com/chrisjacksonn/faultline/internal/core"
 	"github.com/chrisjacksonn/faultline/internal/dockertest"
+	"github.com/chrisjacksonn/faultline/internal/fake"
 	"github.com/chrisjacksonn/faultline/targets/aurora"
 	"github.com/chrisjacksonn/faultline/targets/elasticache"
 )
@@ -55,6 +59,14 @@ type confirmations struct {
 	values []string
 }
 
+// SetUp is where every run starts, so what an earlier one noted is forgotten.
+func (c *confirmations) SetUp(ctx context.Context) error {
+	c.mu.Lock()
+	c.values = nil
+	c.mu.Unlock()
+	return c.Target.SetUp(ctx)
+}
+
 func (c *confirmations) Open(ctx context.Context) (core.Session, error) {
 	s, err := c.Target.Open(ctx)
 	if err != nil {
@@ -79,24 +91,34 @@ func (s confirmingSession) Write(ctx context.Context, key, value string) error {
 }
 
 // crashOnce does one whole run and returns its result, together with the value of
-// every write that the checker calls lost.
-func crashOnce(t *testing.T, run core.RunInfo, target core.Target, injector core.Injector) (core.Result, []string) {
+// every write that the checker calls lost. An invalid run says nothing about the
+// database, so like the faultline command it makes another one, with a new log.
+// fresh is asked every time, because a crash can leave its database unusable.
+func crashOnce(t *testing.T, run core.RunInfo, fresh func() (core.Target, core.Injector)) (core.Result, []string) {
 	t.Helper()
-	log := filepath.Join(t.TempDir(), "run.jsonl")
-	job := campaign.Job{Run: run, Target: target, Injector: injector, LogPath: log}
-	res, err := campaign.RunOnce(t.Context(), job)
-	// An empty result means that the run never started. Docker's port forwarding
-	// on a Mac drops a connection now and then, so that's worth another go.
-	for try := 1; err != nil && res.Run.ID == "" && try < 3; try++ {
-		t.Logf("starting the run again: %v", err)
+	var res core.Result
+	var log string
+	for try := 1; ; try++ {
+		target, injector := fresh()
+		log = filepath.Join(t.TempDir(), "run.jsonl")
+		var err error
+		res, err = campaign.RunOnce(t.Context(), campaign.Job{Run: run, Target: target, Injector: injector, LogPath: log})
+		if err == nil && res.Outcome == core.Valid {
+			break
+		}
+		why := fmt.Sprintf("the run is %s: %s", res.Outcome, res.Reason)
+		if err != nil {
+			why = err.Error()
+		}
+		// An empty result means that the run never started. Docker's port forwarding
+		// on a Mac drops a connection now and then. Anything else, such as a database
+		// that got stuck, is an answer, and trying again would hide it.
+		again := res.Run.ID == "" || err == nil && res.Outcome == core.Invalid
+		if !again || try == 3 {
+			t.Fatalf("try %d: %s", try, why)
+		}
+		t.Logf("try %d, so another run: %s", try, why)
 		time.Sleep(time.Second)
-		res, err = campaign.RunOnce(t.Context(), job)
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	if res.Outcome != core.Valid {
-		t.Fatalf("the run is %s: %s", res.Outcome, res.Reason)
 	}
 	// The result only lists the first 100 lost writes, so judge the log again.
 	file, err := os.Open(log + ".gz")
@@ -257,10 +279,12 @@ func keyAndNumber(t *testing.T, value string) (string, int) {
 }
 
 // killTwentyTimes does 20 runs on a few containers side by side, and checks in
-// each of them that the checker finds exactly the writes that are gone.
+// each of them that the checker finds exactly the writes that are gone. The line
+// it prints counts the runs that were judged, which is fewer than 20 if it failed.
 func killTwentyTimes(t *testing.T, name string, wrap func(killedPostgres, core.Target) core.Target) (confirmed, lost, lossy int) {
 	const kills, containers = 20, 2
 	var mu sync.Mutex
+	judged := 0
 	// The group returns once all the containers are through their kills.
 	t.Run("kills", func(t *testing.T) {
 		for c := range containers {
@@ -279,7 +303,8 @@ func killTwentyTimes(t *testing.T, name string, wrap func(killedPostgres, core.T
 					delay := time.Duration(rand.New(rand.NewPCG(uint64(seed), 0)).Int64N(int64(500 * time.Millisecond)))
 					promised := &confirmations{Target: wrap(p, target)}
 					run := batch.Run(seed, "test")
-					res, found := crashOnce(t, run, promised, &dockerKill{p: p, delay: delay})
+					killer := &dockerKill{p: p, delay: delay}
+					res, found := crashOnce(t, run, func() (core.Target, core.Injector) { return promised, killer })
 					if got := "synchronous_commit=" + res.Run.Info.Settings["synchronous_commit"]; got != name {
 						t.Errorf("seed %d: the writers ran with %s", seed, got)
 					}
@@ -291,6 +316,7 @@ func killTwentyTimes(t *testing.T, name string, wrap func(killedPostgres, core.T
 					}
 					t.Logf("seed %2d: killed after %s more, %d confirmed, %d lost, down for %s", seed, delay.Round(time.Millisecond), res.Confirmed, res.Judged.Lost, time.Duration(res.Judged.Downtime).Round(100*time.Millisecond))
 					mu.Lock()
+					judged++
 					confirmed += res.Confirmed
 					lost += res.Judged.Lost
 					if res.Judged.Lost > 0 {
@@ -301,7 +327,7 @@ func killTwentyTimes(t *testing.T, name string, wrap func(killedPostgres, core.T
 			})
 		}
 	})
-	fmt.Printf("calibration: PostgreSQL %s, %d kills: %d confirmed writes, %d lost, in %d of the kills\n", name, kills, confirmed, lost, lossy)
+	fmt.Printf("calibration: PostgreSQL %s, %d kills: %d confirmed writes, %d lost, in %d of the kills\n", name, judged, confirmed, lost, lossy)
 	return confirmed, lost, lossy
 }
 
@@ -313,6 +339,21 @@ func TestKillsWithSynchronousCommit(t *testing.T) {
 	})
 	if confirmed == 0 || lost != 0 {
 		t.Errorf("%d of %d confirmed writes were lost, want none", lost, confirmed)
+	}
+}
+
+// The summary line is there to be copied into a table, so it has to count real
+// kills. Here the same test runs with a filter that leaves out both containers,
+// so nothing gets killed at all.
+func TestSummaryCountsRealKills(t *testing.T) {
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// It fails, because no write was confirmed. Only what it prints matters here.
+	out, _ := exec.Command(self, "-test.run", "^TestKillsWithSynchronousCommit$/^kills$/^no container$").CombinedOutput()
+	if !strings.Contains(string(out), "synchronous_commit=on, 0 kills: ") {
+		t.Errorf("nothing was killed, and it says:\n%s", out)
 	}
 }
 
@@ -428,7 +469,6 @@ func (r redisPair) promote() {
 type gate struct {
 	core.Target
 	mu      sync.Mutex
-	changed *sync.Cond
 	left    int      // writes that may still be sent, or -1 for no limit
 	flying  int      // writes sent but not answered yet
 	closed  bool     // no new connections, which would go to the new primary
@@ -437,22 +477,39 @@ type gate struct {
 }
 
 func newGate(target core.Target) *gate {
-	g := &gate{Target: target, left: -1}
-	g.changed = sync.NewCond(&g.mu)
-	return g
+	return &gate{Target: target, left: -1}
+}
+
+// waitFor looks every millisecond until done is true, or returns an error once
+// ctx has ended. The caller holds g.mu, which is let go of between two looks.
+func (g *gate) waitFor(ctx context.Context, done func() bool) error {
+	for !done() {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		g.mu.Unlock()
+		time.Sleep(time.Millisecond)
+		g.mu.Lock()
+	}
+	return nil
 }
 
 // let allows n more writes and waits until they've all been answered. With n at 0
-// it holds every write back and waits for the ones on their way.
-func (g *gate) let(n int) {
+// it holds every write back and waits for the ones on their way. It gives up
+// after a minute, because only writers that are still connected to the old
+// primary can use up the writes, and there may be none left.
+func (g *gate) let(ctx context.Context, n int) error {
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.left, g.closed = n, true
 	g.counted = nil // only what's confirmed from here on counts
-	g.changed.Broadcast()
-	for g.left > 0 || g.flying > 0 {
-		g.changed.Wait()
+	err := g.waitFor(ctx, func() bool { return g.left <= 0 && g.flying == 0 })
+	if err != nil {
+		return fmt.Errorf("%d of %d writes are still to be confirmed: %w", g.left+g.flying, n, err)
 	}
+	return nil
 }
 
 // open lets everything through again, once the old primary is dead.
@@ -460,7 +517,6 @@ func (g *gate) open() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.left, g.closed, g.killed = -1, false, true
-	g.changed.Broadcast()
 }
 
 func (g *gate) Open(ctx context.Context) (core.Session, error) {
@@ -497,8 +553,9 @@ type gatedSession struct {
 func (s gatedSession) Write(ctx context.Context, key, value string) error {
 	g := s.g
 	g.mu.Lock()
-	for g.left == 0 {
-		g.changed.Wait()
+	if err := g.waitFor(ctx, func() bool { return g.left != 0 }); err != nil {
+		g.mu.Unlock()
+		return err // it was never sent
 	}
 	if g.left > 0 {
 		g.left--
@@ -517,7 +574,6 @@ func (s gatedSession) Write(ctx context.Context, key, value string) error {
 	case g.closed:
 		g.left++ // only confirmed writes use up the allowance
 	}
-	g.changed.Broadcast()
 	return err
 }
 
@@ -531,14 +587,22 @@ type promoteAndKill struct {
 
 func (promoteAndKill) Prepare(context.Context) error { return nil }
 
-func (p promoteAndKill) Fire(context.Context) error {
-	p.gate.let(0)
+func (p promoteAndKill) Fire(ctx context.Context) error {
+	if err := p.gate.let(ctx, 0); err != nil {
+		return err
+	}
 	p.r.replicated()
 	p.r.promote()
-	p.gate.let(p.extra)
+	// If this gives up, the old primary is killed all the same, which lets the
+	// writers move on. It's logged here, because the run ignores an error that
+	// comes after the time it gives a crash command.
+	err := p.gate.let(ctx, p.extra)
+	if err != nil {
+		p.r.t.Log(err)
+	}
 	p.r.primary.Kill()
 	p.gate.open()
-	return nil
+	return err
 }
 
 // Proof asks the replica. The old primary is certainly dead, because Fire fails
@@ -556,25 +620,135 @@ func (p promoteAndKill) Proof(context.Context) (string, error) {
 func TestPromotedReplicaLosesExactlyTheExtraWrites(t *testing.T) {
 	t.Parallel()
 	const extra = 500
-	r := startRedisPair(t)
-	target, _, err := elasticache.New(t.Context(), core.Config{
-		Target: "elasticache", Setup: "redis", Stack: "test",
-		IDs: map[string]string{"nodes": r.primary.Addr() + "," + r.replica.Addr()},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	gated := newGate(target)
 	settings := killSettings()
 	// The writes that are held back during the promotion must not time out.
 	settings.WriteTimeout = 30 * time.Second
 	batch := core.Batch{Target: "elasticache", Setup: "redis", Crash: "promote-and-kill", Count: 1, Settings: settings}
 
-	res, lost := crashOnce(t, batch.Run(1, "test"), gated, promoteAndKill{r, gated, extra})
+	var gated *gate
+	res, lost := crashOnce(t, batch.Run(1, "test"), func() (core.Target, core.Injector) {
+		// A pair for every try, because the crash kills the old primary for good.
+		r := startRedisPair(t)
+		target, _, err := elasticache.New(t.Context(), core.Config{
+			Target: "elasticache", Setup: "redis", Stack: "test",
+			IDs: map[string]string{"nodes": r.primary.Addr() + "," + r.replica.Addr()},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		gated = newGate(target)
+		return gated, promoteAndKill{r, gated, extra}
+	})
 
 	want := slices.Sorted(slices.Values(gated.counted))
 	if len(want) != extra || res.Judged.Lost != extra || !slices.Equal(lost, want) {
 		t.Errorf("the old primary took %d writes after the promotion, the checker found %d lost", len(want), res.Judged.Lost)
 	}
 	fmt.Printf("calibration: Redis 7 replica promoted, %d more writes to the old primary: %d confirmed, %d lost\n", len(want), res.Confirmed, res.Judged.Lost)
+}
+
+// Only writers that were connected before the promotion can use up what let
+// allows. If the old primary steps down, or Docker drops the four connections,
+// there are none left. The test has to say so, and not wait until go test stops
+// everything after 20 minutes. The clock is a pretend one, so it takes no time.
+func TestGateGivesUpWhenNobodyCanWrite(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		gated := newGate(fake.NewDB(fake.Faults{}, 1))
+		done := make(chan error)
+		go func() { done <- gated.let(t.Context(), 500) }()
+		select {
+		case err := <-done:
+			if err == nil {
+				t.Error("nobody is connected, and it says that 500 writes were confirmed")
+			}
+		case <-time.After(10 * time.Minute):
+			t.Error("still waiting for 500 writes after 10 minutes, and nobody is connected")
+			gated.open() // so that it ends after all
+			<-done
+		}
+	})
+}
+
+// A write that the gate holds back still has to end when its time is up, or the
+// run would wait for it.
+func TestHeldBackWriteEndsWithItsContext(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		gated := newGate(fake.NewDB(fake.Faults{}, 1))
+		conn, err := gated.Open(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := gated.let(t.Context(), 0); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		done := make(chan error)
+		go func() { done <- conn.Write(ctx, "key", "value") }()
+		select {
+		case err := <-done:
+			if !errors.Is(err, context.DeadlineExceeded) {
+				t.Errorf("the write ended with %v", err)
+			}
+		case <-time.After(10 * time.Minute):
+			t.Error("the write is still held back, long after its time was up")
+			gated.open()
+			<-done
+		}
+		if err := conn.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+}
+
+// stallsOnce holds this whole process up for 1.5 seconds during the first crash.
+// To the run that's the same as a disk that takes so long to save one line of the
+// log, which happens on a busy computer.
+type stallsOnce struct {
+	core.Injector
+	t    *testing.T
+	once sync.Once
+}
+
+func (s *stallsOnce) Fire(ctx context.Context) error {
+	s.once.Do(func() {
+		me := syscall.Getpid()
+		// It wakes this process a few times, in case the first one comes too early.
+		wake := exec.Command("sh", "-c", `for i in 1 2 3 4; do sleep 1.5; kill -CONT "$0"; done`, strconv.Itoa(me))
+		if err := wake.Start(); err != nil {
+			s.t.Error(err)
+			return
+		}
+		if err := syscall.Kill(me, syscall.SIGSTOP); err != nil {
+			s.t.Error(err)
+		}
+		_ = wake.Process.Kill()
+		_ = wake.Wait()
+	})
+	return s.Injector.Fire(ctx)
+}
+
+// A stall of more than a second makes a run invalid. The kill tests do 41 runs,
+// so on a busy computer one of them can be, and that mustn't fail them.
+func TestKillsCarryOnAfterAStall(t *testing.T) {
+	db := fake.NewDB(fake.Faults{DownFor: 300 * time.Millisecond}, 1)
+	promised := &confirmations{Target: db}
+	injector := &stallsOnce{Injector: db.Injector(), t: t}
+	batch := core.Batch{Target: "fake", Setup: "default", Crash: core.Failover, Count: 1, Settings: killSettings()}
+	tries := 0
+	res, lost := crashOnce(t, batch.Run(1, "test"), func() (core.Target, core.Injector) {
+		tries++
+		return promised, injector
+	})
+	if tries < 2 {
+		t.Error("the stall didn't spoil the first run, so nothing was tested")
+	}
+	if len(lost) != 0 {
+		t.Errorf("an honest database lost %d writes", len(lost))
+	}
+	// What the test noted has to be from the run that was judged, and not from the
+	// one that was thrown out as well.
+	if res.Confirmed != len(promised.values) {
+		t.Errorf("the result says %d writes were confirmed, the test noted %d", res.Confirmed, len(promised.values))
+	}
 }
