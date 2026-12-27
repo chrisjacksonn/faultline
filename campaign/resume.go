@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -49,8 +48,9 @@ func (o *batch) load(out string) error {
 		return err
 	}
 	for _, e := range entries {
-		n, ok := o.number(e.Name(), ".json")
-		if !ok {
+		id, isResult := strings.CutSuffix(e.Name(), ".json")
+		n, ok := o.Number(id)
+		if !isResult || !ok {
 			continue
 		}
 		// Leaving out a file that can't be read would run its crash again under
@@ -77,11 +77,9 @@ func (b *batch) judgeKilled() error {
 		return err
 	}
 	for _, e := range entries {
-		n, ok := b.number(e.Name(), ".jsonl")
-		if !ok {
-			n, ok = b.number(e.Name(), ".jsonl.gz")
-		}
-		if !ok || slices.ContainsFunc(b.done, func(r core.Result) bool { return r.Run.ID == b.RunID(n) }) {
+		id, isLog := strings.CutSuffix(strings.TrimSuffix(e.Name(), ".gz"), ".jsonl")
+		n, ok := b.Number(id)
+		if !isLog || !ok || slices.ContainsFunc(b.done, func(r core.Result) bool { return r.Run.ID == id }) {
 			continue
 		}
 		// The last thing the run wrote says how long it went on. Compressing the log
@@ -90,12 +88,13 @@ func (b *batch) judgeKilled() error {
 		if info, err := e.Info(); err == nil {
 			last = info.ModTime()
 		}
-		res, zerr := judgeLeft(filepath.Join(b.logs, b.RunID(n)+".jsonl"))
+		res, zerr := judgeLeft(filepath.Join(b.logs, id+".jsonl"))
 		if res.Outcome == "" {
-			return fmt.Errorf("judging the log of %s: %w", b.RunID(n), zerr)
+			return fmt.Errorf("judging the log of %s: %w", id, zerr)
 		}
 		if res.Run.ID == "" { // killed before the first line was whole
 			res.Run = b.Run(n, "unknown")
+			res.Run.ID = id
 		}
 		// A run that the tool didn't finish measures nothing, even if its log
 		// looks complete. Lost writes in it still have to be seen.
@@ -110,13 +109,13 @@ func (b *batch) judgeKilled() error {
 		if res.Run.Started.IsZero() {
 			res.CostUSD = 0
 		}
-		if err := save(filepath.Join(b.results, b.RunID(n)+".json"), res); err != nil {
+		if err := save(filepath.Join(b.results, id+".json"), res); err != nil {
 			return err
 		}
 		b.add(n, res)
 		b.killed = append(b.killed, res)
 		if zerr != nil {
-			return fmt.Errorf("compressing the log of %s: %w", b.RunID(n), zerr)
+			return fmt.Errorf("compressing the log of %s: %w", id, zerr)
 		}
 	}
 	return nil
@@ -136,14 +135,6 @@ func judgeLeft(path string) (core.Result, error) {
 	res, _ := checker.Check(bytes.NewReader(data))
 	res.Log, res.LogSHA256 = filepath.Base(path)+".gz", fmt.Sprintf("%x", sha256.Sum256(data))
 	return res, nil
-}
-
-// number is the run number in a file name such as aurora-default-failover-0007.json.
-func (b *batch) number(file, ext string) (int, bool) {
-	rest, ours := strings.CutPrefix(file, b.Name()+"-")
-	digits, right := strings.CutSuffix(rest, ext)
-	n, err := strconv.Atoi(digits)
-	return n, ours && right && err == nil
 }
 
 func (b *batch) add(n int, res core.Result) {

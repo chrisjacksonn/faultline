@@ -12,15 +12,7 @@ func TestBatch(t *testing.T) {
 	if err := good.Validate(); err != nil {
 		t.Errorf("a normal batch was refused: %v", err)
 	}
-	if got, want := good.RunID(7), "aurora-default-failover-0007"; got != want {
-		t.Errorf("RunID = %q, want %q", got, want)
-	}
-	second := good
-	second.Copy = 2
-	if got, want := second.RunID(7), "aurora-default-failover-2-0007"; got != want {
-		t.Errorf("RunID of copy 2 = %q, want %q", got, want)
-	}
-	if run := second.Run(7, "abc"); run.ID != second.RunID(7) || run.Copy != 2 || run.Format != Format || run.Tool != "abc" {
+	if run := good.Run(7, "abc"); run.Target != "aurora" || run.Format != Format || run.Tool != "abc" {
 		t.Errorf("Run = %+v", run)
 	}
 
@@ -30,7 +22,6 @@ func TestBatch(t *testing.T) {
 		"capital letters":         func(b *Batch) { b.Setup = "Redis" },
 		"two hyphens":             func(b *Batch) { b.Crash = "power--cut" },
 		"no crashes":              func(b *Batch) { b.Count = 0 },
-		"a negative copy":         func(b *Batch) { b.Copy = -1 },
 		"too many paid writes":    func(b *Batch) { b.Settings.Rate = MaxPaidRate + 1 },
 		"no writers":              func(b *Batch) { b.Settings.Writers = 0 },
 		"less than a write each":  func(b *Batch) { b.Settings.Rate = b.Settings.Writers - 1 },
@@ -54,6 +45,39 @@ func TestBatch(t *testing.T) {
 	redis.Settings.Rate = 5000
 	if err := redis.Validate(); err != nil {
 		t.Errorf("a database that doesn't charge per write was refused: %v", err)
+	}
+}
+
+// Two folders both count their runs from 1. If two runs had one ID, they'd share
+// their keys, and one that empties the database would look like lost writes in the
+// other.
+func TestRunIDs(t *testing.T) {
+	one := Batch{Target: "aurora", Setup: "default", Crash: Failover}
+	two := Batch{Target: "aurora", Setup: "default", Crash: "node-crash"}
+	for want, b := range map[string]Batch{"aurora-default-failover-0007-": one, "aurora-default-node-crash-0007-": two} {
+		id := b.Run(7, "test").ID
+		if random := strings.TrimPrefix(id, want); len(random) != 5 || !namePattern.MatchString(id) {
+			t.Errorf("got the ID %q, want %q and 5 characters", id, want)
+		}
+		if again := b.Run(7, "test").ID; again == id {
+			t.Errorf("two runs are both called %s", id)
+		}
+		if n, ours := b.Number(id); n != 7 || !ours {
+			t.Errorf("the number of %s is %d, %v", id, n, ours)
+		}
+	}
+	for id, b := range map[string]Batch{
+		two.Run(7, "test").ID:              one,
+		one.Run(7, "test").ID:              two,
+		"aurora-default-failover-0007":     one,
+		"aurora-default-failover-0007-":    one,
+		"aurora-default-failover-x-k7q2m":  one,
+		"aurora-default-node-0007-k7q2m":   one,
+		"x-aurora-default-failover-0007-a": one,
+	} {
+		if n, ours := b.Number(id); ours {
+			t.Errorf("%s counts as run %d of %s", id, n, b.Name())
+		}
 	}
 }
 

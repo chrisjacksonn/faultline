@@ -19,6 +19,8 @@ results/<batch name>/<run id>.json   the summary of one crash, a core.Result
 logs/<run id>.jsonl.gz               its raw log
 ```
 
+A run ID looks like `aurora-default-failover-0007-k7q2m`. The number counts within this folder. The end is random, so the runs of two folders never share a name, and one report can cover both.
+
 `--state` is where the databases count the crashes that AWS only allows so often a day. It's `state` inside `--out` if it's left out. Processes that run side by side have to share one.
 
 ## What it must do

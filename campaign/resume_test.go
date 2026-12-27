@@ -24,6 +24,8 @@ func cli(ctx context.Context, p Parts, args ...string) (code int, stdout, stderr
 func pretend() Parts { return Parts{Targets: map[string]core.NewFunc{"fake": fake.New}} }
 
 // resultsIn reads every result in the folder of a batch, by run ID.
+// resultsIn reads the results of a batch. Their names leave out the random part, so
+// they look like fake-default-failover-0001.
 func resultsIn(t *testing.T, out, batch string) map[string]core.Result {
 	t.Helper()
 	paths, err := filepath.Glob(filepath.Join(out, "results", batch, "*.json"))
@@ -40,9 +42,26 @@ func resultsIn(t *testing.T, out, batch string) map[string]core.Result {
 		if err != nil {
 			t.Fatal(err)
 		}
-		all[r.Run.ID] = r
+		all[r.Run.ID[:strings.LastIndex(r.Run.ID, "-")]] = r
 	}
 	return all
+}
+
+// Every folder counts its runs from 1. Two sessions still have to give a report that
+// counts them all, so no two runs may share a name.
+func TestTwoFoldersMakeOneReport(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		session := t.TempDir()
+		for _, bucket := range []string{"a", "b"} {
+			if code, _, errs := cli(t.Context(), pretend(), "run", "--count", "2", "--out", filepath.Join(session, bucket)); code != 0 {
+				t.Fatal(errs)
+			}
+		}
+		if got := command(t, "report", session); !strings.Contains(got, "| 0 lost in 4 crashes |") {
+			t.Errorf("want 4 crashes in:\n%s", got)
+		}
+	})
 }
 
 func TestCarriesOnWhereItStopped(t *testing.T) {

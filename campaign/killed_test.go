@@ -17,7 +17,7 @@ import (
 // finished, or after it was compressed and before the result was saved.
 func TestLogWithoutResultIsKeptAsInvalid(t *testing.T) {
 	t.Parallel()
-	const first, name = "fake-default-failover-0001", "fake-default-failover"
+	const batch = "fake-early-failover"
 	cases := map[string]func(t *testing.T, log string){
 		"cut off": func(t *testing.T, log string) {
 			whole, err := os.ReadFile(log)
@@ -49,9 +49,8 @@ func TestLogWithoutResultIsKeptAsInvalid(t *testing.T) {
 					t.Fatal(errs)
 				}
 				// Undo the end of the run, as if the tool had died before it.
-				batch := strings.Replace(name, "default", "early", 1)
-				id := strings.Replace(first, "default", "early", 1)
-				before := resultsIn(t, out, batch)[id]
+				before := resultsIn(t, out, batch)[batch+"-0001"]
+				id := before.Run.ID
 				log := filepath.Join(out, "logs", id+".jsonl")
 				unzip(t, log)
 				leave(t, log)
@@ -63,9 +62,9 @@ func TestLogWithoutResultIsKeptAsInvalid(t *testing.T) {
 					t.Fatal(errs)
 				}
 				got := resultsIn(t, out, batch)
-				killed, next := got[id], got[strings.Replace(id, "0001", "0002", 1)]
-				if killed.Outcome != core.Invalid || killed.Judged != nil || killed.Reason == "" {
-					t.Errorf("the killed run is %s (%q), want invalid with a reason", killed.Outcome, killed.Reason)
+				killed, next := got[batch+"-0001"], got[batch+"-0002"]
+				if killed.Outcome != core.Invalid || killed.Judged != nil || killed.Reason == "" || killed.Run.ID != id {
+					t.Errorf("the killed run is %s, %s (%q), want %s, invalid with a reason", killed.Run.ID, killed.Outcome, killed.Reason, id)
 				}
 				if next.Outcome != core.Valid {
 					t.Errorf("the run after it is %q, want a valid run under a new number", next.Outcome)
@@ -108,17 +107,22 @@ func unzip(t *testing.T, path string) {
 func TestReportShowsALogWithoutAResult(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		out := t.TempDir()
+		// The guide runs the report on a folder with every session of a stack in it.
+		stack := t.TempDir()
+		out := filepath.Join(stack, "session", "main")
 		if code, _, errs := cli(t.Context(), pretend(), "run", "--count", "2", "--out", out); code != 0 {
 			t.Fatal(errs)
 		}
-		const killed = "fake-default-failover-0002"
+		killed := resultsIn(t, out, "fake-default-failover")["fake-default-failover-0002"].Run.ID
 		if err := os.Remove(filepath.Join(out, "results", "fake-default-failover", killed+".json")); err != nil {
 			t.Fatal(err)
 		}
 		want := "- " + killed + ": no result, log " + killed + ".jsonl.gz"
-		if got := command(t, "report", out); !strings.Contains(got, want) || strings.Contains(got, "0001: no result") {
+		if got := command(t, "report", out); !strings.Contains(got, want) || strings.Count(got, ": no result") != 1 {
 			t.Errorf("want only %q, in:\n%s", want, got)
+		}
+		if got := command(t, "report", stack); !strings.Contains(got, want) || strings.Count(got, ": no result") != 1 {
+			t.Errorf("from the folder above, want only %q, in:\n%s", want, got)
 		}
 		unzip(t, filepath.Join(out, "logs", killed+".jsonl"))
 		if got := command(t, "report", out); strings.Count(got, killed+": no result") != 1 {

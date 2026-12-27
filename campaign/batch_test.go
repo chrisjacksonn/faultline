@@ -28,7 +28,7 @@ func TestFiftyCrashesAroundAKill(t *testing.T) {
 			return stdout
 		}
 		run("25")
-		const died = "fake-default-failover-0025"
+		died := resultsIn(t, out, "fake-default-failover")["fake-default-failover-0025"].Run.ID
 		unzip(t, filepath.Join(out, "logs", died+".jsonl"))
 		if err := os.Truncate(filepath.Join(out, "logs", died+".jsonl"), 2000); err != nil {
 			t.Fatal(err)
@@ -40,8 +40,8 @@ func TestFiftyCrashesAroundAKill(t *testing.T) {
 			t.Errorf("the end of the output is %q", stdout[max(0, len(stdout)-300):])
 		}
 		got := resultsIn(t, out, "fake-default-failover")
-		if len(got) != 51 || got[died].Outcome != core.Invalid {
-			t.Errorf("%d results and the killed run is %q, want 51 and invalid", len(got), got[died].Outcome)
+		if killed := got["fake-default-failover-0025"]; len(got) != 51 || killed.Outcome != core.Invalid {
+			t.Errorf("%d results and the killed run is %q, want 51 and invalid", len(got), killed.Outcome)
 		}
 	})
 }
@@ -91,7 +91,7 @@ func TestSavesTheResultThenStops(t *testing.T) {
 			return db, map[core.CrashType]core.Injector{core.Failover: lockOut{db.Injector(), logs}}, nil
 		}}}
 		code, _, errs := cli(t.Context(), parts, "run", "--count", "3", "--out", out)
-		if code != 1 || !strings.Contains(errs, "0001 was saved, but then") {
+		if code != 1 || !strings.Contains(errs, "fake-default-failover-0001-") || !strings.Contains(errs, " was saved, but then") {
 			t.Errorf("got %d and %q", code, errs)
 		}
 		if got := resultsIn(t, out, "fake-default-failover"); len(got) != 1 {
@@ -103,12 +103,18 @@ func TestSavesTheResultThenStops(t *testing.T) {
 // unreadable is a crash after which the log can't be opened again.
 type unreadable struct {
 	core.Injector
-	log string
+	logs string // the folder
 }
 
 func (u unreadable) Fire(ctx context.Context) error {
-	if err := os.Chmod(u.log, 0); err != nil {
+	logs, err := filepath.Glob(filepath.Join(u.logs, "*.jsonl"))
+	if err != nil {
 		return err
+	}
+	for _, log := range logs {
+		if err := os.Chmod(log, 0); err != nil {
+			return err
+		}
 	}
 	return u.Injector.Fire(ctx)
 }
@@ -119,10 +125,9 @@ func TestLogWithoutAResultStopsTheBatch(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		out := t.TempDir()
-		log := filepath.Join(out, "logs", "fake-default-failover-0001.jsonl")
 		parts := Parts{Targets: map[string]core.NewFunc{"fake": func(context.Context, core.Config) (core.Target, map[core.CrashType]core.Injector, error) {
 			db := fake.NewDB(fake.Faults{}, 1)
-			return db, map[core.CrashType]core.Injector{core.Failover: unreadable{db.Injector(), log}}, nil
+			return db, map[core.CrashType]core.Injector{core.Failover: unreadable{db.Injector(), filepath.Join(out, "logs")}}, nil
 		}}}
 		code, stdout, errs := cli(t.Context(), parts, "run", "--count", "3", "--out", out)
 		if code != 1 || !strings.Contains(errs, "left a log but no result") || strings.Contains(stdout, "didn't start") {

@@ -1,9 +1,12 @@
 package core
 
 import (
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"regexp"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -87,8 +90,7 @@ type Batch struct {
 	Target   string    `json:"target"`
 	Setup    string    `json:"setup"`
 	Crash    CrashType `json:"crash"`
-	Copy     int       `json:"copy,omitempty"` // tells apart databases with the same setup that run side by side, from 1; 0 if there's only one
-	Count    int       `json:"count"`          // how many valid or stuck runs to end up with; invalid runs are kept but don't count
+	Count    int       `json:"count"` // how many valid or stuck runs to end up with; invalid runs are kept but don't count
 	Settings Settings  `json:"settings"`
 }
 
@@ -109,28 +111,27 @@ func (b Batch) Validate() error {
 	if b.Count < 1 {
 		return fmt.Errorf("count has to be at least 1, got %d", b.Count)
 	}
-	if b.Copy < 0 {
-		return fmt.Errorf("copy can't be negative, got %d", b.Copy)
-	}
 	return b.Settings.Validate(b.Target)
 }
 
-// Name is the part of the run ID that all runs in this batch share.
-func (b Batch) Name() string {
-	name := fmt.Sprintf("%s-%s-%s", b.Target, b.Setup, b.Crash)
-	if b.Copy > 0 {
-		name += fmt.Sprintf("-%d", b.Copy)
-	}
-	return name
-}
+// Name is what the IDs of all runs in this batch start with.
+func (b Batch) Name() string { return fmt.Sprintf("%s-%s-%s", b.Target, b.Setup, b.Crash) }
 
-// Run fills in what is known about the nth run before it starts.
+// Run fills in what is known about the nth run before it starts, counting from 1.
+// A number is never used again, not even after an invalid run. But it only counts in
+// one --out folder, so the ID also gets five random characters. Two runs with the
+// same ID would share their keys, and one could mistake the other's writes for its
+// own.
 func (b Batch) Run(n int, tool string) RunInfo {
-	return RunInfo{Format: Format, ID: b.RunID(n), Target: b.Target, Setup: b.Setup, Crash: b.Crash, Copy: b.Copy, Tool: tool, Settings: b.Settings}
+	id := fmt.Sprintf("%s-%04d-%s", b.Name(), n, strings.ToLower(rand.Text()[:5]))
+	return RunInfo{Format: Format, ID: id, Target: b.Target, Setup: b.Setup, Crash: b.Crash, Tool: tool, Settings: b.Settings}
 }
 
-// RunID names the nth run of this batch, counting from 1. Numbers are never used
-// again, not even after an invalid run.
-func (b Batch) RunID(n int) string {
-	return fmt.Sprintf("%s-%04d", b.Name(), n)
+// Number is the n of a run of this batch. It's 7 for
+// aurora-default-failover-0007-k7q2m.
+func (b Batch) Number(id string) (n int, ours bool) {
+	rest, ours := strings.CutPrefix(id, b.Name()+"-")
+	digits, random, _ := strings.Cut(rest, "-")
+	n, err := strconv.Atoi(digits)
+	return n, ours && err == nil && random != ""
 }

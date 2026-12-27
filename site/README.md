@@ -14,7 +14,7 @@ faultline site --results DIR --log LOG --out DIR
 
 ```
 go run ./cmd/faultline run --setup undo --count 3 --out /tmp/try
-go run ./cmd/faultline site --results /tmp/try --log /tmp/try/logs/fake-undo-failover-0001.jsonl.gz --out /tmp/try/page
+go run ./cmd/faultline site --results /tmp/try --log /tmp/try/logs/*-0001-*.jsonl.gz --out /tmp/try/page
 open /tmp/try/page/index.html
 ```
 

@@ -17,10 +17,9 @@ import (
 	"github.com/chrisjacksonn/faultline/internal/fake"
 )
 
-// The guide says where to copy a session's runs to. A stack that's put up again
-// counts from 1, so with a forgotten --copy 2 its run has the same name as the
-// first one's. It must not take the first one's place on the laptop: here that
-// run got stuck, and the report would show one good crash and nothing else.
+// The guide says where to copy a session's runs to. A stack that's put up again counts
+// from 1, and its first run must not take the place of the one before it on the laptop.
+// Here that one got stuck, and the report would show one good crash and nothing else.
 func TestTheGuideKeepsSessionsApart(t *testing.T) {
 	t.Parallel()
 	guide, err := os.ReadFile("../docs/running-on-aws.md")
@@ -51,7 +50,7 @@ func TestTheGuideKeepsSessionsApart(t *testing.T) {
 			folders = append(folders, folder)
 		}
 		code, got, _ := cli(t.Context(), Parts{}, append([]string{"report"}, slices.Compact(folders)...)...)
-		if code == 0 && !strings.Contains(got, "-0001, stuck: ") {
+		if code != 0 || !strings.Contains(got, "0 lost in 1 crash |") || !strings.Contains(got, ", stuck: ") {
 			t.Errorf("both sessions went to %s. One of the two crashes got stuck, and the report says:\n%s", command[1], got)
 		}
 	})

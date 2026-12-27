@@ -53,7 +53,7 @@ Copy the logs and results to your laptop after every batch, and during long ones
 aws s3 sync s3://BUCKET/runs runs-from-aws/STACK/BUCKET
 ```
 
-A stack that's put up again has a new bucket, and numbers its runs from 1 again. The folder for each bucket keeps one session from replacing the logs of another. Add `--copy 2` to the new stack's batches, `--copy 3` the next time and so on, because `faultline report` refuses two runs with the same name.
+A stack that's put up again has a new bucket, and numbers its runs from 1 again. That's fine, because every name also ends in five random characters. The folder for each bucket shows which session a log is from, and `faultline report` takes them all together.
 
 - A new binary needs `make runner` and `terraform apply`. The next batch picks it up.
 - A change in `server/` replaces the server on the next apply, which ends whatever is running. A newer Amazon Linux image doesn't. The next batch gets the earlier runs back from the bucket and numbers its own after them.

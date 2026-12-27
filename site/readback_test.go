@@ -30,7 +30,11 @@ func crashPretend(t *testing.T, setup string) (out, log string) {
 			t.Fatal(errs.String())
 		}
 	})
-	return out, filepath.Join(out, "logs", "fake-"+setup+"-failover-0001.jsonl.gz")
+	logs, err := filepath.Glob(filepath.Join(out, "logs", "fake-"+setup+"-failover-0001-*.jsonl.gz"))
+	if err != nil || len(logs) != 1 {
+		t.Fatalf("want one log, got %v %v", logs, err)
+	}
+	return out, logs[0]
 }
 
 func TestPageAgreesWithAPretendCrash(t *testing.T) {

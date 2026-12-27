@@ -30,7 +30,7 @@ One JSON object per line, and the file may be compressed with gzip. `t` is the t
 | `beat` | The tool runs and has a network, 5 times a second | |
 | `end` | The run is over | `s`: `done`, `stuck` or `failed`, and `err` |
 
-Skip any other `e` and any other field. Numbers are digits only, and the rest is text. One writer's lines are in order, but lines from different writers may not be, so before and after always mean a lower or a higher `t`. The key in the database is `id/w/k`. The value is `id/w/k/n/c`, with its numbers written as in the log, and `c` is the CRC-32 of the text before `/c`, as 8 lower case hex digits.
+Skip any other `e` and any other field. Numbers are digits only, and the rest is text. One writer's lines are in order, but lines from different writers may not be, so before and after always mean a lower or a higher `t`. The key in the database is `id/w/k`, and no two runs have the same `id`. The value is `id/w/k/n/c`, with its numbers written as in the log, and `c` is the CRC-32 of the text before `/c`, as 8 lower case hex digits.
 
 Here is a run with one writer, without its `beat` lines and most of its first line:
 

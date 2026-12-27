@@ -152,9 +152,9 @@ func (c *campaign) crashes(ctx context.Context, b *batch) error {
 			return halt{err, newDeadline}
 		}
 		n := b.next
-		log := filepath.Join(b.logs, b.RunID(n)+".jsonl")
 		info := b.Run(n, version())
 		info.Client = b.client
+		log := filepath.Join(b.logs, info.ID+".jsonl")
 		injector := &sent{Injector: b.injector}
 		res, runErr := RunOnce(ctx, Job{
 			Run: info, Target: b.target, Injector: injector, Reachable: b.reachable,
@@ -164,7 +164,7 @@ func (c *campaign) crashes(ctx context.Context, b *batch) error {
 			// A log without a result can't be tried again under the same number.
 			// The next start of this batch judges it.
 			if _, err := os.Stat(log); err == nil {
-				return fmt.Errorf("%s left a log but no result: %w", b.RunID(n), runErr)
+				return fmt.Errorf("%s left a log but no result: %w", info.ID, runErr)
 			}
 			// Otherwise it never started, and the number is still free.
 			if errors.Is(runErr, core.ErrLimit) {
@@ -175,9 +175,9 @@ func (c *campaign) crashes(ctx context.Context, b *batch) error {
 			}
 			invalid++
 			if invalid == inARow {
-				return fmt.Errorf("%s couldn't start %d times in a row: %w", b.RunID(n), inARow, runErr)
+				return fmt.Errorf("%s couldn't start %d times in a row: %w", info.ID, inARow, runErr)
 			}
-			fmt.Fprintf(c.stdout, "%s didn't start, trying again: %v\n", b.RunID(n), hideSecrets(runErr, b.secrets))
+			fmt.Fprintf(c.stdout, "%s didn't start, trying again: %v\n", info.ID, hideSecrets(runErr, b.secrets))
 			if err := sleep(ctx, healthEvery); err != nil {
 				return err
 			}
@@ -186,12 +186,12 @@ func (c *campaign) crashes(ctx context.Context, b *batch) error {
 
 		// The result goes on disk before anything else happens.
 		if res.Run.ID == "" {
-			res.Run = b.Run(n, version())
+			res.Run = info
 		}
 		res.CostUSD = cost(res, time.Since(paid), injector.accepted)
 		paid, c.spent = time.Now(), c.spent+res.CostUSD
-		if err := save(filepath.Join(b.results, b.RunID(n)+".json"), res); err != nil {
-			return fmt.Errorf("saving the result of %s: %w", b.RunID(n), err)
+		if err := save(filepath.Join(b.results, info.ID+".json"), res); err != nil {
+			return fmt.Errorf("saving the result of %s: %w", info.ID, err)
 		}
 		b.add(n, res)
 		fmt.Fprintln(c.stdout, c.progress(b, res))
@@ -210,7 +210,7 @@ func (c *campaign) crashes(ctx context.Context, b *batch) error {
 			// The run's own reason says when the next crash is allowed.
 			return halt{fmt.Errorf("%w: %s", core.ErrLimit, res.Reason), nextDay}
 		case runErr != nil:
-			return fmt.Errorf("%s was saved, but then: %w", b.RunID(n), runErr)
+			return fmt.Errorf("%s was saved, but then: %w", info.ID, runErr)
 		case ctx.Err() != nil:
 			return ctx.Err()
 		}

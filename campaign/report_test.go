@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -19,6 +20,7 @@ const sec = int64(time.Second)
 func made(target, setup string, n int, outcome core.Outcome, down int64, lost int) core.Result {
 	b := core.Batch{Target: target, Setup: setup, Crash: core.Failover, Settings: core.Defaults()}
 	r := core.Result{Run: b.Run(n, "test"), Outcome: outcome}
+	r.Run.ID = fmt.Sprintf("%s-%04d", b.Name(), n)
 	switch outcome {
 	case core.Valid:
 		r.Confirmed, r.Keys = 100, 20

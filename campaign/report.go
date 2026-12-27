@@ -34,7 +34,7 @@ func report(_ context.Context, args []string, stdout io.Writer) error {
 		return err
 	}
 	writeReport(stdout, results)
-	return writeLeftLogs(stdout, f.Args(), results)
+	return writeLeftLogs(stdout, f.Args())
 }
 
 // readResults reads every result file under the folders. A file it can't read is
@@ -218,24 +218,48 @@ func mixedSettings(results []core.Result) bool {
 }
 
 // writeLeftLogs names the logs that have no result. The tool was killed during
-// such a run, and until the batch is started again the log is all there is.
-func writeLeftLogs(w io.Writer, dirs []string, results []core.Result) error {
-	judged := map[string]bool{}
-	for _, r := range results {
-		judged[r.Run.ID] = true
-	}
+// such a run, and until the batch is started again the log is all there is. A
+// folder given to report can hold several --out folders, so every logs folder
+// in it is looked at, next to its own results.
+func writeLeftLogs(w io.Writer, dirs []string) error {
 	var left []string
+	seen := map[string]bool{}
 	for _, dir := range dirs {
-		logs, err := os.ReadDir(filepath.Join(dir, "logs"))
-		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		dir, err := filepath.EvalSymlinks(dir)
+		if err != nil {
 			return err
 		}
-		for _, log := range logs {
-			id, isLog := strings.CutSuffix(strings.TrimSuffix(log.Name(), ".gz"), ".jsonl")
-			if isLog && !judged[id] {
-				judged[id] = true // a kill can leave it compressed and not
-				left = append(left, fmt.Sprintf("%s: no result, log %s", id, log.Name()))
+		err = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+			if err != nil || d.Name() != "logs" {
+				return err
 			}
+			logs, err := os.ReadDir(path) // which also works if logs is a link
+			if err != nil {
+				return err
+			}
+			for _, log := range logs {
+				id, isLog := strings.CutSuffix(strings.TrimSuffix(log.Name(), ".gz"), ".jsonl")
+				// A kill can leave a log both compressed and not.
+				if !isLog || seen[filepath.Join(path, id)] {
+					continue
+				}
+				seen[filepath.Join(path, id)] = true
+				// A run's result is filed under its ID without the number and what comes after it.
+				batch := id
+				for range 2 {
+					batch = batch[:max(strings.LastIndex(batch, "-"), 0)]
+				}
+				_, err := os.Stat(filepath.Join(filepath.Dir(path), "results", batch, id+".json"))
+				if errors.Is(err, fs.ErrNotExist) {
+					left = append(left, fmt.Sprintf("%s: no result, log %s", id, log.Name()))
+				} else if err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			return err
 		}
 	}
 	writeList(w, "Logs without a result", "The tool was killed during these runs, or is still in them, so they aren't counted above. Running the batch again keeps each as an invalid run.", left)

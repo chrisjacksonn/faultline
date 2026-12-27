@@ -20,7 +20,6 @@ func (p Parts) run(ctx context.Context, args []string, stdout io.Writer) error {
 	f.StringVar(&b.Target, "target", "fake", "which database")
 	f.StringVar(&b.Setup, "setup", "default", "which setup of it")
 	f.StringVar((*string)(&b.Crash), "crash", string(core.Failover), "how to crash it")
-	f.IntVar(&b.Copy, "copy", 0, "which one this is, if several with the same setup run side by side")
 	f.IntVar(&b.Count, "count", 1, "how many crashes")
 	plan := f.String("plan", "", "a JSON file with several batches, instead of the flags for one")
 	from := f.String("config", "", "how to reach the database: a JSON file, or ssm: and an encrypted parameter")
@@ -42,7 +41,7 @@ func (p Parts) run(ctx context.Context, args []string, stdout io.Writer) error {
 		// A flag that the plan overrules would look like it worked.
 		var also []string
 		f.Visit(func(used *flag.Flag) {
-			if slices.Contains([]string{"target", "setup", "crash", "copy", "count"}, used.Name) {
+			if slices.Contains([]string{"target", "setup", "crash", "count"}, used.Name) {
 				also = append(also, "--"+used.Name)
 			}
 		})

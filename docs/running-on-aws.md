@@ -164,11 +164,6 @@ aws ssm send-command --instance-ids "$server" --document-name AWS-RunShellScript
 `--max-usd` stops when the estimated cost of these crashes passes that many dollars. It
 works from list prices and only counts what this stack cost while it was crashing.
 
-**A stack that's put up a second time** starts counting at 1 again, and a report refuses
-two runs with the same name. So add `--copy 2` the second time (`copy: 2` in a plan),
-`--copy 3` the third time and so on. Two clusters with the same setup also need
-different numbers.
-
 ## 4. Copy the results, often
 
 The runner puts every finished log in the stack's bucket within a minute. The bucket
@@ -180,8 +175,9 @@ bin/faultline check runs-from-aws/$stack/$bucket/*/logs/*.jsonl.gz
 bin/faultline report runs-from-aws/$stack
 ```
 
-A stack that's put up again has a new bucket. So every session keeps a folder of its
-own, none can replace the logs of another, and `report` takes them all together.
+A stack that's put up again has a new bucket and counts its runs from 1 again. Their names
+still differ, because each one ends in five random characters. So every session keeps a
+folder of its own, and `report` takes them all together.
 
 `check` works out every number again from the raw log. git ignores `runs-from-aws`:
 the logs hold no addresses, but the settings saved in the next step do.

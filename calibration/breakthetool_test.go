@@ -34,8 +34,6 @@ var moments = []struct{ name, line string }{
 	{"while reading back", `"e":"read"`},
 }
 
-const firstRun = "fake-default-failover-0001"
-
 // command is the real faultline command running as its own process.
 type command struct {
 	*exec.Cmd
@@ -65,11 +63,11 @@ func start(t *testing.T, binary, out string) *command {
 
 // waitFor returns as soon as the file holds the text. The command must still be
 // running then, or there's nothing left to break.
-func (c *command) waitFor(t *testing.T, file, text string) {
+func (c *command) waitFor(t *testing.T, file func() string, text string) {
 	t.Helper()
 	deadline := time.After(time.Minute)
 	there := func() bool {
-		b, _ := os.ReadFile(file)
+		b, _ := os.ReadFile(file())
 		return bytes.Contains(b, []byte(text))
 	}
 	for !there() {
@@ -79,9 +77,9 @@ func (c *command) waitFor(t *testing.T, file, text string) {
 			if there() {
 				return
 			}
-			t.Fatalf("the command ended before %s showed up in %s:\n%s", text, filepath.Base(file), c.output.String())
+			t.Fatalf("the command ended before %s showed up in %s:\n%s", text, filepath.Base(file()), c.output.String())
 		case <-deadline:
-			t.Fatalf("no %s in %s after a minute", text, filepath.Base(file))
+			t.Fatalf("no %s in %s after a minute", text, filepath.Base(file()))
 		case <-time.After(5 * time.Millisecond):
 		}
 	}
@@ -97,10 +95,22 @@ func (c *command) finish(t *testing.T) {
 	}
 }
 
-func (c *command) log() string { return filepath.Join(c.out, "logs", firstRun+".jsonl") }
+// log and result are the files of the first run. The end of its name is random, so
+// they have to be looked for, and there's none before the run starts.
+func (c *command) log() string {
+	for _, end := range []string{".jsonl", ".jsonl.gz"} {
+		if found, _ := filepath.Glob(filepath.Join(c.out, "logs", "*-0001-*"+end)); found != nil {
+			return strings.TrimSuffix(found[0], ".gz")
+		}
+	}
+	return "the log"
+}
 
 func (c *command) result() string {
-	return filepath.Join(c.out, "results", "fake-default-failover", firstRun+".json")
+	if found, _ := filepath.Glob(filepath.Join(c.out, "results", "*", "*-0001-*.json")); found != nil {
+		return found[0]
+	}
+	return "the result"
 }
 
 // noAnswer fails the test if a broken run claims to know anything about the
@@ -212,7 +222,7 @@ func stoppedShort(t *testing.T, res core.Result) {
 // log stops in the middle.
 func killed(t *testing.T, binary, line string) {
 	c := start(t, binary, t.TempDir())
-	c.waitFor(t, c.log(), line)
+	c.waitFor(t, c.log, line)
 	if err := c.Process.Kill(); err != nil {
 		t.Fatal(err)
 	}
@@ -229,7 +239,7 @@ func killed(t *testing.T, binary, line string) {
 // save it.
 func asked(t *testing.T, binary, line string) {
 	c := start(t, binary, t.TempDir())
-	c.waitFor(t, c.log(), line)
+	c.waitFor(t, c.log, line)
 	if err := c.Process.Signal(syscall.SIGTERM); err != nil {
 		t.Fatal(err)
 	}
@@ -242,7 +252,7 @@ func asked(t *testing.T, binary, line string) {
 // machine would, and lets it go on.
 func (c *command) freeze(t *testing.T, line string, d time.Duration) {
 	t.Helper()
-	c.waitFor(t, c.log(), line)
+	c.waitFor(t, c.log, line)
 	if err := c.Process.Signal(syscall.SIGSTOP); err != nil {
 		t.Fatal(err)
 	}
@@ -257,7 +267,7 @@ func frozenTooLong(t *testing.T, binary, line string) {
 	c.freeze(t, line, 1500*time.Millisecond)
 	// The command goes on to another run, because this one doesn't count, so
 	// there's no need to wait for it to end.
-	c.waitFor(t, c.result(), `"outcome"`)
+	c.waitFor(t, c.result, `"outcome"`)
 	res := readResultFile(t, c.result())
 	// A write that was waiting during the freeze can time out, and before the crash
 	// that alone ends the run. The freeze is still the reason that gets reported.
@@ -269,7 +279,7 @@ func frozenTooLong(t *testing.T, binary, line string) {
 func frozenBriefly(t *testing.T, binary string) {
 	c := start(t, binary, t.TempDir())
 	c.freeze(t, `"e":"crash"`, 400*time.Millisecond)
-	c.waitFor(t, c.result(), `"outcome"`)
+	c.waitFor(t, c.result, `"outcome"`)
 	res := readResultFile(t, c.result())
 	if res.Outcome != core.Valid || res.Judged.Lost != 0 {
 		t.Fatalf("the run is %q (%s) with %+v", res.Outcome, res.Reason, res.Judged)
@@ -340,7 +350,7 @@ func fullDisk(t *testing.T, binary string) {
 		t.Fatal(err)
 	}
 	again := start(t, binary, c.out)
-	again.waitFor(t, again.result(), `"outcome"`)
+	again.waitFor(t, again.result, `"outcome"`)
 	res = readResultFile(t, again.result())
 	noAnswer(t, res)
 	stoppedShort(t, res)
