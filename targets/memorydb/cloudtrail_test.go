@@ -11,6 +11,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/cloudtrail"
 	"github.com/aws/aws-sdk-go-v2/service/cloudtrail/types"
+
+	"github.com/chrisjacksonn/faultline/internal/awscall"
 )
 
 // fakeTrail pretends to be CloudTrail, handing out one event a page.
@@ -57,7 +59,7 @@ func TestFailoversSince(t *testing.T) {
 		called(now.Add(-time.Hour), "another.amazonaws.com", `{}`),
 		called(now.Add(-time.Minute), memorydb, `not JSON`),
 	}}
-	got, err := failoversSince(t.Context(), trail, now.Add(-24*time.Hour))
+	got, err := awscall.Since(t.Context(), trail, memorydb, "FailoverShard", now.Add(-24*time.Hour))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,7 +67,7 @@ func TestFailoversSince(t *testing.T) {
 		t.Errorf("found %v, want %v", got, want)
 	}
 	trail.fail = errors.New("throttled")
-	if _, err := failoversSince(t.Context(), trail, now); !errors.Is(err, trail.fail) {
+	if _, err := awscall.Since(t.Context(), trail, memorydb, "FailoverShard", now); !errors.Is(err, trail.fail) {
 		t.Errorf("a failed lookup: %v", err)
 	}
 }

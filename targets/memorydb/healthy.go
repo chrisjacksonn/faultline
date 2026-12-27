@@ -7,6 +7,8 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/memorydb/types"
+
+	"github.com/chrisjacksonn/faultline/internal/redispair"
 )
 
 // Healthy asks AWS whether anything is still changing, then the nodes themselves,
@@ -31,6 +33,10 @@ func (t *Target) Healthy(ctx context.Context) error {
 	// can only save a run that would turn out invalid.
 	if events, _ := t.events(ctx, time.Now().Add(-time.Minute)); len(events) > 0 {
 		return fmt.Errorf("less than a minute ago AWS logged %q", events[len(events)-1])
+	}
+	events, _ := t.events(ctx, time.Now().Add(-redispair.ReplaceWait))
+	if last := redispair.Replacing(events); last != "" {
+		return fmt.Errorf("AWS isn't done with a node, the last it logged is %q", last)
 	}
 	return nil
 }

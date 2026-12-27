@@ -3,6 +3,7 @@ package memorydb
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -51,6 +52,11 @@ func (t *Target) cloudInfo(cluster types.Cluster) (core.Info, error) {
 	if !ok {
 		return core.Info{}, fmt.Errorf("no price for %q", size)
 	}
+	var zones []string
+	for _, n := range cluster.Shards[0].Nodes {
+		zones = append(zones, aws.ToString(n.AvailabilityZone))
+	}
+	slices.Sort(zones) // the primary may be listed first, and it moves
 	return core.Info{
 		Engine: strings.ToLower(aws.ToString(cluster.Engine)) + " " + aws.ToString(cluster.EnginePatchVersion),
 		Size:   fmt.Sprintf("%d x %s", nodes, size),
@@ -70,6 +76,7 @@ func (t *Target) cloudInfo(cluster types.Cluster) (core.Info, error) {
 			"snapshot_retention_limit":   strconv.Itoa(int(aws.ToInt32(cluster.SnapshotRetentionLimit))),
 			"auto_minor_version_upgrade": strconv.FormatBool(aws.ToBool(cluster.AutoMinorVersionUpgrade)),
 			"tls":                        strconv.FormatBool(aws.ToBool(cluster.TLSEnabled)),
+			"zones":                      strings.Join(zones, ", "),
 		},
 	}, nil
 }

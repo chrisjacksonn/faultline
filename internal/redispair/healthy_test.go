@@ -42,6 +42,26 @@ func TestHealthyNeedsAReplicaWithTheData(t *testing.T) {
 	})
 }
 
+// Some of these wordings are ElastiCache's and some are MemoryDB's.
+func TestReplacing(t *testing.T) {
+	for _, c := range []struct {
+		logged []string
+		want   string
+	}{
+		{nil, ""},
+		{[]string{"Failover from master node a to replica node b completed"}, "Failover from master node a to replica node b completed"},
+		{[]string{"Failover to replica node two completed", "Recovering nodes one"}, "Recovering nodes one"},
+		{[]string{"Recovering cache nodes 0001"}, "Recovering cache nodes 0001"},
+		{[]string{"Recovering cache nodes 0001", "Finished recovery for cache nodes 0001"}, ""},
+		{[]string{"Finished recovery for nodes one", "FailoverShard API called for shard 0001", "Recovering nodes two"}, "Recovering nodes two"},
+		{[]string{"Recovering nodes one", "Finished recovery for nodes one", "FailoverShard API called for shard 0001"}, ""},
+	} {
+		if got := Replacing(c.logged); got != c.want {
+			t.Errorf("after %q it says %q, want %q", c.logged, got, c.want)
+		}
+	}
+}
+
 // A cache that's full throws keys away under every other policy, and that looks
 // exactly like losing them. The replica counts too, because it's the next primary.
 func TestSetUpRefusesANodeThatEvicts(t *testing.T) {

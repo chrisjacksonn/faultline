@@ -3,9 +3,14 @@ package elasticache
 import (
 	"context"
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/service/elasticache/types"
+
 	"github.com/chrisjacksonn/faultline/internal/core"
+	"github.com/chrisjacksonn/faultline/internal/redispair"
 )
 
 // SetUp checks that the setup is what it says before the pair is emptied.
@@ -45,8 +50,15 @@ func (t *Target) Healthy(ctx context.Context) error {
 	}
 	// The same for a failover, which takes AWS about 20 seconds. If AWS doesn't answer,
 	// go on: this can only save a run that would turn out invalid.
-	if said := t.events(ctx, time.Now().Add(-time.Minute)); len(said) > 0 {
+	if said := t.failovers(ctx, time.Now().Add(-time.Minute)); len(said) > 0 {
 		return fmt.Errorf("less than a minute ago AWS logged %q", said[len(said)-1])
+	}
+	// Only a node's own events show whether AWS is done replacing it.
+	for _, n := range g.nodes {
+		said := t.events(ctx, types.SourceTypeCacheCluster, n.Name, time.Now().Add(-redispair.ReplaceWait))
+		if last := redispair.Replacing(said); last != "" {
+			return fmt.Errorf("AWS isn't done with node %s, the last it logged is %q", n.Name, last)
+		}
 	}
 	return nil
 }
@@ -74,6 +86,9 @@ func (t *Target) Describe(ctx context.Context) (core.Info, error) {
 	out.Size = fmt.Sprintf("2 x %s", g.nodeType)
 	out.Promise = promises[g.durability]
 	out.Finds = "asks every node for its role"
+	zones := []string{g.nodes[0].Zone, g.nodes[1].Zone}
+	slices.Sort(zones) // the two take turns at being listed first
+	out.Settings["zones"] = strings.Join(zones, ", ")
 	out.Settings["durability"] = g.durability
 	out.Settings["multi_az"] = g.multiAZ
 	out.Settings["automatic_failover"] = g.failover

@@ -17,9 +17,14 @@ import (
 	"github.com/chrisjacksonn/faultline/internal/redispair"
 )
 
-// FIS allows this many replication groups to be hit in a day, for the account
-// and region.
-const powerCutsADay = 20
+const (
+	// FIS allows this many replication groups to be hit in a day, for the account
+	// and region.
+	powerCutsADay = 20
+	// Sometimes FIS won't take a cluster that AWS lists as available, so ask again.
+	powerCutTries = 3
+	triesApart    = 30 * time.Second
+)
 
 // powercut takes the power away from the zone that the primary is in.
 type powercut struct {
@@ -27,8 +32,9 @@ type powercut struct {
 	count    *limit.File
 	old      redispair.Node
 	template string
-	id       string // of the experiment, empty if the answer to the start got lost
 	fired    time.Time
+	tries    int
+	id       string // of the last try's experiment, empty if AWS's answer got lost
 }
 
 func newPowercut(t *Target) *powercut {
@@ -52,19 +58,9 @@ func (p *powercut) Prepare(ctx context.Context) error {
 	}
 	// The primary moves after every crash, and there is one template for each
 	// zone, so pick the one for where it is now.
-	g, err := readGroup(ctx, p.t.aws.cache, p.t.cfg.IDs["group"])
-	if err != nil {
-		return err
-	}
-	var zone string
-	for _, n := range g.nodes {
-		if n.Name == p.old.Name {
-			zone = n.Zone
-		}
-	}
-	p.template, p.id = p.t.cfg.IDs["template-"+zone], ""
+	p.template = p.t.cfg.IDs["template-"+p.old.Zone]
 	if p.template == "" {
-		return fmt.Errorf("there's no FIS template for zone %q, where the primary is", zone)
+		return fmt.Errorf("there's no FIS template for zone %q, where the primary is", p.old.Zone)
 	}
 	return nil
 }
@@ -125,8 +121,15 @@ func experimentsSince(ctx context.Context, api fisAPI, since time.Time) ([]time.
 }
 
 func (p *powercut) Fire(ctx context.Context) error {
-	p.fired = time.Now()
-	if err := p.count.Use(p.fired); err != nil {
+	p.fired, p.tries = time.Now(), 0
+	return p.start(ctx)
+}
+
+// start asks FIS to cut the power, after counting it.
+func (p *powercut) start(ctx context.Context) error {
+	now := time.Now()
+	p.tries, p.id = p.tries+1, ""
+	if err := p.count.Use(now); err != nil {
 		return err
 	}
 	out, err := p.t.aws.fis.StartExperiment(ctx, &fis.StartExperimentInput{ExperimentTemplateId: &p.template},
@@ -137,7 +140,7 @@ func (p *powercut) Fire(ctx context.Context) error {
 	if err = awscall.Refused(err); err == nil {
 		return nil
 	}
-	_ = p.count.GiveBack(p.fired) // as for a failover
+	_ = p.count.GiveBack(now) // as for a failover
 	var tooMany *types.ServiceQuotaExceededException
 	if errors.As(err, &tooMany) {
 		return fmt.Errorf("%w: %w", core.ErrLimit, err)
@@ -147,7 +150,7 @@ func (p *powercut) Fire(ctx context.Context) error {
 
 // Proof waits for the other node to take over. What the experiment says about
 // itself proves nothing, because the power goes some time after it starts, and
-// an experiment that finds nothing to hit still completes.
+// an experiment that only hits the replica completes too.
 func (p *powercut) Proof(ctx context.Context) (string, error) {
 	// The power takes most of a minute to go. If the other node is already the
 	// primary, it took over for some other reason and the cut will miss it.
@@ -164,8 +167,12 @@ func (p *powercut) Proof(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("the primary moved from node %s to node %s while the FIS experiment was still %s",
 			p.old.Name, now.Name, s.Status)
 	}
-	return fmt.Sprintf("the power was cut in zone %s, and the primary moved from node %s to node %s%s",
-		p.old.Zone, p.old.Name, now.Name, p.t.evidence(ctx, p.fired)), nil
+	try := ""
+	if p.tries > 1 {
+		try = fmt.Sprintf(" on try %d, because FIS hadn't taken the cluster as its target before", p.tries)
+	}
+	return fmt.Sprintf("the power was cut in zone %s%s, and the primary moved from node %s to node %s%s",
+		p.old.Zone, try, p.old.Name, now.Name, p.t.evidence(ctx, p.fired)), nil
 }
 
 // state returns what FIS says about the experiment, or nil if there's no finding
@@ -183,7 +190,8 @@ func (p *powercut) state(ctx context.Context) *types.ExperimentState {
 	return out.Experiment.State
 }
 
-// failed returns an error if the experiment ended without doing its job.
+// failed returns an error if the experiment ended without doing its job and there's no
+// point in asking for another one.
 func (p *powercut) failed(ctx context.Context) error {
 	state := p.state(ctx)
 	if state == nil {
@@ -199,6 +207,16 @@ func (p *powercut) failed(ctx context.Context) error {
 	}
 	if code == "QuotaExceededFailure" {
 		return fmt.Errorf("%w: FIS turned the experiment down", core.ErrLimit)
+	}
+	// AWS says this when it finds no target, also at the start of the cut itself. So
+	// nothing was cut, and trying again can't crash the cluster twice.
+	if code == "InvalidTarget" && p.tries < powerCutTries {
+		if err := core.Sleep(ctx, triesApart); err != nil {
+			return err
+		}
+		ctx, cancel := context.WithTimeout(ctx, triesApart)
+		defer cancel()
+		return p.start(ctx)
 	}
 	return fmt.Errorf("the FIS experiment %s without the primary moving: %s", state.Status, code)
 }

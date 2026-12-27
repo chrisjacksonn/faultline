@@ -34,10 +34,11 @@ run "only_our_own_clusters" {
   command = apply
 
   assert {
-    condition = [for s in jsondecode(aws_iam_role_policy.fis.policy).Statement : s.Resource if s.Action != "tag:GetResources"] == [
-      [for g in aws_elasticache_replication_group.this : g.arn],
-    ]
-    error_message = "The role that cuts the power may only touch this stack's clusters."
+    condition = { for s in jsondecode(aws_iam_role_policy.fis.policy).Statement : join(" ", flatten([s.Action])) => flatten([s.Resource]) } == {
+      "elasticache:InterruptClusterAzPower"                    = [for g in aws_elasticache_replication_group.this : g.arn]
+      "elasticache:DescribeReplicationGroups tag:GetResources" = ["*"]
+    }
+    error_message = "The role that cuts the power may only touch this stack's clusters, and has to be able to look at all of them to find the right one."
   }
 
   assert {

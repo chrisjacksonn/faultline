@@ -3,9 +3,11 @@ package elasticache
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -24,6 +26,7 @@ import (
 	smithyhttp "github.com/aws/smithy-go/transport/http"
 
 	"github.com/chrisjacksonn/faultline/internal/core"
+	"github.com/chrisjacksonn/faultline/internal/limit"
 	"github.com/chrisjacksonn/faultline/internal/redispair"
 )
 
@@ -42,11 +45,14 @@ type pretend struct {
 	ignore     bool  // accept the failover and never do it
 	experiment fistypes.ExperimentStatus
 	code       string // why the experiment failed
+	invalid    int    // how many experiments FIS starts before it takes the group as its target
+	unsure     bool   // from the second experiment on, the answer to its start gets lost
 	trail      []trailtypes.Event
 	earlier    []fistypes.ExperimentSummary
 	events     []types.Event
 
 	fired    int
+	refused  time.Time // when FIS says that the last invalid target was one
 	template string
 	attempts int // how many tries the SDK was told to make
 }
@@ -131,20 +137,29 @@ func (p *pretend) DescribeEvents(_ context.Context, in *ec.DescribeEventsInput, 
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	out := &ec.DescribeEventsOutput{}
-	for _, e := range p.events {
-		if !e.Date.Before(*in.StartTime) {
+	// The newest comes first, as in the example in AWS's documentation.
+	for _, e := range slices.Backward(p.events) {
+		if e.SourceType == in.SourceType && *e.SourceIdentifier == *in.SourceIdentifier && !e.Date.Before(*in.StartTime) {
 			out.Events = append(out.Events, e)
 		}
 	}
 	return out, nil
 }
 
-// log adds what AWS writes about the group.
+// log adds what AWS writes about the group, and logNode what it writes about a node.
 func (p *pretend) log(messages ...string) {
+	p.write(types.SourceTypeReplicationGroup, "g", messages...)
+}
+
+func (p *pretend) logNode(name, message string) {
+	p.write(types.SourceTypeCacheCluster, name, message)
+}
+
+func (p *pretend) write(source types.SourceType, name string, messages ...string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	for _, m := range messages {
-		p.events = append(p.events, types.Event{Date: aws.Time(time.Now()), Message: &m})
+		p.events = append(p.events, types.Event{Date: aws.Time(time.Now()), Message: &m, SourceType: source, SourceIdentifier: &name})
 	}
 }
 
@@ -177,6 +192,10 @@ func (p *pretend) StartExperiment(_ context.Context, in *fis.StartExperimentInpu
 	if p.fireErr != nil {
 		return nil, p.fireErr
 	}
+	if p.fired <= p.invalid {
+		p.refused = time.Now().Add(17 * time.Second) // the longest that somebody else measured
+		return &fis.StartExperimentOutput{Experiment: &fistypes.Experiment{Id: aws.String("invalid")}}, nil
+	}
 	time.AfterFunc(takesOver, func() {
 		p.mu.Lock()
 		hit := p.experiment == fistypes.ExperimentStatusRunning && p.template == "cut-"+p.zone[p.primary]
@@ -185,15 +204,22 @@ func (p *pretend) StartExperiment(_ context.Context, in *fis.StartExperimentInpu
 			p.promote()
 		}
 	})
+	if p.unsure && p.fired > 1 {
+		return nil, context.DeadlineExceeded
+	}
 	return &fis.StartExperimentOutput{Experiment: &fistypes.Experiment{Id: aws.String("e1")}}, nil
 }
 
-func (p *pretend) GetExperiment(context.Context, *fis.GetExperimentInput, ...func(*fis.Options)) (*fis.GetExperimentOutput, error) {
+func (p *pretend) GetExperiment(_ context.Context, in *fis.GetExperimentInput, _ ...func(*fis.Options)) (*fis.GetExperimentOutput, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	status, code := p.experiment, p.code
+	if *in.Id == "invalid" && time.Now().After(p.refused) {
+		status, code = fistypes.ExperimentStatusFailed, "InvalidTarget"
+	}
 	return &fis.GetExperimentOutput{Experiment: &fistypes.Experiment{State: &fistypes.ExperimentState{
-		Status: p.experiment,
-		Error:  &fistypes.ExperimentError{Code: &p.code, AccountId: aws.String("123456789012")},
+		Status: status,
+		Error:  &fistypes.ExperimentError{Code: &code, AccountId: aws.String("123456789012")},
 	}}}, nil
 }
 
@@ -224,7 +250,7 @@ func answered(status int, err error) error {
 	return &smithyhttp.ResponseError{Response: &smithyhttp.Response{Response: &http.Response{StatusCode: status}}, Err: err}
 }
 
-// crash does what the run does with an injector, and gives the proof 15 minutes.
+// crashOnce does what the run does with an injector, and gives the proof 15 minutes.
 func crashOnce(t *testing.T, in core.Injector, between ...func()) (string, error) {
 	t.Helper()
 	if err := in.Prepare(t.Context()); err != nil {
@@ -403,6 +429,51 @@ func TestExperimentThatFails(t *testing.T) {
 	}
 }
 
+// FIS can call a cluster an invalid target although AWS lists it as available. Nothing
+// was cut then, so the tool asks again, but not for ever, and every try counts. If the
+// answer to the second try gets lost, it may have worked, so there's no third.
+func TestPowerCutThatFISWontTakeAtFirst(t *testing.T) {
+	for name, c := range map[string]struct {
+		invalid int
+		unsure  bool
+		sent    int
+		says    string
+	}{
+		"once":                        {1, false, 2, "on try 2,"},
+		"twice":                       {2, false, 3, "on try 3,"},
+		"always":                      {9, false, 3, "InvalidTarget"},
+		"once, and an answer is lost": {1, true, 2, "on try 2,"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				p, dir := newPretend(), t.TempDir()
+				p.invalid, p.unsure = c.invalid, c.unsure
+				_, injectors := p.target(t, dir)
+				start := time.Now()
+				note, err := crashOnce(t, injectors[core.PowerCut])
+				if got := fmt.Sprint(note, err); !strings.Contains(got, c.says) || (err == nil) != (c.invalid < powerCutTries) {
+					t.Errorf("got %q, %v, want %q", note, err, c.says)
+				}
+				if p.fired != c.sent {
+					t.Errorf("%d power cuts were asked for, want %d", p.fired, c.sent)
+				}
+				if took := time.Since(start); took > 3*time.Minute {
+					t.Errorf("it took %s", took)
+				}
+				count := limit.New(dir, "elasticache-power-cut-nowhere-1", powerCutsADay)
+				for left := powerCutsADay - c.sent; left > 0; left-- {
+					if err := count.Use(time.Now()); err != nil {
+						t.Fatalf("%d were asked for, and %d too many were counted: %v", c.sent, left, err)
+					}
+				}
+				if err := count.Check(time.Now()); err == nil {
+					t.Error("not every try was counted")
+				}
+			})
+		})
+	}
+}
+
 func TestAnswersToTheCrashCommand(t *testing.T) {
 	for name, c := range map[string]struct {
 		crash core.CrashType
@@ -479,7 +550,7 @@ func TestFailoverLimit(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		p := newPretend()
 		event := func(ago time.Duration, detail string) trailtypes.Event {
-			return trailtypes.Event{EventTime: aws.Time(time.Now().Add(-ago)), CloudTrailEvent: &detail}
+			return trailtypes.Event{EventSource: aws.String("elasticache.amazonaws.com"), EventTime: aws.Time(time.Now().Add(-ago)), CloudTrailEvent: &detail}
 		}
 		for i := range 14 {
 			p.trail = append(p.trail, event(time.Duration(i+1)*time.Hour, `{}`))
@@ -725,6 +796,40 @@ func TestHealthyWaitsForAFailoverThatIsStillComing(t *testing.T) {
 			t.Errorf("a minute later: %v", err)
 		}
 	})
+}
+
+// AWS replaces the old primary after a failover, and the next one should wait for that.
+// The node answers as a good replica before then, and AWS calls it available all the
+// time. Only the events about the node itself say when it's done, and the one that does
+// can go missing.
+func TestHealthyWaitsUntilAWSIsDoneWithTheOldPrimary(t *testing.T) {
+	for _, saysSo := range []bool{true, false} {
+		synctest.Test(t, func(t *testing.T) {
+			p := newPretend()
+			_, target, injectors := askStrict(t, p)
+			if _, err := crashOnce(t, injectors[core.Failover]); err != nil {
+				t.Fatal(err)
+			}
+			p.logNode("a", "Failover from master node a to replica node b completed")
+			for _, next := range []string{"Recovering cache nodes 0001", ""} {
+				time.Sleep(4 * time.Minute)
+				if err := target.Healthy(t.Context()); err == nil || !strings.Contains(err.Error(), "node a") {
+					t.Errorf("AWS is still replacing the old primary: %v", err)
+				}
+				if next != "" {
+					p.logNode("a", next)
+				}
+			}
+			if saysSo {
+				p.logNode("a", "Finished recovery for cache nodes 0001")
+			} else {
+				time.Sleep(12 * time.Minute)
+			}
+			if err := target.Healthy(t.Context()); err != nil {
+				t.Errorf("AWS said that it's done: %v. Healthy says %v", saysSo, err)
+			}
+		})
+	}
 }
 
 // The power goes most of a minute after FIS is asked, and until the experiment is

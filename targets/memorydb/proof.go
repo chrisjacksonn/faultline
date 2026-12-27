@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/chrisjacksonn/faultline/internal/core"
 )
 
 const (
@@ -24,7 +26,7 @@ func (f *failover) Proof(ctx context.Context) (string, error) {
 		if err == nil {
 			return fmt.Sprintf("the primary moved from %s to %s, and %s", f.old.Name, now.Name, f.logged(ctx)), nil
 		}
-		if ended := sleep(ctx, proofPause); ended != nil {
+		if ended := core.Sleep(ctx, proofPause); ended != nil {
 			return "", fmt.Errorf("nobody took over from %s: %w: %w", f.old.Name, ended, err)
 		}
 	}
@@ -46,7 +48,7 @@ func (f *failover) logged(ctx context.Context) string {
 				return note
 			}
 		}
-		if sleep(ctx, eventPause) != nil {
+		if core.Sleep(ctx, eventPause) != nil {
 			return note
 		}
 	}
@@ -56,15 +58,4 @@ func (f *failover) logged(ctx context.Context) string {
 // completed" and "Failover from primary node y to replica node x completed".
 func completed(event string) bool {
 	return strings.HasPrefix(event, "Failover ") && strings.Contains(event, "completed")
-}
-
-func sleep(ctx context.Context, d time.Duration) error {
-	t := time.NewTimer(d)
-	defer t.Stop()
-	select {
-	case <-t.C:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
 }

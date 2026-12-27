@@ -4,7 +4,7 @@ terraform {
   required_providers {
     aws = {
       source  = "hashicorp/aws"
-      version = ">= 6.60, < 7.0" # 6.60 added durability
+      version = ">= 6.60, < 7.0" # 6.51 added durability
     }
   }
 }

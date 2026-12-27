@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -46,7 +47,6 @@ func nodesOf(cluster types.Cluster) []redispair.Node {
 		if e := n.Endpoint; e != nil {
 			nodes = append(nodes, redispair.Node{
 				Name: aws.ToString(n.Name),
-				Zone: aws.ToString(n.AvailabilityZone),
 				Addr: net.JoinHostPort(aws.ToString(e.Address), strconv.Itoa(int(e.Port))),
 			})
 		}
@@ -58,8 +58,8 @@ func nodesOf(cluster types.Cluster) []redispair.Node {
 // has no limit of its own.
 const askTimeout = 10 * time.Second
 
-// events returns what AWS has logged about failovers and recoveries since then.
-// They can be late or go missing, so nothing is ever proven with them.
+// events returns what AWS has logged about failovers and recoveries since then, the
+// oldest first. They can be late or go missing, so nothing is ever proven with them.
 func (t *Target) events(ctx context.Context, since time.Time) ([]string, error) {
 	ctx, cancel := context.WithTimeout(ctx, askTimeout)
 	defer cancel()
@@ -71,6 +71,7 @@ func (t *Target) events(ctx context.Context, since time.Time) ([]string, error) 
 	if err != nil {
 		return nil, err
 	}
+	slices.SortStableFunc(out.Events, func(a, b types.Event) int { return aws.ToTime(a.Date).Compare(aws.ToTime(b.Date)) })
 	var found []string
 	for _, e := range out.Events {
 		m := aws.ToString(e.Message)

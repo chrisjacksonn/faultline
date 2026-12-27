@@ -72,9 +72,11 @@ func (s *strict) DescribeEvents(ctx context.Context, in *ec.DescribeEventsInput,
 	if err := s.silent(ctx); err != nil {
 		return nil, err
 	}
-	s.is("the group to get events of", in.SourceIdentifier, "g")
-	if in.SourceType != types.SourceTypeReplicationGroup || in.StartTime == nil || time.Since(*in.StartTime) > time.Hour {
-		s.t.Errorf("it asked for %s events since %v", in.SourceType, in.StartTime)
+	about := aws.ToString(in.SourceIdentifier)
+	ours := in.SourceType == types.SourceTypeReplicationGroup && about == "g" ||
+		in.SourceType == types.SourceTypeCacheCluster && (about == "a" || about == "b")
+	if !ours || in.StartTime == nil || time.Since(*in.StartTime) > time.Hour {
+		s.t.Errorf("it asked for the events of %s %q since %v", in.SourceType, about, in.StartTime)
 	}
 	return s.pretend.DescribeEvents(ctx, in, o...)
 }
@@ -139,7 +141,7 @@ func TestANewServerFindsOutWhatWasUsed(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		p := newPretend()
 		add := func(name string, ago time.Duration) {
-			p.trail = append(p.trail, trailtypes.Event{EventName: &name, EventTime: aws.Time(time.Now().Add(-ago))})
+			p.trail = append(p.trail, trailtypes.Event{EventName: &name, EventSource: aws.String("elasticache.amazonaws.com"), EventTime: aws.Time(time.Now().Add(-ago))})
 		}
 		for i := range failoversADay {
 			add("TestFailover", 23*time.Hour-time.Duration(i)*time.Hour)

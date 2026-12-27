@@ -301,7 +301,7 @@ func TestSetUpAndDescribe(t *testing.T) {
 	if !ok || !strings.Contains(version, "valkey_version:"+number) {
 		t.Errorf("engine is %q", info.Engine)
 	}
-	want := map[string]string{"maxmemory_policy": "noeviction", "durability": "disabled", "multi_az": "enabled", "automatic_failover": "enabled", "tls": "false"}
+	want := map[string]string{"maxmemory_policy": "noeviction", "durability": "disabled", "multi_az": "enabled", "automatic_failover": "enabled", "tls": "false", "zones": "zone-1, zone-2"}
 	if !maps.Equal(info.Settings, want) {
 		t.Errorf("settings are %v", info.Settings)
 	}

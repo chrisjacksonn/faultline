@@ -3,6 +3,7 @@ package elasticache
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -10,6 +11,7 @@ import (
 	ec "github.com/aws/aws-sdk-go-v2/service/elasticache"
 	"github.com/aws/aws-sdk-go-v2/service/elasticache/types"
 
+	"github.com/chrisjacksonn/faultline/internal/core"
 	"github.com/chrisjacksonn/faultline/internal/redispair"
 )
 
@@ -35,32 +37,35 @@ func (t *Target) waitForPromotion(ctx context.Context, old redispair.Node, gaveU
 				return redispair.Node{}, err
 			}
 		}
-		select {
-		case <-ctx.Done():
-			return redispair.Node{}, fmt.Errorf("nobody took over from node %s: %w: %w", old.Name, ctx.Err(), err)
-		case <-time.After(proofPause):
+		if ended := core.Sleep(ctx, proofPause); ended != nil {
+			return redispair.Node{}, fmt.Errorf("nobody took over from node %s: %w: %w", old.Name, ended, err)
 		}
 	}
 }
 
-// events returns what AWS has written about failovers of this group since then.
-// They can be late or go missing, so nothing is ever proven with them.
-func (t *Target) events(ctx context.Context, since time.Time) []string {
+// failovers returns what AWS has written about failovers of this group since then.
+func (t *Target) failovers(ctx context.Context, since time.Time) []string {
+	said := t.events(ctx, types.SourceTypeReplicationGroup, t.cfg.IDs["group"], since)
+	return slices.DeleteFunc(said, func(m string) bool { return !strings.Contains(strings.ToLower(m), "failover") })
+}
+
+// events returns what AWS has written about this source since then, the oldest first.
+// Events can be late or go missing, so nothing is ever proven with them.
+func (t *Target) events(ctx context.Context, source types.SourceType, name string, since time.Time) []string {
 	ctx, cancel := context.WithTimeout(ctx, askTimeout)
 	defer cancel()
 	out, err := t.aws.cache.DescribeEvents(ctx, &ec.DescribeEventsInput{
-		SourceType:       types.SourceTypeReplicationGroup,
-		SourceIdentifier: aws.String(t.cfg.IDs["group"]),
+		SourceType:       source,
+		SourceIdentifier: aws.String(name),
 		StartTime:        aws.Time(since),
 	})
 	if err != nil {
 		return nil
 	}
+	slices.SortStableFunc(out.Events, func(a, b types.Event) int { return aws.ToTime(a.Date).Compare(aws.ToTime(b.Date)) })
 	var said []string
 	for _, e := range out.Events {
-		if m := aws.ToString(e.Message); strings.Contains(strings.ToLower(m), "failover") {
-			said = append(said, m)
-		}
+		said = append(said, aws.ToString(e.Message))
 	}
 	return said
 }
@@ -68,7 +73,7 @@ func (t *Target) events(ctx context.Context, since time.Time) []string {
 // evidence is what the note says after the proof itself.
 func (t *Target) evidence(ctx context.Context, fired time.Time) string {
 	// A minute of slack, in case this computer's clock is ahead.
-	said := t.events(ctx, fired.Add(-time.Minute))
+	said := t.failovers(ctx, fired.Add(-time.Minute))
 	if len(said) == 0 {
 		return ""
 	}

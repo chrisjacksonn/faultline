@@ -237,3 +237,27 @@ func (p *Pair) Healthy(ctx context.Context) error {
 	}
 	return nil
 }
+
+// ReplaceWait is how long to wait for AWS to say that it's done with a node. The
+// event that says so can go missing, and a run waits no longer than this either.
+const ReplaceWait = 15 * time.Minute
+
+// Replacing returns the last thing AWS logged about a failover that it did or a node
+// that it began to replace, unless it has logged since that it's done with that. It
+// replaces the old primary after every failover, which takes minutes, and nothing else
+// shows it: the node answers again before then, and its status says available all the
+// time. The messages have to be in the order in which AWS wrote them.
+func Replacing(logged []string) string {
+	last := ""
+	for _, m := range logged {
+		said := strings.ToLower(m)
+		failedOver := strings.Contains(said, "failover") && strings.Contains(said, "completed")
+		switch {
+		case strings.Contains(said, "finished recovery"):
+			last = ""
+		case failedOver, strings.Contains(said, "recovering"):
+			last = m
+		}
+	}
+	return last
+}

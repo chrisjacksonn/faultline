@@ -5,6 +5,7 @@ import (
 	"errors"
 	"math"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -134,6 +135,22 @@ func TestHealthyOnAWS(t *testing.T) {
 		{"the last failover is over", func(f *fakeAWS, _ states) {
 			f.events = logged(time.Now().Add(-2*time.Minute), "FailoverShard API called for shard 0001")
 		}, ""},
+		// The node answers before AWS is done with it. The event that says so can go missing.
+		{"AWS isn't done with the old primary", func(f *fakeAWS, _ states) {
+			f.events = logged(time.Now().Add(-8*time.Minute), "Recovering nodes one")
+		}, "Recovering nodes one"},
+		{"AWS is done with it", func(f *fakeAWS, _ states) {
+			began := logged(time.Now().Add(-8*time.Minute), "Recovering nodes one")
+			done := logged(time.Now().Add(-2*time.Minute), "Finished recovery for nodes one")
+			f.events = func(ctx context.Context, in *memorydb.DescribeEventsInput) ([]types.Event, error) {
+				newest, _ := done(ctx, in)
+				oldest, _ := began(ctx, in)
+				return append(newest, oldest...), nil
+			}
+		}, ""},
+		{"AWS never said that it's done", func(f *fakeAWS, _ states) {
+			f.events = logged(time.Now().Add(-16*time.Minute), "Recovering nodes one")
+		}, ""},
 		// That can only save a run that would turn out invalid, so it mustn't stop all of them.
 		{"AWS doesn't say what it logged", func(f *fakeAWS, _ states) {
 			f.events = func(context.Context, *memorydb.DescribeEventsInput) ([]types.Event, error) {
@@ -224,6 +241,7 @@ func TestDescribeReadsTheRunningCluster(t *testing.T) {
 		})
 		f.cluster.Shards[0].Nodes[i].Endpoint = endpoint(node.Addr)
 	}
+	slices.Reverse(f.cluster.Shards[0].Nodes) // AWS doesn't say in which order it lists them
 	f.cluster.EnginePatchVersion = aws.String("7.2.6")
 	f.cluster.ParameterGroupName = aws.String("somebody-elses")
 	f.cluster.AvailabilityMode = types.AZStatusSingleAZ
@@ -246,6 +264,7 @@ func TestDescribeReadsTheRunningCluster(t *testing.T) {
 		"snapshot_retention_limit":   "3",
 		"auto_minor_version_upgrade": "true",
 		"tls":                        "false",
+		"zones":                      "us-east-1a, us-east-1b, us-east-1c",
 	} {
 		if got := info.Settings[name]; got != want {
 			t.Errorf("%s is %q, want %q", name, got, want)

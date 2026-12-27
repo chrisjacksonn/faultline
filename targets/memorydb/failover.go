@@ -17,15 +17,12 @@ import (
 )
 
 // AWS allows FailoverShard 5 times in any 24 hours.
-const (
-	maxFailovers = 5
-	limitWindow  = 24 * time.Hour
-)
+const maxFailovers = 5
 
 // failover crashes the primary with MemoryDB's FailoverShard.
 type failover struct {
 	t     *Target
-	trail cloudTrail
+	trail awscall.Trail
 	count *limit.File
 
 	shard string         // what to fail over, from Prepare
@@ -33,7 +30,7 @@ type failover struct {
 	fired time.Time
 }
 
-func newFailover(t *Target, trail cloudTrail) *failover {
+func newFailover(t *Target, trail awscall.Trail) *failover {
 	// One count for every cluster, because the limit doesn't care which.
 	count := limit.New(t.cfg.StateDir, "memorydb-failover", maxFailovers)
 	return &failover{t: t, trail: trail, count: count}
@@ -44,7 +41,7 @@ func (f *failover) Prepare(ctx context.Context) error {
 	now := time.Now()
 	// The count is a file on the server, so it's topped up from CloudTrail in
 	// case the server is new.
-	earlier, err := failoversSince(ctx, f.trail, now.Add(-limitWindow))
+	earlier, err := awscall.Since(ctx, f.trail, "memorydb.amazonaws.com", "FailoverShard", now.Add(-24*time.Hour))
 	if err != nil {
 		return err
 	}

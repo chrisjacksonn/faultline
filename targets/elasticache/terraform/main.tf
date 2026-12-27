@@ -188,12 +188,14 @@ resource "aws_iam_role_policy" "fis" {
     Statement = [
       {
         Effect   = "Allow"
-        Action   = ["elasticache:InterruptClusterAzPower", "elasticache:DescribeReplicationGroups"]
+        Action   = "elasticache:InterruptClusterAzPower"
         Resource = local.group_arns
       },
       {
+        # FIS finds its target with these. They only read, and AWS allows them on
+        # everything in its own examples.
         Effect   = "Allow"
-        Action   = "tag:GetResources"
+        Action   = ["elasticache:DescribeReplicationGroups", "tag:GetResources"]
         Resource = "*"
       },
     ]
