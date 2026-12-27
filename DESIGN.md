@@ -12,15 +12,15 @@ Faultline writes to a database, crashes it on purpose, and answers two questions
 6. Read every key back. Wait 60 seconds and read every key again, in case the failover undoes itself.
 7. Judge the log, save a small summary, and move the cleanup deadline of everything on AWS to 4 hours from now.
 
-Every write is sent once. Nothing retries it, not even the database driver.
+Every write is sent once. Nothing retries it, not even the database driver. These numbers are what the tool does. A checker only goes by the log.
 
 ## The log
 
-One JSON object per line. `t` is nanoseconds since the run started and `e` says what happened. A write is named by its writer `w`, its key `k` and its number `n`. Each writer counts its own keys and writes from 1, so on any key a higher `n` is newer.
+One JSON object per line, and the file may be compressed with gzip. `t` is nanoseconds since the run started and `e` says what happened. A write is named by its writer `w`, its key `k` and its number `n`. Each writer counts its own keys and writes from 1, so on any key a higher `n` is newer.
 
 | `e` | What happened | Other fields |
 |---|---|---|
-| `start` | The run began (`t` is 0) | `run`, with the run's `id`, `settings.writers` and `settings.reread` |
+| `start` | The run began (`t` is 0) | `run`, with the run's `id`, `settings.writers` and `settings.reread` in nanoseconds |
 | `send` | A write is about to be sent | `w` `k` `n` |
 | `ok` | The database confirmed it | `w` `k` `n` |
 | `unknown` | It failed or timed out | `w` `k` `n` `err` |
@@ -30,7 +30,7 @@ One JSON object per line. `t` is nanoseconds since the run started and `e` says 
 | `beat` | Once a second, if the tool can reach a server that isn't the database | |
 | `end` | The run is over | `s`: `done`, `stuck` or `failed`, and `err` |
 
-Skip any other `e`. One writer's lines are always in order, but lines from different writers may not be, so compare `t` and not line numbers. The key in the database is `id/w/k`. The value is `id/w/k/n/c`, where `c` is the CRC-32 of the text before `/c`, as 8 lower case hex digits.
+Skip any other `e`. Each writer does one thing at a time: a `send`, then the `ok` or `unknown` of that write, then the next `send`. Its lines are in order, but lines from different writers may not be. So before and after always mean a lower or a higher `t` here, and not a place in the file. The key in the database is `id/w/k`. The value is `id/w/k/n/c`, where `c` is the CRC-32 of the text before `/c`, as 8 lower case hex digits.
 
 Here is a run with one writer, with most fields of the first line and all the `beat` lines left out:
 
@@ -58,9 +58,9 @@ Writes 1, 2 and 4 were confirmed. Write 3 is unknown, and it was saved after all
 ## Confirmed, unknown, lost
 
 - **Confirmed:** the write has an `ok` line.
-- **Unknown:** the write was sent but has no `ok` line. It's never lost, because the database never promised anything.
+- **Unknown:** the write has an `unknown` line. It's never lost, because the database never promised anything.
 - **Lost:** the write was confirmed and is gone on the second read. For each key, take `n` from the value of the second read, or 0 if the key is missing or the value isn't one that was sent to that key. Every confirmed write on that key with a higher `n` is lost.
-- **Late:** the write was confirmed, gone on the first read, and back on the second. It's reported but it isn't lost.
+- **Late:** the write was confirmed, gone on the first read by the same rule, and back on the second. It's reported but it isn't lost.
 
 ## Downtime
 
@@ -68,15 +68,15 @@ For each writer, line up the times of its `ok` lines and find the longest gap be
 
 ## Invalid runs and stuck runs
 
-A run is **invalid** if something other than the database went wrong. It's never deleted or hidden, but it has no lost writes and no downtime. These are the reasons:
+A run is **invalid** if something other than the database went wrong. It's never deleted or hidden, but it has no lost writes and no downtime. These are all the reasons:
 
-1. The log doesn't begin with `start`, is cut off, has no `end`, or has a line that isn't a JSON object with an `e`.
-2. The lines contradict each other. A writer's `n` has to go 1, 2, 3 without a gap, and its `t` and `k` never go down. Nothing is written to a key again after an unknown write. Every `ok`, `unknown` and `read` is for something that was sent, and comes only once. Nothing is sent after the first `read`. There's one `crash` line at most, and nothing after `end`.
-3. More than 3 seconds pass without a `beat`, so the tool froze or lost its own network.
+1. The log is damaged. The first line isn't `start`, the last line isn't `end`, the last line has no newline, or a line isn't a JSON object with the fields from the table. Only `err`, `note` and `v` may be missing.
+2. The lines contradict each other. Every writer has a number from 1 to `settings.writers`. Its `n` goes 1, 2, 3, its `k` starts at 1 and never skips a number or goes back, and its `t` never goes down. Every `send` gets exactly one `ok` or `unknown`. Nothing is sent to a key again after an unknown write. All writing is over when the first `read` comes. A key is read at most once in each read, and only if it was written. There's one `start`, one `crash` at most, and one `crashed` at most, which doesn't come before `crash`.
+3. More than 3 seconds pass without a `beat`, counting from 0 until `end`, so the tool froze or lost its own network.
 4. `end` says `failed`, because the tool gave up.
-5. There's no `crash` line, or a write was already unknown before it.
+5. There's no `crash` line, or an `unknown` line comes before it.
 6. There's no `crashed` line.
-7. A key wasn't read back in both reads, or the second read began less than `settings.reread` after the first one ended.
-8. A writer has no confirmed write before the crash command, or none after it.
+7. A key that was written is missing from one of the two reads, or the second read begins less than `settings.reread` after the last line of the first.
+8. A writer has no `ok` before the `crash` line, or none after it, or its last write is unknown.
 
-A run is **stuck** if `end` says `stuck` and reasons 1 to 5 don't apply. The database didn't settle within 15 minutes of the crash command. That's a real result, so it counts as the longest downtime there is, but it can't say anything about lost writes.
+A run is **stuck** if `end` says `stuck` and reasons 1 to 5 don't apply. The database didn't settle within 15 minutes of the crash command. That's a real result, so it counts as the longest downtime there is, but it can't say anything about lost writes. Every other run is **valid**.

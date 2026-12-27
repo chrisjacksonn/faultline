@@ -1,7 +1,7 @@
 {
   "shows": "a key with no confirmed write can't lose anything",
   "outcome": "valid",
-  "confirmed": 12,
+  "confirmed": 13,
   "unknown": 4,
   "lost": 0,
   "lost_keys": 0,

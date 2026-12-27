@@ -148,11 +148,13 @@ func Cases() []Case {
 			s.found(1, 1, 1, 3)
 			s.found(2, 1, 1, 3)
 		}},
-		{"unknown-only", "a key with no confirmed write can't lose anything", with(fine, func(w *Want) { w.Unknown++ }), func(s *scene) {
-			s.send(20_000, 1, 3, 6)
-			s.unknown(21_000, 1, 3, 6)
+		{"unknown-only", "a key with no confirmed write can't lose anything", with(fine, func(w *Want) { w.Unknown++; w.Confirmed++ }), func(s *scene) {
+			s.send(18_000, 1, 3, 6)
+			s.unknown(19_000, 1, 3, 6)
 			s.found(1, 1, 3, 0)
 			s.found(2, 1, 3, 0)
+			s.send(19_100, 1, 4, 7)
+			s.ok(19_110, 1, 4, 7)
 		}},
 		{"vanished", "there on the first read and gone on the second is lost", lost(1, core.Write{W: 3, K: 2, N: 4}, core.Write{W: 3, K: 2, N: 5}), func(s *scene) {
 			s.found(2, 3, 2, 0)
@@ -229,8 +231,28 @@ func Cases() []Case {
 			s.ok(34_510, 1, 2, 6)
 			s.readAt, s.endAt = [3]int{0, 40_000, 100_000}, 101_000
 		}},
-		{"no-result", "a write with neither ok nor unknown is unknown", with(fine, func(w *Want) { w.Unknown++ }), func(s *scene) {
-			s.send(18_000, 1, 2, 6)
+		{"in-flight", "a write that was sent before the crash command and confirmed after it ends one gap and begins the next", with(fine, func(w *Want) {
+			w.Confirmed++
+			w.Downtime = 5005 * ms
+		}), func(s *scene) {
+			s.drop(func(r core.Record) bool { return r.W == 2 && r.N >= 3 })
+			s.send(9_990, 2, 1, 3)
+			s.ok(10_005, 2, 1, 3)
+			s.send(10_015, 2, 1, 4)
+			s.unknown(11_015, 2, 1, 4)
+			s.send(15_000, 2, 2, 5)
+			s.ok(15_010, 2, 2, 5)
+			s.send(15_500, 2, 2, 6)
+			s.ok(15_510, 2, 2, 6)
+		}},
+		{"ok-at-crash", "a gap that ends at the very moment of the crash command doesn't end after it", with(fine, func(w *Want) { w.Worst = 7010 * ms }), func(s *scene) {
+			// Writer 3 has a gap of 9.49 seconds up to the crash command and one of
+			// 7.01 seconds after it.
+			s.drop(func(r core.Record) bool { return r.W == 3 && r.N > 0 && r.N <= 2 })
+			s.send(500, 3, 1, 1)
+			s.ok(510, 3, 1, 1)
+			s.send(9_500, 3, 1, 2)
+			s.ok(10_000, 3, 1, 2)
 		}},
 		{"note", "lines with another e are skipped", fine, func(s *scene) {
 			s.at(12_000, core.Record{E: core.EvNote, W: 1, Err: "connection refused"})
@@ -246,6 +268,7 @@ func Cases() []Case {
 			s.drop(func(r core.Record) bool { return r.W == 1 && r.N >= 2 })
 			s.send(9_500, 1, 1, 2)
 			s.unknown(9_900, 1, 1, 2)
+			clear(s.reads)
 			s.end.S = core.EndStuck
 		}},
 		{"cut-off", "the last line stops in the middle", invalid, func(s *scene) {
@@ -257,12 +280,25 @@ func Cases() []Case {
 		{"broken-line", "one line in the middle isn't JSON", invalid, func(s *scene) {
 			s.raw = func(b []byte) []byte { return bytes.Replace(b, []byte(`{"t":9010000000`), []byte(`"t":9010000000`), 1) }
 		}},
+		{"missing-field", "a line doesn't say which write it's about", invalid, func(s *scene) {
+			s.raw = func(b []byte) []byte {
+				return bytes.Replace(b, []byte(`{"t":14510000000,"e":"ok","w":1,"k":2,"n":5}`), []byte(`{"t":14510000000,"e":"ok","w":1,"k":2}`), 1)
+			}
+		}},
+		{"wrong-type", "a time is written as text", invalid, func(s *scene) {
+			s.raw = func(b []byte) []byte {
+				return bytes.Replace(b, []byte(`{"t":9010000000,`), []byte(`{"t":"9010000000",`), 1)
+			}
+		}},
 		{"no-end", "the tool was killed between two lines", invalid, func(s *scene) { s.end = nil }},
 		{"no-start", "the first line is missing", invalid, func(s *scene) {
 			s.raw = func(b []byte) []byte { return b[bytes.IndexByte(b, '\n')+1:] }
 		}},
 		{"after-end", "a line comes after the end line", invalid, func(s *scene) {
 			s.raw = func(b []byte) []byte { return append(b, []byte(`{"t":81000000001,"e":"beat"}`+"\n")...) }
+		}},
+		{"note-after-end", "the last line has to be the end line, even if the one after it is only a note", invalid, func(s *scene) {
+			s.raw = func(b []byte) []byte { return append(b, []byte(`{"t":81000000001,"e":"note"}`+"\n")...) }
 		}},
 		{"frozen", "no beat for 4 seconds while the database was down, so the tool may have caused the gap", invalid, func(s *scene) {
 			s.noBeat = func(ms int) bool { return ms > 11_000 && ms < 15_000 }
@@ -279,6 +315,11 @@ func Cases() []Case {
 		{"no-crash", "no crash command was sent", invalid, func(s *scene) { s.drop(is(core.EvCrash)) }},
 		{"no-proof", "nothing proves that the crash happened", invalid, func(s *scene) { s.drop(is(core.EvCrashed)) }},
 		{"two-crashes", "two crash commands in one run", invalid, func(s *scene) { s.at(20_000, core.Record{E: core.EvCrash}) }},
+		{"two-proofs", "the crash was proven twice", invalid, func(s *scene) { s.at(20_000, core.Record{E: core.EvCrashed}) }},
+		{"proof-first", "the proof came before the crash command", invalid, func(s *scene) {
+			s.drop(is(core.EvCrashed))
+			s.at(9_900, core.Record{E: core.EvCrashed})
+		}},
 		{"early-unknown", "a write was unknown before the crash command", invalid, func(s *scene) {
 			s.drop(func(r core.Record) bool { return r.W == 3 })
 			s.send(9_000, 3, 1, 1)
@@ -302,11 +343,30 @@ func Cases() []Case {
 			s.send(25_000, 1, 2, 6)
 			s.at(25_010, core.Record{E: core.EvOK, W: 1, K: 2, N: 6})
 		}},
+		{"late-result", "a write was confirmed after the first read had begun", invalid, func(s *scene) {
+			s.send(19_900, 1, 2, 6)
+			s.ok(20_100, 1, 2, 6)
+		}},
 		{"read-unsent", "a key was read back that nobody wrote", invalid, func(s *scene) { s.found(1, 1, 7, 0) }},
 		{"never-back", "writer 2 never confirmed another write", invalid, func(s *scene) {
 			s.drop(func(r core.Record) bool { return r.W == 2 && r.K == 2 })
 			delete(s.reads, [3]int{1, 2, 2})
 			delete(s.reads, [3]int{2, 2, 2})
+		}},
+		{"one-last-ok", "writer 2 had one more write confirmed right after the crash command and then never came back", invalid, func(s *scene) {
+			s.drop(func(r core.Record) bool { return r.W == 2 && r.N >= 3 })
+			s.send(10_010, 2, 1, 3)
+			s.ok(10_020, 2, 1, 3)
+			s.send(10_030, 2, 1, 4)
+			s.unknown(11_030, 2, 1, 4)
+			delete(s.reads, [3]int{1, 2, 2})
+			delete(s.reads, [3]int{2, 2, 2})
+		}},
+		{"extra-writer", "there's a writer 4 in a run with three writers", invalid, func(s *scene) {
+			s.send(9_000, 4, 1, 1)
+			s.ok(9_010, 4, 1, 1)
+			s.send(18_000, 4, 1, 2)
+			s.ok(18_010, 4, 1, 2)
 		}},
 		{"never-started", "writer 4 should be there but never wrote", invalid, func(s *scene) { s.writers = 4 }},
 		{"ok-unsent", "a write was confirmed that was never sent", invalid, func(s *scene) {
@@ -314,6 +374,20 @@ func Cases() []Case {
 		}},
 		{"ok-twice", "a write was confirmed twice", invalid, func(s *scene) {
 			s.at(18_000, core.Record{E: core.EvOK, W: 1, K: 2, N: 5})
+		}},
+		{"two-results", "a write was confirmed and then unknown", invalid, func(s *scene) {
+			s.at(18_000, core.Record{E: core.EvUnknown, W: 1, K: 2, N: 5, Err: "timed out"})
+			s.send(18_500, 1, 3, 6)
+			s.ok(18_510, 1, 3, 6)
+		}},
+		{"no-result", "a write has neither ok nor unknown, which the tool never leaves behind", invalid, func(s *scene) {
+			s.send(18_000, 1, 2, 6)
+		}},
+		{"two-at-once", "a writer sent its next write before the last one had a result", invalid, func(s *scene) {
+			s.send(18_000, 1, 2, 6)
+			s.send(18_005, 1, 2, 7)
+			s.ok(18_010, 1, 2, 6)
+			s.ok(18_015, 1, 2, 7)
 		}},
 		{"gap-in-n", "a send line is missing", invalid, func(s *scene) {
 			s.send(18_000, 1, 2, 7)
@@ -328,6 +402,10 @@ func Cases() []Case {
 		{"old-key", "a writer went back to an earlier key", invalid, func(s *scene) {
 			s.send(18_000, 2, 1, 6)
 			s.ok(18_010, 2, 1, 6)
+		}},
+		{"skipped-key", "a writer went from key 2 to key 4", invalid, func(s *scene) {
+			s.send(18_000, 2, 4, 6)
+			s.ok(18_010, 2, 4, 6)
 		}},
 		{"clock-back", "a writer's clock went backwards", invalid, func(s *scene) {
 			s.raw = func(b []byte) []byte {

@@ -1,0 +1,12 @@
+{
+  "shows": "the last line has to be the end line, even if the one after it is only a note",
+  "outcome": "invalid",
+  "confirmed": 0,
+  "unknown": 0,
+  "lost": 0,
+  "lost_keys": 0,
+  "late": 0,
+  "downtime": 0,
+  "worst": 0,
+  "lost_writes": null
+}
