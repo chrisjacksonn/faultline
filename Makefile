@@ -27,14 +27,18 @@ PKG ?= ./...
 docker-test:
 	go test -tags docker -count=1 -timeout 20m $(PKG)
 
-# Formatting and validation for every Terraform folder. Needs the network once, to
-# download the AWS provider, but no AWS account.
+# Formatting, validation and tests for every Terraform folder, four at a time. The
+# tests use a pretend provider. Needs the network once, to download the real one,
+# but no AWS account.
 TF_DIRS = $(sort $(dir $(shell git ls-files -co --exclude-standard '*.tf')))
 tf-check:
 	terraform fmt -check -recursive -diff
-	@set -e; for d in $(TF_DIRS); do echo "== $$d"; \
-		terraform -chdir=$$d init -backend=false -input=false >/dev/null; \
-		terraform -chdir=$$d validate; done
+	@$(MAKE) --no-print-directory -j4 $(TF_DIRS:%/=tf/%)
+tf/%:
+	@out=$$(terraform -chdir=$* init -backend=false -input=false -no-color 2>&1 && \
+		terraform -chdir=$* validate -no-color 2>&1 && \
+		terraform -chdir=$* test -no-color 2>&1) || { echo "$* is broken:"; echo "$$out"; exit 1; }
+	@echo "$* is valid"
 
 build:
 	go build -o bin/faultline ./cmd/faultline
