@@ -123,7 +123,7 @@ func writeReport(w io.Writer, results []core.Result) {
 	if !core.SameSettings(results) {
 		fmt.Fprintln(w, "\nWarning: these runs didn't all use the same settings, so their downtimes can't be compared.")
 	}
-	var late []string
+	var late, said []string
 	for _, crash := range slices.Sorted(maps.Keys(byCrash)) {
 		title := crashTitles[crash]
 		if title == "" {
@@ -132,6 +132,9 @@ func writeReport(w io.Writer, results []core.Result) {
 		for _, r := range byCrash[crash] {
 			if r.Late > 0 {
 				late = append(late, fmt.Sprintf("%s %s, %s: %s", r.Target, r.Setup, title, count(r.Late, "late write", "late writes")))
+			}
+			if words := fmt.Sprintf("%s %s: %s", r.Target, r.Setup, r.Promise.Words); r.Promise.Words != "" && !slices.Contains(said, words) {
+				said = append(said, words)
 			}
 		}
 		head := []string{"Database", "Setup", "Crashes", "Lost writes", "Keys checked", "AWS promises to keep them", "Middle downtime", "Longest downtime"}
@@ -157,6 +160,7 @@ func writeReport(w io.Writer, results []core.Result) {
 			tableLine(w, append(cells, fmt.Sprint(r.Stuck), fmt.Sprint(r.Invalid)))
 		}
 	}
+	writeList(w, "What AWS says about confirmed writes", "", said)
 	writeList(w, "Late writes", "Confirmed writes that were gone on an earlier read and back on the last one. They aren't lost.", late)
 	writeToLookAt(w, results)
 	fmt.Fprintln(w, "\nCrashes counts the valid ones. Middle downtime is the median crash, and a crash's own downtime is its median writer's longest pause. Longest is the worst writer in any crash. Outages added up is for a database that went away more than once. Only the newest write on a key can be checked, so keys checked says how many checks there were. A stuck run never settled, so it counts as the longest downtime there is. An invalid run went wrong for a reason other than the database and is counted only here.")

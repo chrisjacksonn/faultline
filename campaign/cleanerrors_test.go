@@ -55,6 +55,16 @@ func TestErrorsThatNameOnlyTheHostAreCleaned(t *testing.T) {
 	}
 }
 
+// TestAUserCalledLikeAService: every RDS address has rds in it, and so does the name of
+// this user. Taking that out first would leave the rest of the address in the error.
+func TestAUserCalledLikeAService(t *testing.T) {
+	t.Parallel()
+	err := hideSecrets(errors.New("lookup one.cluster-c1x2y3z4.us-east-2.rds.amazonaws.com: no such host for rds"), []string{"rds"})
+	if got := err.Error(); got != "lookup <address>: no such host for <removed>" {
+		t.Errorf("got %q", got)
+	}
+}
+
 // noAccess is an SSM that doesn't let this server read the parameter.
 type noAccess struct{}
 

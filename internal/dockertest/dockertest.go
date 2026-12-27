@@ -50,7 +50,7 @@ type Container struct {
 	addr string
 }
 
-const startTimeout = 3 * time.Minute
+const startTimeout = 6 * time.Minute // MySQL needs more than 3 on a very busy computer
 
 // Start starts a container and waits until it's ready.
 func Start(t testing.TB, spec Spec) *Container {

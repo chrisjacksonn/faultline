@@ -4,9 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -121,14 +119,14 @@ func (b *batch) judgeKilled() error {
 	return nil
 }
 
-// judgeLeft judges a log that was left behind. The tool may have been killed
-// before or after it was compressed.
+// judgeLeft judges a log that was left behind. The tool may have been killed before,
+// while or after it was compressed.
 func judgeLeft(path string) (core.Result, error) {
+	if _, err := os.Stat(path); err == nil {
+		return judge(path) // which finishes the compression too
+	}
 	// A .gz only gets its name once all of it is on the disk, so it's whole.
 	data, err := os.ReadFile(path + ".gz")
-	if errors.Is(err, fs.ErrNotExist) {
-		return judge(path)
-	}
 	if err != nil {
 		return core.Result{}, err
 	}

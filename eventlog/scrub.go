@@ -3,6 +3,7 @@ package eventlog
 import (
 	"net/netip"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -35,9 +36,33 @@ var (
 	escape = regexp.MustCompile(`\\(u[0-9a-fA-F]{4}|x[0-9a-fA-F]{2}|[abfnrtv])|%[0-9a-fA-F]{2}`)
 )
 
-// Scrub takes database addresses and account numbers out of a piece of text.
-func Scrub(s string) string {
-	return scrubIDs(scrubAddresses(s))
+// Scrub takes database addresses, account numbers and these secrets out of a piece of
+// text.
+func Scrub(s string, secrets ...string) string {
+	return scrub(s, longestFirst(secrets))
+}
+
+// longestFirst sorts secrets, so that a user name inside a password can't break it up
+// and leave the rest of the password behind.
+func longestFirst(secrets []string) []string {
+	return slices.SortedFunc(slices.Values(secrets), func(a, b string) int { return len(b) - len(a) })
+}
+
+func scrub(s string, secrets []string) string {
+	if s == "" {
+		return s
+	}
+	// Addresses go first. A user called rds is also a part of every server's
+	// address, and taking it out first would leave the rest of the address in.
+	// The other IDs go last, because a password can have 12 digits in it, and
+	// then the rest of the password would be left behind.
+	s = scrubAddresses(s)
+	for _, secret := range secrets {
+		if secret != "" {
+			s = strings.ReplaceAll(s, secret, "<removed>")
+		}
+	}
+	return scrubIDs(s)
 }
 
 // pastEscapes runs clean on text that may have been escaped before it got here.

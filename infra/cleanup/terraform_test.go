@@ -1,6 +1,7 @@
 package cleanup
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -8,6 +9,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/chrisjacksonn/faultline/internal/core"
 )
 
 // terraformKinds says what each Terraform resource type becomes on AWS. An
@@ -102,6 +105,38 @@ func TestEverythingOurTerraformMakesCanBeDeleted(t *testing.T) {
 		for _, k := range list {
 			if _, ok := kinds[k]; !ok {
 				t.Errorf("%s makes a %s, which can't be deleted", terraform, k)
+			}
+		}
+	}
+}
+
+// The cleanup finds a forgotten stack by these tags, and without them it would cost
+// money for as long as nobody looks. Terraform's own tests can't see them, because they
+// replace the provider that adds them.
+func TestTerraformTagsEveryStack(t *testing.T) {
+	files, err := filepath.Glob("../../targets/*/terraform/versions.tf")
+	if err != nil || len(files) != 5 {
+		t.Fatalf("found %q, %v", files, err)
+	}
+	defaults := regexp.MustCompile(`(?s)provider "aws" \{\s*default_tags \{\s*tags = \{(.*?)\n\s*\}`)
+	for _, file := range files {
+		text, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tags := defaults.FindSubmatch(text)
+		if tags == nil {
+			t.Errorf("%s has no default tags", file)
+			continue
+		}
+		for name, want := range map[string]string{
+			core.TagProject:     `"` + core.ProjectName + `"`,
+			core.TagStack:       "var.stack",
+			core.TagDeleteAfter: fmt.Sprintf(`timeadd(plantimestamp(), "%.0fh")`, core.CleanupAfter.Hours()),
+		} {
+			line := regexp.MustCompile(`(?m)^\s*` + name + `\s*=\s*` + regexp.QuoteMeta(want) + `$`)
+			if !line.Match(tags[1]) {
+				t.Errorf("%s has no tag %s = %s", file, name, want)
 			}
 		}
 	}

@@ -7,6 +7,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/chrisjacksonn/faultline/internal/core"
@@ -57,6 +59,10 @@ func (c *campaign) run(ctx context.Context, batches []core.Batch, from, state st
 		cfg.StateDir = state
 		configs = append(configs, cfg)
 		secrets = append(secrets, secretsOf(cfg)...)
+	}
+	// Every batch has the same config, so they're all in one region.
+	if region := configs[0].Region; region != "" && !slices.Contains(pricedRegions, region) {
+		fmt.Fprintf(c.stdout, "The prices are for %s, so in %s the estimate and --max-usd are off.\n", strings.Join(pricedRegions, " and "), region)
 	}
 
 	var all []*batch

@@ -51,6 +51,8 @@ func factsOf(run core.RunInfo) []fact {
 	add("Engine", run.Info.Engine)
 	add("Size", run.Info.Size)
 	add("Region", run.Info.Region)
+	add("What AWS says about confirmed writes", run.Info.Promise.Words)
+	add("How a writer finds the new server", run.Info.Finds)
 	for _, k := range slices.Sorted(maps.Keys(run.Info.Settings)) {
 		add(k, run.Info.Settings[k])
 	}

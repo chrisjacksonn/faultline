@@ -1,10 +1,8 @@
 package campaign
 
 import (
-	"cmp"
 	"net"
 	"slices"
-	"strings"
 
 	"github.com/chrisjacksonn/faultline/eventlog"
 	"github.com/chrisjacksonn/faultline/internal/core"
@@ -15,8 +13,6 @@ import (
 func secretsOf(cfg core.Config) []string {
 	host, _, _ := net.SplitHostPort(cfg.Endpoint)
 	all := []string{cfg.Endpoint, host, cfg.User, cfg.Password}
-	// Longest first, so that a user name inside a password can't break it up.
-	slices.SortFunc(all, func(a, b string) int { return cmp.Compare(len(b), len(a)) })
 	return slices.DeleteFunc(all, func(s string) bool { return s == "" })
 }
 
@@ -35,9 +31,5 @@ func hideSecrets(err error, secrets []string) error {
 	if err == nil {
 		return nil
 	}
-	text := err.Error()
-	for _, s := range secrets {
-		text = strings.ReplaceAll(text, s, "<removed>")
-	}
-	return hidden{eventlog.Scrub(text), err}
+	return hidden{eventlog.Scrub(err.Error(), secrets...), err}
 }

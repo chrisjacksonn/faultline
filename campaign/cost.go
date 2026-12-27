@@ -7,6 +7,9 @@ import (
 	"github.com/chrisjacksonn/faultline/internal/core"
 )
 
+// pricedRegions are where the targets' list prices are from. They're the same in both.
+var pricedRegions = []string{"us-east-1", "us-east-2"}
+
 // cost estimates one run from list prices: the time the stack was up for it, the
 // writes it sent, and the crash command, if that type costs money.
 func cost(r core.Result, took time.Duration, crashed bool) float64 {

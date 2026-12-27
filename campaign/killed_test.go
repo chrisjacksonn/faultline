@@ -14,7 +14,7 @@ import (
 )
 
 // A kill can come at any moment: while the log is being written, after it was
-// finished, or after it was compressed and before the result was saved.
+// finished, while it's compressed, or after that and before the result was saved.
 func TestLogWithoutResultIsKeptAsInvalid(t *testing.T) {
 	t.Parallel()
 	const batch = "fake-early-failover"
@@ -31,6 +31,19 @@ func TestLogWithoutResultIsKeptAsInvalid(t *testing.T) {
 		"complete": func(*testing.T, string) {},
 		"compressed": func(t *testing.T, log string) {
 			if _, _, err := eventlog.Compress(log); err != nil {
+				t.Fatal(err)
+			}
+		},
+		// Nothing copies a log to S3 as long as the one that isn't compressed is there.
+		"compressed, but not removed": func(t *testing.T, log string) {
+			whole, err := os.ReadFile(log)
+			if err == nil {
+				_, _, err = eventlog.Compress(log)
+			}
+			if err == nil {
+				err = os.WriteFile(log, whole, 0o644)
+			}
+			if err != nil {
 				t.Fatal(err)
 			}
 		},
@@ -66,11 +79,14 @@ func TestLogWithoutResultIsKeptAsInvalid(t *testing.T) {
 				if killed.Outcome != core.Invalid || killed.Judged != nil || killed.Reason == "" || killed.Run.ID != id {
 					t.Errorf("the killed run is %s, %s (%q), want %s, invalid with a reason", killed.Run.ID, killed.Outcome, killed.Reason, id)
 				}
+				if _, err := os.Stat(log); err == nil {
+					t.Error("the log is still there without its compression")
+				}
 				if next.Outcome != core.Valid {
 					t.Errorf("the run after it is %q, want a valid run under a new number", next.Outcome)
 				}
 				// A whole log that shows lost writes mustn't hide them.
-				if whole := kind == "complete" || kind == "compressed"; whole && (before.Judged.Lost == 0 || killed.Missing != before.Judged.Lost) {
+				if whole := kind == "complete" || strings.HasPrefix(kind, "compressed"); whole && (before.Judged.Lost == 0 || killed.Missing != before.Judged.Lost) {
 					t.Errorf("it says %d writes are missing, the run had lost %d", killed.Missing, before.Judged.Lost)
 				}
 			})

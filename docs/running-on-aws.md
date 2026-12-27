@@ -55,6 +55,12 @@ the same in us-east-2.
 One crash sends about 40,000 writes, so on Aurora those cost less than a cent. What
 costs money is time, above all a stack that somebody forgot.
 
+The hourly price only covers 10 to 20% of the CPU of servers this small. AWS charges
+extra for more, and neither the table nor `--max-usd` includes that. With every CPU busy
+all the time it would be another $0.06 an hour for the runner and about $0.14 for the
+server that takes the writes, on Aurora, MySQL and DocumentDB. ElastiCache doesn't
+charge for it but slows the server down.
+
 ## 1. Put up the cleanup, and see it work
 
 The cleanup deletes any stack whose `delete-after` time has passed. It has to be

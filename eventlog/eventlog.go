@@ -13,8 +13,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"slices"
-	"strings"
 	"sync"
 
 	"github.com/chrisjacksonn/faultline/internal/core"
@@ -40,11 +38,7 @@ func Create(path string, secrets ...string) (*File, error) {
 	if err != nil {
 		return nil, err
 	}
-	// Longest first, so that a user name inside a password can't break it up and
-	// leave the rest of the password behind.
-	secrets = slices.Clone(secrets)
-	slices.SortFunc(secrets, func(a, b string) int { return len(b) - len(a) })
-	return &File{f: f, secrets: secrets}, nil
+	return &File{f: f, secrets: longestFirst(secrets)}, nil
 }
 
 // Append writes one whole line with a single system call.
@@ -150,22 +144,7 @@ func (l *File) written(r core.Record) bool {
 	return ok
 }
 
-func (l *File) scrub(s string) string {
-	if s == "" {
-		return s
-	}
-	// Addresses go first. A user called rds is also a part of every server's
-	// address, and taking it out first would leave the rest of the address in.
-	// The other IDs go last, because a password can have 12 digits in it, and
-	// then the rest of the password would be left behind.
-	s = scrubAddresses(s)
-	for _, secret := range l.secrets {
-		if secret != "" {
-			s = strings.ReplaceAll(s, secret, "<removed>")
-		}
-	}
-	return scrubIDs(s)
-}
+func (l *File) scrub(s string) string { return scrub(s, l.secrets) }
 
 // Compress makes path.gz, deletes path once the compressed copy is safely on
 // disk, and returns the new path with its SHA-256. If an earlier try was killed

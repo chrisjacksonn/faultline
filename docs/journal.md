@@ -410,4 +410,9 @@ caught it a minute later.
 The beat shows when the tool freezes. It didn't show a disk that takes a little long for
 every single line. A writer waits for the log twice between two confirmed writes, and a beat
 only once. So with 45 milliseconds a line, 0.2 seconds without a database came out as up to
-1.9, and no beat was missing. Now a line that takes longer than half a second ends the run.
+1.9, and no beat was missing.
+
+The first fix ended a run as soon as one line took half a second. On a busy laptop that
+threw out good runs, because a disk does stop for a moment now and then. Now the tool adds
+up how long a writer waited for the log since its last confirmed write, and ends the run if
+that's more than a second.

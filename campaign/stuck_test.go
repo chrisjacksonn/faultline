@@ -3,6 +3,7 @@ package campaign
 import (
 	"context"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -65,5 +66,51 @@ func TestSlowNowAndThen(t *testing.T) {
 		}
 		t.Errorf("%d writes were confirmed, %d weren't, and writer 1 never waited longer than %s, but the run is stuck: %s",
 			out.res.Confirmed, out.res.Unknown, time.Duration(longest), out.res.Reason)
+	})
+}
+
+// TestRefusesOneInSeven has a database that is back after 5 seconds, but from then
+// on it refuses every seventh write. The writers take turns, so that's somebody else
+// each time, and nobody ever waits long for a confirmed write. DESIGN.md calls a run
+// stuck if some writer hasn't had one for 30 seconds.
+func TestRefusesOneInSeven(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		s := newScripted().downFor(5 * time.Second)
+		down := s.write
+		var writes atomic.Int64
+		s.write = func(ctx context.Context, key string) error {
+			if s.sinceCrash() >= 5*time.Second && writes.Add(1)%7 == 0 {
+				return errRefused
+			}
+			return down(ctx, key)
+		}
+		settings := core.Defaults()
+		settings.Rate, settings.GiveUp = 40, 40*time.Second // so the log stays short
+		out := s.try(t.Context(), t, settings, time.Hour)
+
+		// Everybody's longest wait, from 10 seconds after the crash command to the
+		// last write of all.
+		var crash, last, longest int64
+		before := map[int]int64{}
+		for _, r := range out.log {
+			switch r.E {
+			case core.EvCrash:
+				crash = r.T
+			case core.EvUnknown:
+				last = r.T
+			case core.EvOK:
+				if crash > 0 && r.T > crash+int64(10*time.Second) {
+					longest = max(longest, r.T-before[r.W])
+				}
+				before[r.W], last = r.T, r.T
+			}
+		}
+		for _, at := range before {
+			longest = max(longest, last-at)
+		}
+		if out.res.Outcome == core.Stuck && longest < int64(settings.Settle) {
+			t.Errorf("no writer waited longer than %s for a confirmed write, but the run is stuck: %s", time.Duration(longest), out.res.Reason)
+		}
 	})
 }

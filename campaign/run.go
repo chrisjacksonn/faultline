@@ -42,6 +42,10 @@ const (
 	readTimeout = 30 * time.Second // for one try at one chunk
 	healthEvery = 5 * time.Second  // between two looks at the standby
 	prepTimeout = 5 * time.Minute  // for everything before the writers start
+
+	// How long a writer may wait for the log between two confirmed writes. That wait
+	// counts as downtime, and DESIGN.md promises less than a second of it.
+	logWait = time.Second
 )
 
 // ownerKey holds which run emptied the database last, and when. If a later run
@@ -151,17 +155,33 @@ type run struct {
 
 	mu        sync.Mutex
 	confirmed map[core.Write]int // the last confirmed write on each key, which is a core.Write without N
+	waited    map[int]int64      // how long each writer has waited for the log since its last confirmed write
+	slow      error              // set once one of them has waited too long
 }
 
 // Append is the log that the writers get. It remembers what was confirmed, so that
-// the run notices by itself when something is missing.
+// the run notices by itself when something is missing. It also notices a disk that's too
+// slow. The beats don't show that: they wait for one line at a time, and a writer waits
+// for at least two between one confirmed write and the next. That isn't an error for the
+// writer, because it has to finish the write it's in the middle of.
 func (r *run) Append(rec core.Record) error {
-	if rec.E == core.EvOK {
-		r.mu.Lock()
-		r.confirmed[core.Write{W: rec.W, K: rec.K}] = rec.N
-		r.mu.Unlock()
+	start := r.clock.Now()
+	if err := r.log.Append(rec); err != nil {
+		return err
 	}
-	return r.log.Append(rec)
+	took := r.clock.Now() - start
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if rec.E == core.EvOK {
+		r.confirmed[core.Write{W: rec.W, K: rec.K}] = rec.N
+		r.waited[rec.W] = 0 // the wait for this line is the first of the next gap
+	}
+	r.waited[rec.W] += took
+	if total := time.Duration(r.waited[rec.W]); total > logWait && r.slow == nil {
+		r.slow = fmt.Errorf("writer %d waited %.1f seconds for the log between two confirmed writes, and that would count as downtime", rec.W, total.Seconds())
+	}
+	return nil
 }
 
 // beat writes a beat line five times a second for as long as the tool's own
@@ -219,7 +239,7 @@ func (r *run) reachable(ctx context.Context) bool {
 // everything back twice.
 func (r *run) measure(ctx context.Context) error {
 	s := r.Run.Settings
-	r.confirmed = map[core.Write]int{}
+	r.confirmed, r.waited = map[core.Write]int{}, map[int]int64{}
 	g := writer.Start(ctx, r.Run, r.Target, r.clock, r)
 	defer g.Stop()
 
@@ -232,12 +252,13 @@ func (r *run) measure(ctx context.Context) error {
 	}
 	crashErr := r.crash(ctx, g, crash)
 	g.Stop()
+	sts := g.Status()
+	if crashErr == nil {
+		_, _, crashErr = r.clean(sts) // for the time since the last look
+	}
 
 	var keys []core.Write
-	for _, st := range g.Status() {
-		if st.Err != nil {
-			return st.Err
-		}
+	for _, st := range sts {
 		for k := 1; k <= st.Keys; k++ {
 			keys = append(keys, core.Write{W: st.Writer, K: k})
 		}
@@ -311,8 +332,14 @@ func healthy(ctx context.Context, t core.Target) error {
 }
 
 // clean returns since when every writer has been writing without an unknown
-// write, and false if one of them isn't.
-func clean(sts []writer.Status) (since int64, ok bool, err error) {
+// write, and false if one of them isn't. An error means that the run can't go on.
+func (r *run) clean(sts []writer.Status) (since int64, ok bool, err error) {
+	r.mu.Lock()
+	err = r.slow
+	r.mu.Unlock()
+	if err != nil {
+		return 0, false, err
+	}
 	ok = true
 	for _, st := range sts {
 		if st.Err != nil {
@@ -353,7 +380,7 @@ func (r *run) warmUp(ctx context.Context, g *writer.Group) error {
 	s := r.Run.Settings
 	for {
 		sts := g.Status()
-		since, ok, err := clean(sts)
+		since, ok, err := r.clean(sts)
 		if err != nil {
 			return err
 		}
@@ -411,7 +438,7 @@ func (r *run) crash(ctx context.Context, g *writer.Group, sent int64) error {
 	proven := int64(0)
 	for {
 		sts := g.Status()
-		since, ok, err := clean(sts)
+		since, ok, err := r.clean(sts)
 		if err != nil {
 			return err
 		}
@@ -425,8 +452,10 @@ func (r *run) crash(ctx context.Context, g *writer.Group, sent int64) error {
 			return errStuck
 		case proven == 0:
 			return errors.New("the database takes writes, but nothing proves that the crash happened")
-		case late > int64(s.Settle): // it never had a moment when nobody was in trouble
-			return errStuck
+		case late > int64(s.Settle):
+			// Everybody gets writes confirmed, but there was never a moment without a
+			// failed one. So it isn't stuck, and the checker says what's wrong with it.
+			return nil
 		}
 		select {
 		case p := <-proof:
