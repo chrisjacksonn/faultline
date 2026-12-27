@@ -79,3 +79,15 @@ run "the_runner_may_only_fail_over_and_look" {
     error_message = "The failover names an instance, so without those AWS turns it down."
   }
 }
+
+# Moving the deadline takes another apply. The password mustn't change with it, because
+# a batch that's running only knows the old one.
+run "another_apply_keeps_the_password" {
+  command = plan # on top of the cluster that the applies above made
+
+  # A new password would be unknown until the apply, and then this can't be answered.
+  assert {
+    condition     = aws_docdb_cluster.this.master_password != ""
+    error_message = "The cluster keeps the password from the first apply."
+  }
+}

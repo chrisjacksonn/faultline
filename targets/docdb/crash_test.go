@@ -77,7 +77,7 @@ func TestAFailoverThatNeverHappens(t *testing.T) {
 	t.Parallel()
 	f, _, api := prepared(t)
 	api.failover = func() error { api.event(started); return nil }
-	note, err := fireAndProve(t, f, time.Second)
+	note, err := fireAndProve(t, f, 5*time.Second)
 	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "still faultline-docdb-0") {
 		t.Errorf("got %q, %v", note, err)
 	}

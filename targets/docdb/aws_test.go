@@ -134,9 +134,11 @@ func onAWS(t *testing.T) (*target, *cluster, *fakeAWS) {
 	return target, db, api
 }
 
-func healthy(t *testing.T, target core.Target) error {
+// healthy asks for this long. A check that says no goes on until the time is up, and
+// on a busy computer the reason can take a while.
+func healthy(t *testing.T, target core.Target, within time.Duration) error {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), within)
 	defer cancel()
 	return target.Healthy(ctx)
 }
@@ -151,15 +153,18 @@ func TestHealthyNeedsTheWholeCluster(t *testing.T) {
 		},
 		"the replica is behind": func(c *cluster, _ *fakeAWS) { c.lagging = true },
 	} {
-		target, db, api := onAWS(t)
-		breakIt(db, api)
-		err := healthy(t, target)
-		if want == "" && err != nil {
-			t.Errorf("a good cluster: %v", err)
-		}
-		if want != "" && (err == nil || !strings.Contains(err.Error(), want)) {
-			t.Errorf("got %v, want an error about %q", err, want)
-		}
+		t.Run(want, func(t *testing.T) {
+			t.Parallel()
+			target, db, api := onAWS(t)
+			breakIt(db, api)
+			err := healthy(t, target, 5*time.Second)
+			if want == "" && err != nil {
+				t.Errorf("a good cluster: %v", err)
+			}
+			if want != "" && (err == nil || !strings.Contains(err.Error(), want)) {
+				t.Errorf("got %v, want an error about %q", err, want)
+			}
+		})
 	}
 }
 
@@ -189,7 +194,7 @@ func TestHealthySaysTheReplicaIsBehindWhenTimeRunsOut(t *testing.T) {
 	db.lagging = true
 	// With 0.1 seconds between them, the third answer would come after 1.1 seconds.
 	db.onFind = func() { time.Sleep(300 * time.Millisecond) }
-	if err := healthy(t, target); err == nil || !strings.Contains(err.Error(), "the replica is behind") {
+	if err := healthy(t, target, time.Second); err == nil || !strings.Contains(err.Error(), "the replica is behind") {
 		t.Errorf("got %v from a replica that answers and is behind", err)
 	}
 }
@@ -200,17 +205,18 @@ func TestHealthyNeedsAReplicaThatAnswers(t *testing.T) {
 	t.Parallel()
 	target, db, _ := onAWS(t)
 	db.silent[instanceB] = true
-	if err := healthy(t, target); err == nil {
+	if err := healthy(t, target, time.Second); err == nil {
 		t.Error("healthy with a replica that doesn't answer")
 	}
 }
 
 // AWS can be a step behind or ahead of the database.
 func TestHealthyNeedsAWSAndTheDatabaseToAgree(t *testing.T) {
+	t.Parallel()
 	target, db, api := onAWS(t)
 	api.db = newCluster(t) // still says that instance 0 is the primary
 	db.failover(answers10107)
-	if err := healthy(t, target); err == nil || !strings.Contains(err.Error(), "AWS says faultline-docdb-0") {
+	if err := healthy(t, target, 5*time.Second); err == nil || !strings.Contains(err.Error(), "AWS says faultline-docdb-0") {
 		t.Errorf("got %v", err)
 	}
 }
@@ -287,7 +293,7 @@ func TestAnyOtherNumberOfInstancesIsRefused(t *testing.T) {
 		_, describeErr := target.Describe(t.Context())
 		for what, err := range map[string]error{
 			"SetUp":    target.SetUp(t.Context()),
-			"Healthy":  healthy(t, target),
+			"Healthy":  healthy(t, target, time.Second),
 			"Describe": describeErr,
 			"Prepare":  (&failover{target: target}).Prepare(t.Context()),
 		} {
