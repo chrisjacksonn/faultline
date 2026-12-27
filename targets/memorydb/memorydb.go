@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	"github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/service/cloudtrail"
 	"github.com/aws/aws-sdk-go-v2/service/memorydb"
 
 	"github.com/chrisjacksonn/faultline/internal/core"
@@ -30,18 +31,25 @@ type Target struct {
 // New is this target's core.NewFunc.
 func New(ctx context.Context, cfg core.Config) (core.Target, map[core.CrashType]core.Injector, error) {
 	var api memoryDB
+	var trail cloudTrail
 	if cfg.Region != "" {
 		login, err := config.LoadDefaultConfig(ctx, config.WithRegion(cfg.Region))
 		if err != nil {
 			return nil, nil, err
 		}
 		api = memorydb.NewFromConfig(login)
+		trail = cloudtrail.NewFromConfig(login)
 	}
 	t, err := connect(ctx, cfg, api)
 	if err != nil {
 		return nil, nil, err
 	}
-	return t, map[core.CrashType]core.Injector{}, nil
+	// Off AWS there's no FailoverShard to offer.
+	injectors := map[core.CrashType]core.Injector{}
+	if trail != nil {
+		injectors[core.Failover] = newFailover(t, trail)
+	}
+	return t, injectors, nil
 }
 
 // connect finds the nodes. On AWS it asks for them, and off AWS they're listed

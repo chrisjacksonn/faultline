@@ -18,6 +18,32 @@ import (
 type fakeAWS struct {
 	cluster types.Cluster
 	fail    error // what every call returns, if set
+
+	// failover is what FailoverShard does, and called keeps what it was asked.
+	failover func() error
+	called   []memorydb.FailoverShardInput
+
+	// events is what DescribeEvents returns for the request.
+	events func(*memorydb.DescribeEventsInput) ([]types.Event, error)
+}
+
+func (f *fakeAWS) DescribeEvents(_ context.Context, in *memorydb.DescribeEventsInput, _ ...func(*memorydb.Options)) (*memorydb.DescribeEventsOutput, error) {
+	if f.events == nil {
+		return &memorydb.DescribeEventsOutput{}, nil
+	}
+	events, err := f.events(in)
+	if err != nil {
+		return nil, err
+	}
+	return &memorydb.DescribeEventsOutput{Events: events}, nil
+}
+
+func (f *fakeAWS) FailoverShard(_ context.Context, in *memorydb.FailoverShardInput, _ ...func(*memorydb.Options)) (*memorydb.FailoverShardOutput, error) {
+	f.called = append(f.called, *in)
+	if f.failover != nil {
+		return nil, f.failover()
+	}
+	return &memorydb.FailoverShardOutput{}, nil
 }
 
 func (f *fakeAWS) DescribeClusters(context.Context, *memorydb.DescribeClustersInput, ...func(*memorydb.Options)) (*memorydb.DescribeClustersOutput, error) {

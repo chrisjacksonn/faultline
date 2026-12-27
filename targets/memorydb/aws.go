@@ -15,6 +15,8 @@ import (
 // memoryDB is the part of the MemoryDB API that's used, so tests can pretend.
 type memoryDB interface {
 	DescribeClusters(context.Context, *memorydb.DescribeClustersInput, ...func(*memorydb.Options)) (*memorydb.DescribeClustersOutput, error)
+	DescribeEvents(context.Context, *memorydb.DescribeEventsInput, ...func(*memorydb.Options)) (*memorydb.DescribeEventsOutput, error)
+	FailoverShard(context.Context, *memorydb.FailoverShardInput, ...func(*memorydb.Options)) (*memorydb.FailoverShardOutput, error)
 }
 
 // node is one server of the cluster. Off AWS only the address is known.
