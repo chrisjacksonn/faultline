@@ -66,7 +66,7 @@ func (g *Group) Status() []Status {
 // connections. Once it returns, nothing more is logged. A driver that doesn't
 // come back is left to close its connection later.
 func (g *Group) Stop() {
-	g.once.Do(func() { close(g.stop) })
+	g.halt()
 	g.wg.Wait()
 	closed := make(chan struct{})
 	go func() { g.left.Wait(); close(closed) }()
@@ -74,6 +74,24 @@ func (g *Group) Stop() {
 	case <-closed:
 	case <-time.After(leftoverWait):
 	}
+}
+
+// halt tells every writer to stop after the write it's on.
+func (g *Group) halt() {
+	g.once.Do(func() { close(g.stop) })
+}
+
+// record adds a line to the log for writer w. If that fails it stops every
+// writer and returns false, because nothing may be sent once the log has missed
+// a line.
+func (g *Group) record(w int, rec core.Record) bool {
+	rec.W = w
+	err := g.log.Append(rec)
+	if err != nil {
+		g.update(w, func(st *Status) { st.Err = fmt.Errorf("can't write the log: %w", err) })
+		g.halt()
+	}
+	return err == nil
 }
 
 func (g *Group) update(w int, change func(*Status)) {
@@ -114,10 +132,10 @@ func (g *Group) write(ctx context.Context, w int) {
 	s := g.run.Settings
 	every := time.Second * time.Duration(s.Writers) / time.Duration(s.Rate)
 	var (
-		conn    core.Session
-		lastTry time.Time // when it last tried to connect
-		id      = core.Write{W: w, K: 1}
-		onKey   int // writes sent to the current key
+		conn  core.Session
+		dial  = dialer{w: w}
+		id    = core.Write{W: w, K: 1}
+		onKey int // writes sent to the current key
 		// Spread the writers out, so their writes don't all arrive together.
 		nextDue = time.Now().Add(every * time.Duration(w-1) / time.Duration(s.Writers))
 	)
@@ -130,7 +148,7 @@ func (g *Group) write(ctx context.Context, w int) {
 
 	for !g.stopping(ctx) {
 		if conn == nil {
-			if conn = g.connect(ctx, &lastTry); conn == nil {
+			if conn = g.connect(ctx, &dial); conn == nil {
 				return
 			}
 		}
@@ -147,17 +165,15 @@ func (g *Group) write(ctx context.Context, w int) {
 		}
 		id.N++
 		onKey++
-		if err := g.log.Append(core.Record{T: g.clock.Now(), E: core.EvSend, W: w, K: id.K, N: id.N}); err != nil {
-			g.update(w, func(st *Status) { st.Err = fmt.Errorf("can't write the log: %w", err) })
+		if !g.record(w, core.Record{T: g.clock.Now(), E: core.EvSend, K: id.K, N: id.N}) {
 			return
 		}
 		werr := g.send(ctx, conn, core.Key(g.run.ID, w, id.K), core.Value(g.run.ID, id))
-		rec := core.Record{T: g.clock.Now(), E: core.EvOK, W: w, K: id.K, N: id.N}
+		rec := core.Record{T: g.clock.Now(), E: core.EvOK, K: id.K, N: id.N}
 		if werr != nil {
 			rec.E, rec.Err = core.EvUnknown, werr.Error()
 		}
-		if err := g.log.Append(rec); err != nil {
-			g.update(w, func(st *Status) { st.Err = fmt.Errorf("can't write the log: %w", err) })
+		if !g.record(w, rec) {
 			return
 		}
 		if werr == nil {

@@ -3,10 +3,13 @@ package writer
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/chrisjacksonn/faultline/internal/core"
 )
 
 // TestReconnectEveryTenth checks step 4 of DESIGN.md: after an unknown write the
@@ -75,6 +78,32 @@ func TestSlowLoginWinsOnce(t *testing.T) {
 		g.Stop()
 		if n := db.openConns(); n != 0 {
 			t.Errorf("%d connections are still open", n)
+		}
+	})
+}
+
+// TestNotesWhileAway checks what an outage looks like in the log: a note a
+// second from each writer that says what went wrong, and no more.
+func TestNotesWhileAway(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		db := &scripted{open: func(context.Context) error { return errors.New("connection refused") }}
+		log := &memLog{}
+		g := start(t, 2, db, log)
+		time.Sleep(4500 * time.Millisecond)
+		g.Stop()
+
+		notes := map[int][]time.Duration{}
+		for _, r := range log.lines() {
+			if r.E != core.EvNote || r.Note != "can't connect" || r.Err != "connection refused" {
+				t.Fatalf("unexpected line %+v", r)
+			}
+			notes[r.W] = append(notes[r.W], time.Duration(r.T))
+		}
+		for w := 1; w <= 2; w++ {
+			want := []time.Duration{0, time.Second, 2 * time.Second, 3 * time.Second, 4 * time.Second}
+			if !slices.Equal(notes[w], want) {
+				t.Errorf("writer %d logged notes at %v, want %v", w, notes[w], want)
+			}
 		}
 	})
 }
