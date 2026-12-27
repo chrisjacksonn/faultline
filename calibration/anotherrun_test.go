@@ -4,11 +4,14 @@ package calibration_test
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -202,6 +205,75 @@ func TestKillsCarryOnAfterALostConnection(t *testing.T) {
 		}
 		if len(lost) != 0 {
 			t.Errorf("an honest database lost %d writes", len(lost))
+		}
+	})
+}
+
+// TestNextTryHasKeysOfItsOwn has a spoiled run, so the kill tests make another one on the
+// same database. A write that got stuck in the first can still arrive during the second.
+// If both used the same keys, it could land on top of a newer one, and a database that
+// kept everything would have lost a confirmed write.
+func TestNextTryHasKeysOfItsOwn(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		db := fake.NewDB(fake.Faults{}, 1)
+		batch := core.Batch{Target: "fake", Setup: "default", Crash: core.Failover, Count: 1, Settings: killSettings()}
+		var tries []*confirmations
+		crashOnce(t, batch.Run(1, "test"), func() (core.Target, core.Injector) {
+			tries = append(tries, &confirmations{Target: db})
+			if len(tries) == 1 {
+				return tries[0], spoiledCrash{db.Injector()}
+			}
+			return tries[len(tries)-1], db.Injector()
+		})
+		if len(tries) != 2 || len(tries[0].values) == 0 {
+			t.Fatalf("there were %d tries, want 2 that both wrote something", len(tries))
+		}
+		for _, v := range tries[1].values {
+			if slices.Contains(tries[0].values, v) {
+				t.Fatalf("both runs wrote %s", v)
+			}
+		}
+	})
+}
+
+// dropsOne is an honest server, but the connection that sends its tenth write is lost.
+type dropsOne struct {
+	core.Target
+	writes atomic.Int64
+}
+
+func (d *dropsOne) Open(ctx context.Context) (core.Session, error) {
+	s, err := d.Target.Open(ctx)
+	return droppedSession{s, d}, err
+}
+
+type droppedSession struct {
+	core.Session
+	d *dropsOne
+}
+
+func (s droppedSession) Write(ctx context.Context, key, value string) error {
+	if key != ownerKey && s.d.writes.Add(1) == 10 {
+		return errors.New("connection reset by peer")
+	}
+	return s.Session.Write(ctx, key, value)
+}
+
+// TestLostConnectionWhileWarmingUpGetsAnotherRun is about the README's promise that a busy
+// computer can lose a connection without failing the kill tests. It works because they
+// know the words the tool uses for that. If those change, nothing else would say so.
+func TestLostConnectionWhileWarmingUpGetsAnotherRun(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		db := fake.NewDB(fake.Faults{}, 1)
+		server := &dropsOne{Target: db}
+		batch := core.Batch{Target: "fake", Setup: "default", Crash: core.Failover, Count: 1, Settings: killSettings()}
+		tries := 0
+		crashOnce(t, batch.Run(1, "test"), func() (core.Target, core.Injector) {
+			tries++
+			return server, db.Injector()
+		})
+		if tries != 2 {
+			t.Errorf("there were %d tries, so the lost connection tested nothing", tries)
 		}
 	})
 }
