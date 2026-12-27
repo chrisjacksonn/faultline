@@ -3,12 +3,172 @@ package mysql
 
 import (
 	"context"
+	"database/sql/driver"
 	"errors"
+	"fmt"
+	"io"
+	"net"
+
+	mysqldriver "github.com/go-sql-driver/mysql"
 
 	"github.com/chrisjacksonn/faultline/internal/core"
+	"github.com/chrisjacksonn/faultline/internal/rdsca"
 )
+
+type target struct {
+	cfg  core.Config
+	conf *mysqldriver.Config
+	dial func(ctx context.Context, network, addr string) (net.Conn, error)
+}
 
 // New is this target's core.NewFunc.
 func New(ctx context.Context, cfg core.Config) (core.Target, map[core.CrashType]core.Injector, error) {
 	return nil, nil, errors.New("the mysql target isn't built yet")
+}
+
+func newTarget(cfg core.Config) (*target, error) {
+	if cfg.Database == "" {
+		return nil, errors.New("the config doesn't name a database")
+	}
+	conf := mysqldriver.NewConfig()
+	conf.Net, conf.Addr = "tcp", cfg.Endpoint
+	conf.User, conf.Passwd, conf.DBName = cfg.User, cfg.Password, cfg.Database
+	// Put the values into the query here, so that a write takes one round trip
+	// instead of preparing a statement first.
+	conf.InterpolateParams = true
+	// The driver prints connection errors, which hold the database's address.
+	conf.Logger = &mysqldriver.NopLogger{}
+	if cfg.TLS {
+		tlsConf, err := rdsca.Config(cfg.Endpoint)
+		if err != nil {
+			return nil, err
+		}
+		conf.TLS = tlsConf
+	}
+	var d net.Dialer
+	return &target{cfg: cfg, conf: conf, dial: d.DialContext}, nil
+}
+
+// conn is one connection, straight from the driver. database/sql is left out on
+// purpose: its pool reconnects and tries again by itself.
+type conn struct {
+	c   driverConn
+	raw net.Conn // the socket underneath
+}
+
+type driverConn interface {
+	driver.Conn
+	driver.ExecerContext
+	driver.QueryerContext
+}
+
+// connect makes a new connection, looking the address up again.
+func (t *target) connect(ctx context.Context) (*conn, error) {
+	var raw net.Conn
+	conf := t.conf.Clone()
+	conf.DialFunc = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		c, err := t.dial(ctx, network, addr)
+		raw = c
+		return c, err
+	}
+	connector, err := mysqldriver.NewConnector(conf)
+	if err != nil {
+		return nil, err
+	}
+	dc, err := connector.Connect(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("connecting to MySQL: %w", err)
+	}
+	return &conn{c: dc.(driverConn), raw: raw}, nil
+}
+
+// Close closes the socket first, so that the driver's goodbye to the server
+// can't wait for a server that has gone silent.
+func (c *conn) Close() error {
+	err := c.raw.Close()
+	_ = c.c.Close() // fails, because the socket is closed, and frees the rest
+	return err
+}
+
+func (c *conn) exec(ctx context.Context, query string, args ...string) error {
+	_, err := c.c.ExecContext(ctx, query, named(args))
+	return err
+}
+
+// query returns every row as text. It returns no rows at all if any part of
+// reading them fails.
+func (c *conn) query(ctx context.Context, query string, args ...string) ([][]string, error) {
+	rows, err := c.c.QueryContext(ctx, query, named(args))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var all [][]string
+	values := make([]driver.Value, len(rows.Columns()))
+	for {
+		if err := rows.Next(values); err == io.EOF {
+			return all, nil
+		} else if err != nil {
+			return nil, err
+		}
+		row := make([]string, len(values))
+		for i, v := range values {
+			if b, ok := v.([]byte); ok {
+				row[i] = string(b)
+			} else {
+				row[i] = fmt.Sprint(v)
+			}
+		}
+		all = append(all, row)
+	}
+}
+
+func named(args []string) []driver.NamedValue {
+	out := make([]driver.NamedValue, len(args))
+	for i, a := range args {
+		out[i] = driver.NamedValue{Ordinal: i + 1, Value: a}
+	}
+	return out
+}
+
+// writable returns an error if the server won't take writes, as a server that
+// has just been demoted wouldn't.
+func (c *conn) writable(ctx context.Context) error {
+	rows, err := c.query(ctx, "SELECT @@global.read_only")
+	if err != nil {
+		return err
+	}
+	if len(rows) != 1 || rows[0][0] != "0" {
+		return errors.New("this server is read only")
+	}
+	return nil
+}
+
+// openConn is a new connection to the server that takes writes.
+func (t *target) openConn(ctx context.Context) (*conn, error) {
+	c, err := t.connect(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := c.writable(ctx); err != nil {
+		c.Close()
+		return nil, err
+	}
+	return c, nil
+}
+
+type session struct{ *conn }
+
+// Open makes one writer's own connection.
+func (t *target) Open(ctx context.Context) (core.Session, error) {
+	c, err := t.openConn(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return session{c}, nil
+}
+
+// Write is one statement, so with autocommit on it's also one transaction.
+func (s session) Write(ctx context.Context, key, value string) error {
+	return s.exec(ctx, "INSERT INTO faultline_kv (k, v) VALUES (?, ?) AS new ON DUPLICATE KEY UPDATE v = new.v", key, value)
 }
