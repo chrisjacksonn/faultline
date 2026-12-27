@@ -58,7 +58,8 @@ aws s3 sync s3://BUCKET/runs runs-from-aws/STACK/BUCKET
 A stack that's put up again has a new bucket, and numbers its runs from 1 again. That's fine, because every name also ends in five random characters. The folder for each bucket shows which session a log is from, and `faultline report` takes them all together.
 
 - A new binary needs `make runner` and `terraform apply`. The next batch picks it up.
-- A change in `server/` replaces the server on the next apply, which ends whatever is running. A newer Amazon Linux image doesn't. The next batch gets the earlier runs back from the bucket and numbers its own after them.
+- AWS stops the server when the spending limit pauses the project. `terraform apply` keeps a stopped server and its disk, and doesn't start it: `aws ec2 start-instances --instance-ids ID` does. Then start the batch again with the same name.
+- A change in `server/` replaces the server on the next apply, also a stopped one, which ends whatever is running and deletes its disk. So start a stopped server first, and copy its logs. A newer Amazon Linux image doesn't replace it. The next batch gets the earlier runs back from the bucket and numbers its own after them.
 - Every stack makes a VPC of its own, and AWS allows 5 VPCs in a region unless you ask for more. A default VPC counts too, so expect the fifth stack at the same time to be refused.
 - After a restart of the server, start the batch again with the same name. The log that was cut off is only copied once that has happened, because faultline judges it first.
 
@@ -77,6 +78,7 @@ A stack that's put up again has a new bucket, and numbers its runs from 1 again.
 - That the real `aws` command downloads the binary, copies only what `faultline-sync` means it to, and brings the earlier runs back to a new server.
 - That every service accepts the runner's condition on the `stack` tag, so that a finished crash moves `delete-after` on the whole stack. Check the tags after the first crash. If one is refused, faultline stops the batch and says so.
 - That `send-command` finds `faultline-start` and the batch keeps going after the command is over.
+- That `terraform apply` keeps a stopped server, and that `start-instances` brings it back to Session Manager with its disk.
 - That a server which Terraform replaces during a batch still copies that batch's last logs before it's gone.
 - That everything is tagged, including the disk and the network interface. The default route table, network ACL and security group that come with a VPC have no tags: nothing uses them, and they go with the VPC.
 - That `terraform destroy` works first time with files in the bucket.

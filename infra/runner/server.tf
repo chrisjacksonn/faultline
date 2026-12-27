@@ -82,10 +82,12 @@ resource "aws_instance" "runner" {
 
   tags = { Name = "faultline-${var.stack}-runner" }
 
-  # Amazon publishes a new image every few weeks. Without this, the next apply
-  # would replace the server, along with whatever it's running.
+  # Either of these would make the next apply replace the server, along with
+  # whatever it's running or still has on its disk. Amazon publishes a new image
+  # every few weeks. And a stopped server has no public address, so Terraform
+  # reads that it never got one.
   lifecycle {
-    ignore_changes = [ami]
+    ignore_changes = [ami, associate_public_ip_address]
   }
 
   # It downloads the binary as it boots, so everything it needs comes first.
