@@ -31,9 +31,11 @@ type Job struct {
 var errStuck = errors.New("the database didn't come back in time")
 
 const (
-	beatEvery = time.Second
-	pollEvery = 20 * time.Millisecond
-	readChunk = 500
+	beatEvery   = time.Second
+	pollEvery   = 20 * time.Millisecond
+	readChunk   = 500
+	readTimeout = 30 * time.Second // for one try at one chunk
+	prepTimeout = 5 * time.Minute  // for everything before the writers start
 )
 
 // RunOnce does one crash from start to finish, as DESIGN.md describes, and
@@ -41,18 +43,9 @@ const (
 // log. Anything that goes wrong after the start makes the run invalid instead. The
 // error is core.ErrLimit if AWS turned the crash command down for the day.
 func RunOnce(ctx context.Context, j Job) (core.Result, error) {
-	if err := j.Target.Healthy(ctx); err != nil {
-		return core.Result{}, fmt.Errorf("the database isn't ready: %w", err)
-	}
-	if err := j.Target.SetUp(ctx); err != nil {
-		return core.Result{}, fmt.Errorf("setting up: %w", err)
-	}
-	info, err := j.Target.Describe(ctx)
+	info, err := prepare(ctx, j)
 	if err != nil {
-		return core.Result{}, fmt.Errorf("describing the database: %w", err)
-	}
-	if err := j.Injector.Prepare(ctx); err != nil {
-		return core.Result{}, fmt.Errorf("preparing the crash: %w", err)
+		return core.Result{}, err
 	}
 	log, err := eventlog.Create(j.LogPath, j.Secrets...)
 	if err != nil {
@@ -84,6 +77,26 @@ func RunOnce(ctx context.Context, j Job) (core.Result, error) {
 		err = core.ErrLimit
 	}
 	return res, err
+}
+
+// prepare does everything that comes before the log starts.
+func prepare(ctx context.Context, j Job) (core.Info, error) {
+	ctx, cancel := context.WithTimeout(ctx, prepTimeout)
+	defer cancel()
+	if err := j.Target.Healthy(ctx); err != nil {
+		return core.Info{}, fmt.Errorf("the database isn't ready: %w", err)
+	}
+	if err := j.Target.SetUp(ctx); err != nil {
+		return core.Info{}, fmt.Errorf("setting up: %w", err)
+	}
+	info, err := j.Target.Describe(ctx)
+	if err != nil {
+		return core.Info{}, fmt.Errorf("describing the database: %w", err)
+	}
+	if err := j.Injector.Prepare(ctx); err != nil {
+		return core.Info{}, fmt.Errorf("preparing the crash: %w", err)
+	}
+	return info, nil
 }
 
 // judge compresses a finished log and checks it.
@@ -223,13 +236,14 @@ func (r *run) warmUp(ctx context.Context, g *writer.Group) error {
 func (r *run) crash(ctx context.Context, g *writer.Group, sent int64) error {
 	s := r.Run.Settings
 	ctx, cancel := context.WithTimeout(ctx, s.GiveUp)
-	defer cancel()
 	type outcome struct {
 		note string
 		err  error
 	}
 	proof := make(chan outcome, 1)
-	go func() {
+	var wg sync.WaitGroup
+	defer func() { cancel(); wg.Wait() }() // a crash command must never outlive its run
+	wg.Go(func() {
 		if err := r.Injector.Fire(ctx); err != nil {
 			proof <- outcome{err: fmt.Errorf("sending the crash command: %w", err)}
 			return
@@ -239,7 +253,7 @@ func (r *run) crash(ctx context.Context, g *writer.Group, sent int64) error {
 			err = fmt.Errorf("proving the crash: %w", err)
 		}
 		proof <- outcome{note, err}
-	}()
+	})
 
 	proven := int64(0)
 	for {
@@ -285,8 +299,11 @@ func (r *run) readBack(ctx context.Context, pass int, ids []core.Write) error {
 		}
 		var found map[string]string
 		for {
+			try, cancel := context.WithTimeout(ctx, readTimeout)
 			var err error
-			if found, err = r.Target.ReadBack(ctx, names); err == nil {
+			found, err = r.Target.ReadBack(try, names)
+			cancel()
+			if err == nil {
 				break
 			}
 			if time.Now().After(deadline) {
