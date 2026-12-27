@@ -36,3 +36,17 @@ func TestNewOffersCrashes(t *testing.T) {
 		t.Error("on AWS without a cluster identifier there's nothing to fail over")
 	}
 }
+
+// The results are published for each crash type on its own, so each one has to
+// ask for its own kind of crash.
+func TestEachCrashTypeAsksForItsOwnCrash(t *testing.T) {
+	_, crashes, err := New(t.Context(), testConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for crash, want := range map[core.CrashType]string{core.InstanceCrash: "instance", core.NodeCrash: "node"} {
+		if got := crashes[crash].(*sqlCrash).kind; got != want {
+			t.Errorf("%s asks for %q, want %q", crash, got, want)
+		}
+	}
+}

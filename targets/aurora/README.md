@@ -44,5 +44,6 @@ Run them with `make docker-test PKG=./targets/aurora/...`, and the Terraform tes
 - That a failover works from the runner: the DNS change, the certificate check, and how long the API lags.
 - The wording of the failover events, and how often AWS accepts a failover and doesn't do it.
 - That the IAM policy is enough, and that `terraform apply` twice changes nothing and `terraform destroy` works first time.
+- Whether deleting the cluster leaves a snapshot behind all the same, and whether it costs anything. AWS has an event for one it makes while it deletes a cluster (RDS-EVENT-0659, with names that begin `rds-delete:`), so look at the cluster snapshots after the first `terraform destroy`.
 - That `db.t4g.medium` and 17.11 are offered in the first two zones.
 - How many I/Os one small write really costs.

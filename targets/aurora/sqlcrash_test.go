@@ -164,3 +164,26 @@ func TestPrepareClosesTheLastConnection(t *testing.T) {
 		t.Errorf("open connections: first %v, second %v", first.open, second.open)
 	}
 }
+
+// After a crash the address can lead to a server that takes the connection and
+// then says nothing. One look like that mustn't use up the whole wait.
+func TestASilentServerCantHoldUpProof(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		restarted := before
+		restarted.oldest = noon.Add(20 * time.Second)
+		looks := 0
+		crash := &sqlCrash{before: before, look: func(ctx context.Context) (sighting, error) {
+			if looks++; looks == 1 {
+				<-ctx.Done()
+				return sighting{}, ctx.Err()
+			}
+			return restarted, nil
+		}}
+		ctx, cancel := context.WithTimeout(t.Context(), 15*time.Minute)
+		defer cancel()
+		start := time.Now()
+		if _, err := crash.Proof(ctx); err != nil || time.Since(start) > 5*time.Second {
+			t.Errorf("after %s: %v", time.Since(start), err)
+		}
+	})
+}

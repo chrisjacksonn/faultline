@@ -64,3 +64,38 @@ run "the_runner_may_only_fail_over_and_look" {
     error_message = "Only DescribeEvents may be allowed on everything."
   }
 }
+
+run "nothing_else_happens_during_a_test" {
+  command = plan
+
+  assert {
+    condition     = aws_rds_cluster.this.preferred_backup_window == "17:00-17:30"
+    error_message = "Backups run when the README says."
+  }
+
+  assert {
+    condition = alltrue([
+      for w in concat([aws_rds_cluster.this.preferred_maintenance_window], aws_rds_cluster_instance.this[*].preferred_maintenance_window) : w == "mon:18:00-mon:18:30"
+    ])
+    error_message = "Maintenance on the cluster and on both instances happens when the README says."
+  }
+}
+
+run "in_the_private_network_of_the_runner" {
+  command = apply # the names of the subnets only exist after it
+
+  assert {
+    condition     = toset(aws_db_subnet_group.this.subnet_ids) == toset(module.runner.db_subnet_ids)
+    error_message = "The databases go in the subnets that have no route to the internet."
+  }
+
+  assert {
+    condition     = alltrue([for g in concat([aws_rds_cluster.this.db_subnet_group_name], aws_rds_cluster_instance.this[*].db_subnet_group_name) : g == aws_db_subnet_group.this.name])
+    error_message = "Without a subnet group of its own, the cluster lands in the account's default network."
+  }
+
+  assert {
+    condition     = aws_rds_cluster.this.vpc_security_group_ids == toset([module.runner.db_security_group_id])
+    error_message = "Only the runner may reach the database."
+  }
+}

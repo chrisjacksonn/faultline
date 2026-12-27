@@ -76,7 +76,7 @@ resource "aws_rds_cluster" "this" {
   preferred_backup_window      = local.backup_window
   preferred_maintenance_window = local.maintenance_window
 
-  # So that terraform destroy works first time and leaves nothing behind.
+  # So that terraform destroy works first time and keeps no snapshot or backups.
   deletion_protection      = false
   skip_final_snapshot      = true
   delete_automated_backups = true

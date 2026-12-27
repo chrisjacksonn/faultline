@@ -168,3 +168,33 @@ func TestAPanicIsNotARefusal(t *testing.T) {
 		t.Error("a connection from before the crash still works, so nothing crashed")
 	}
 }
+
+// PostgreSQL starts background processes all the time, and replaces some that
+// stop. Only when even the oldest one is new did they all restart.
+func TestOneNewBackgroundProcessIsNotProof(t *testing.T) {
+	t.Parallel()
+	p := startPostgres(t)
+	p.run(t, auroraFunctions...)
+	p.run(t, "CREATE OR REPLACE FUNCTION aurora_inject_crash(kind text) RETURNS void LANGUAGE sql AS ''")
+	_, crash := injector(t, p.config(p.c.Addr()), core.InstanceCrash)
+	eventually(t, "the crash is prepared", func() bool { return crash.Prepare(within(t)) == nil })
+	if err := crash.Fire(within(t)); err != nil {
+		t.Fatal(err)
+	}
+	p.run(t, `DO $$
+		DECLARE stopped timestamptz := clock_timestamp();
+		BEGIN
+			PERFORM pg_terminate_backend(pid) FROM pg_stat_activity WHERE backend_type = 'autovacuum launcher';
+			FOR i IN 1..200 LOOP
+				PERFORM pg_stat_clear_snapshot();
+				IF EXISTS (SELECT 1 FROM pg_stat_activity WHERE backend_type = 'autovacuum launcher' AND backend_start > stopped) THEN
+					RETURN;
+				END IF;
+				PERFORM pg_sleep(0.05);
+			END LOOP;
+			RAISE EXCEPTION 'the launcher never came back';
+		END $$`)
+	if note, err := proofWithin(t, crash, 3*time.Second); err == nil {
+		t.Errorf("accepted %q as proof although nothing crashed", note)
+	}
+}
