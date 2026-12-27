@@ -24,7 +24,6 @@ type scripted struct {
 
 	mu    sync.Mutex
 	rows  map[string]string
-	born  time.Time
 	shot  time.Time // when Fire was called last
 	fired int       // how often Fire was called
 	conns int       // open connections
@@ -32,7 +31,7 @@ type scripted struct {
 
 var errRefused = errors.New("connection refused")
 
-func newScripted() *scripted { return &scripted{rows: map[string]string{}, born: time.Now()} }
+func newScripted() *scripted { return &scripted{rows: map[string]string{}} }
 
 func call(ctx context.Context, f func(context.Context) error) error {
 	if f == nil {

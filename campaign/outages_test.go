@@ -1,9 +1,9 @@
 package campaign
 
 import (
-	"fmt"
-	"strings"
+	"path/filepath"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/chrisjacksonn/faultline/internal/core"
@@ -44,35 +44,34 @@ func TestPretendOutages(t *testing.T) {
 	}
 }
 
-// TestScriptedOutages does the same for the four ways a server can look while
-// it's away. Which one it is may not change the number, except that a silent
-// server is only noticed when the first write times out, after 1 second.
-func TestScriptedOutages(t *testing.T) {
-	t.Parallel()
-	for _, how := range []failing{refusing, resetting, freezing, goesSilent} {
-		t.Run(string(how), func(t *testing.T) {
-			t.Parallel()
-			table := &strings.Builder{}
-			for _, down := range lengths {
-				if how == resetting && down > 20*time.Second {
-					break // it makes a huge log, because every login leads to another unknown write
-				}
-				db := &server{outages: []outage{{37 * time.Millisecond, 37*time.Millisecond + down, how}}}
-				res, _ := crashOnce(t, db, db, giveUp(down+10*time.Second))
-				if res.Judged == nil {
-					t.Fatalf("got %s (%s)", res.Outcome, res.Reason)
-				}
-				got, most := time.Duration(res.Judged.Downtime), down+mayAdd
-				fmt.Fprintf(table, "\n%-7s down %6.3fs  reported %6.3fs  added %5.3fs  unknown writes %5d  logins %5d",
-					how, down.Seconds(), got.Seconds(), (got - down).Seconds(), res.Unknown, db.logins)
-				if how == goesSilent {
-					most = max(down, core.Defaults().WriteTimeout) + mayAdd
-				}
-				if got < down || got > most {
-					t.Errorf("down for %s, but the checker says %.3fs, which is %.3fs too long", down, got.Seconds(), (got - down).Seconds())
-				}
-			}
-			t.Log(table)
-		})
-	}
+// crashOnce runs one crash from start to finish in simulated time and returns what
+// the checker made of it, together with the log. It warms up and settles for a
+// shorter time than usual, because neither adds to the downtime, and it has fewer
+// writers, but each one is as fast as usual.
+func crashOnce(t *testing.T, target core.Target, in core.Injector, change func(*core.Settings)) (res core.Result, log []core.Record) {
+	t.Helper()
+	synctest.Test(t, func(t *testing.T) {
+		s := core.Defaults()
+		s.WarmUp, s.Settle = time.Second, 2*time.Second
+		s.Writers, s.Rate = 3, 150
+		if change != nil {
+			change(&s)
+		}
+		batch := core.Batch{Target: "fake", Setup: "default", Crash: core.Failover, Count: 1, Settings: s}
+		path := filepath.Join(t.TempDir(), "run.jsonl")
+		var err error
+		if res, err = RunOnce(t.Context(), Job{Run: batch.Run(1, "test"), Target: target, Injector: in, LogPath: path}); err != nil {
+			t.Fatal(err)
+		}
+		if log, err = core.ReadLogFile(path + ".gz"); err != nil {
+			t.Fatal(err)
+		}
+	})
+	return res, log
+}
+
+// giveUp sets how long to wait, for a crash that nobody may notice. Such a run
+// keeps writing until then.
+func giveUp(after time.Duration) func(*core.Settings) {
+	return func(s *core.Settings) { s.GiveUp = after }
 }

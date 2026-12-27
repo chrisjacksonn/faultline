@@ -5,7 +5,8 @@ Tests whose right answer is known before the tool gives its own. [docs/calibrati
 | File | What it breaks | How the right answer is known |
 |---|---|---|
 | `bugs_test.go` | a pretend database, the log, or the tool's own network, in 22 ways | from what was planted |
-| `outages_test.go` | a pretend server that goes away for an exact time | from the script it follows |
+| `outages_test.go`, `howitfails_test.go` | a pretend server that goes away for an exact time | from the script it follows |
+| `realconnections_test.go` | a real connection to a server that's cut off, in real time | from when the other server takes over |
 | `backtwice_test.go`, `handover_test.go`, `leftopen_test.go` | a server that comes back for one write, or an old one that wakes up next to the new one | from the script it follows |
 | `busyserver_test.go`, `slowwrite_test.go` | a server that needs long for logins or writes | from the script it follows |
 | `breakthetool_test.go`, `unsaved_test.go` | the tool: killed, stopped, frozen, its disk full, its network cut, a result it can't save | the database is honest, so nothing may ever be lost |

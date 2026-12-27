@@ -1,4 +1,4 @@
-package campaign
+package calibration
 
 import (
 	"bufio"
@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/chrisjacksonn/faultline/campaign"
 	"github.com/chrisjacksonn/faultline/internal/core"
 	"github.com/chrisjacksonn/faultline/internal/proxy"
 )
@@ -20,17 +21,17 @@ import (
 // The crash takes the first one away, and once the second has taken over, the name
 // leads to that one, like an endpoint of AWS.
 type networked struct {
-	*server
-	how    failing // refusing or goesSilent
+	*scripted
+	how    away // refuses or goesSilent
 	down   time.Duration
 	first  *proxy.Proxy
 	second string
 	name   atomic.Value // the address it leads to right now
 }
 
-func newNetworked(t *testing.T, how failing, down time.Duration) *networked {
+func newNetworked(t *testing.T, how away, down time.Duration) *networked {
 	t.Helper()
-	d := &networked{server: &server{}, how: how, down: down}
+	d := &networked{scripted: &scripted{}, how: how, down: down}
 	var addrs [2]string
 	for i := range addrs {
 		ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -103,7 +104,7 @@ func (s *tcpSession) Write(ctx context.Context, key, value string) error {
 }
 
 func (d *networked) Fire(context.Context) error {
-	if d.how == refusing {
+	if d.how == refuses {
 		d.first.Cut()
 	} else {
 		d.first.Silence()
@@ -113,7 +114,7 @@ func (d *networked) Fire(context.Context) error {
 }
 
 func (d *networked) Proof(ctx context.Context) (string, error) {
-	return "the name leads to the other server", sleep(ctx, d.down)
+	return "the name leads to the other server", wait(ctx, d.down)
 }
 
 // TestRealConnections checks that the outages in the other tests aren't a trick of
@@ -123,7 +124,7 @@ func (d *networked) Proof(ctx context.Context) (string, error) {
 // silent server before it can try again is almost two seconds late every time.
 func TestRealConnections(t *testing.T) {
 	const down, mostOff = 1250 * time.Millisecond, time.Second
-	for _, how := range []failing{refusing, goesSilent} {
+	for _, how := range []away{refuses, goesSilent} {
 		t.Run(string(how), func(t *testing.T) {
 			t.Parallel()
 			var said []string
@@ -133,7 +134,7 @@ func TestRealConnections(t *testing.T) {
 				s.WarmUp, s.Settle, s.Reread = 300*time.Millisecond, 1200*time.Millisecond, 100*time.Millisecond
 				s.Writers, s.Rate = 5, 250
 				batch := core.Batch{Target: "fake", Setup: "default", Crash: core.Failover, Count: 1, Settings: s}
-				res, err := RunOnce(t.Context(), Job{Run: batch.Run(1, "test"), Target: d, Injector: d, LogPath: filepath.Join(t.TempDir(), "run.jsonl")})
+				res, err := campaign.RunOnce(t.Context(), campaign.Job{Run: batch.Run(1, "test"), Target: d, Injector: d, LogPath: filepath.Join(t.TempDir(), "run.jsonl")})
 				if err != nil {
 					t.Fatal(err)
 				}
