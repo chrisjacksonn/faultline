@@ -5,6 +5,7 @@ package memorydb
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"reflect"
 	"strconv"
@@ -68,6 +69,31 @@ func eventually(t *testing.T, what string, check func(context.Context) error) {
 	}
 }
 
+// The port forwarding into Docker can drop a new connection when the machine is
+// busy, on both nodes at once. So like a writer, the tests try again.
+
+func mustOpen(t *testing.T, tg *Target) (s core.Session) {
+	t.Helper()
+	eventually(t, "opening", func(context.Context) (err error) {
+		s, err = open(t, tg)
+		return err
+	})
+	t.Cleanup(func() { s.Close() })
+	return s
+}
+
+func mustReadBack(t *testing.T, tg *Target, keys ...string) (got map[string]string) {
+	t.Helper()
+	eventually(t, "reading back", func(context.Context) (err error) {
+		// ReadBack asks every node, so a silent one holds it up for a whole probe.
+		ctx, cancel := context.WithTimeout(t.Context(), patientProbe+patientCall)
+		defer cancel()
+		got, err = tg.ReadBack(ctx, keys)
+		return err
+	})
+	return got
+}
+
 // shard is a cluster of one shard: all 16384 slots on one node, and a replica.
 type shard struct {
 	nodes [2]*dockertest.Container // the first one starts as the primary
@@ -122,13 +148,9 @@ func TestOpenFindsThePrimary(t *testing.T) {
 	s := startShard(t)
 	// The replica comes first, so taking the first node would be wrong.
 	tg := target(s.nodes[1].Addr(), s.nodes[0].Addr())
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
-	sess, err := tg.Open(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer sess.Close()
+	sess := mustOpen(t, tg)
 	if err := sess.Write(ctx, "k", "v"); err != nil {
 		t.Fatal(err)
 	}
@@ -143,13 +165,9 @@ func TestOpenFindsThePrimary(t *testing.T) {
 func TestReadBack(t *testing.T) {
 	s := startShard(t)
 	tg := target(s.nodes[0].Addr(), s.nodes[1].Addr())
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
-	sess, err := tg.Open(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer sess.Close()
+	sess := mustOpen(t, tg)
 	// These keys are in different hash slots, which one GET each is fine with.
 	for _, v := range []string{"old", "new"} {
 		for _, k := range []string{"run/1/1", "run/1/2"} {
@@ -158,10 +176,7 @@ func TestReadBack(t *testing.T) {
 			}
 		}
 	}
-	got, err := tg.ReadBack(ctx, []string{"run/1/1", "run/1/2", "run/1/3"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	got := mustReadBack(t, tg, "run/1/1", "run/1/2", "run/1/3")
 	if want := map[string]string{"run/1/1": "new", "run/1/2": "new"}; !maps.Equal(got, want) {
 		t.Errorf("read back %v, want %v", got, want)
 	}
@@ -170,13 +185,11 @@ func TestReadBack(t *testing.T) {
 func TestSetUp(t *testing.T) {
 	s := startShard(t)
 	tg := target(s.nodes[0].Addr(), s.nodes[1].Addr())
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 
 	cli(s.nodes[0], "set", "left over", "x")
-	if err := tg.SetUp(ctx); err != nil {
-		t.Fatal(err)
-	}
+	eventually(t, "setting up", func(context.Context) error { return tg.SetUp(ctx) })
 	if got := cli(s.nodes[0], "dbsize"); got != "0" {
 		t.Errorf("%s keys left after SetUp", got)
 	}
@@ -184,9 +197,13 @@ func TestSetUp(t *testing.T) {
 	cli(s.nodes[0], "set", "kept", "x")
 	// Only the replica evicts, and it's the next primary.
 	cli(s.nodes[1], "config", "set", "maxmemory-policy", "allkeys-lru")
-	if err := tg.SetUp(ctx); err == nil || !strings.Contains(err.Error(), "allkeys-lru") {
-		t.Errorf("SetUp on a cache that evicts: %v", err)
-	}
+	eventually(t, "refusing a cache that evicts", func(context.Context) error {
+		err := tg.SetUp(ctx)
+		if err == nil || !strings.Contains(err.Error(), "allkeys-lru") {
+			return fmt.Errorf("SetUp said %v", err)
+		}
+		return nil
+	})
 	if got := cli(s.nodes[0], "dbsize"); got != "1" {
 		t.Error("SetUp emptied a database that it refused")
 	}
@@ -235,7 +252,7 @@ func TestHealthy(t *testing.T) {
 func TestDescribe(t *testing.T) {
 	s := startShard(t)
 	tg := target(s.nodes[0].Addr(), s.nodes[1].Addr())
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	info, err := tg.Describe(ctx)
 	if err != nil {

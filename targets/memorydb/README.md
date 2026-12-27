@@ -17,7 +17,7 @@ Setups: `default`.
 - **The limit:** count with `internal/limit` and refuse a sixth crash before asking AWS. Also look in CloudTrail for `FailoverShard` in the last 24 hours, because the file disappears with the server. The error says when the next one is allowed. A failover is counted as soon as it's sent, even if AWS then refuses it.
 - **Proof:** the other node now says that it's the primary. AWS's events go in the note. Its documentation has two different wordings for them, so accept both.
 - **Healthy:** the cluster and both nodes are `available`, both answer, one is the primary and the other a replica whose link is up, and they're in different zones.
-- **Describe:** the version and most settings come from AWS's description of the running cluster, and `maxmemory_policy` comes from the database.
+- **Describe:** the version and most settings come from AWS's description of the running cluster, and `maxmemory_policy` comes from the database. It also quotes what AWS promises about confirmed writes, and says that a writer asks every node for its role.
 - **Terraform:** no snapshots, TLS on, and our own parameter group. No password, because only the runner can reach the port. Maintenance is on Sundays from 08:00 to 09:00 UTC, the snapshot window is 06:00 to 07:00 UTC, and there are no automatic upgrades. Destroying it takes at least 5 minutes.
 - **Price:** $0.067 an hour for both nodes and $0.024 for the runner. Writes are free up to 10 TB a month.
 
@@ -38,3 +38,4 @@ Setups: `default`.
 - How long CloudTrail takes to list a failover. Until it does, only the file knows about it.
 - How long a failover takes, how long until the next one is possible, and the wording of its events.
 - Whether a failover ever leaves two nodes calling themselves the primary.
+- Whether a newly promoted node refuses writes for a moment although `ROLE` already calls it the primary, as a one shard cluster in a container does.

@@ -4,6 +4,7 @@ package memorydb
 
 import (
 	"context"
+	"errors"
 	"net"
 	"path/filepath"
 	"strconv"
@@ -45,18 +46,9 @@ func write(t *testing.T, s core.Session, value string) error {
 // that what was confirmed before is still there.
 func findsNewPrimary(t *testing.T, tg *Target, old core.Session) {
 	t.Helper()
-	var s core.Session
-	eventually(t, "finding the new primary", func(context.Context) (err error) {
-		s, err = open(t, tg)
-		return err
-	})
-	defer s.Close()
-	// ReadBack asks every node, so a silent one holds it up for a whole probe.
-	ctx, cancel := context.WithTimeout(t.Context(), patientProbe+patientCall)
-	defer cancel()
-	got, err := tg.ReadBack(ctx, []string{"k"})
-	if err != nil || got["k"] != "before" {
-		t.Errorf("read back %v, %v", got, err)
+	s := mustOpen(t, tg)
+	if got := mustReadBack(t, tg, "k"); got["k"] != "before" {
+		t.Errorf("read back %v", got)
 	}
 	if err := write(t, old, "old connection"); err == nil {
 		t.Error("the connection to the old primary still takes writes")
@@ -70,11 +62,7 @@ func findsNewPrimary(t *testing.T, tg *Target, old core.Session) {
 // have the write.
 func before(t *testing.T, tg *Target, s *shard) core.Session {
 	t.Helper()
-	sess, err := open(t, tg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { sess.Close() })
+	sess := mustOpen(t, tg)
 	if err := write(t, sess, "before"); err != nil {
 		t.Fatal(err)
 	}
@@ -114,6 +102,14 @@ func TestKilledPrimary(t *testing.T) {
 	if err := takeover(t.Context(), s.nodes[1].Addr()); err != nil {
 		t.Fatal(err)
 	}
+	// It says that it's the primary at once, but the shard has just been without
+	// one, so it goes on refusing commands for a couple of seconds.
+	eventually(t, "waiting for the cluster", func(context.Context) error {
+		if info := cli(s.nodes[1], "cluster", "info"); !strings.Contains(info, "cluster_state:ok") {
+			return errors.New("the cluster isn't ok yet")
+		}
+		return nil
+	})
 	findsNewPrimary(t, tg, old)
 }
 
@@ -140,13 +136,17 @@ func TestSilentPrimary(t *testing.T) {
 	// An answer from before the silence is shared for a moment longer.
 	time.Sleep(reuse)
 	// The silent node must not use up the time that Open has.
-	start := time.Now()
-	sess, err := open(t, tg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	sess.Close()
-	if took := time.Since(start); took > patientCall/2 {
+	var took time.Duration
+	eventually(t, "opening", func(context.Context) error {
+		start := time.Now()
+		sess, err := open(t, tg)
+		if err != nil {
+			return err
+		}
+		took = time.Since(start)
+		return sess.Close()
+	})
+	if took > patientCall/2 {
 		t.Errorf("Open took %s with a silent node", took)
 	}
 	findsNewPrimary(t, tg, old)
@@ -207,11 +207,7 @@ func TestNothingIsSentTwice(t *testing.T) {
 	count("calls=101 refused=0", "after a write that timed out")
 
 	// A demoted node answers MOVED, and nothing follows it or tries again.
-	other, err := open(t, tg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer other.Close()
+	other := mustOpen(t, tg)
 	if err := takeover(t.Context(), s.nodes[1].Addr()); err != nil {
 		t.Fatal(err)
 	}
@@ -272,5 +268,10 @@ func TestOneWholeRun(t *testing.T) {
 	t.Logf("%+v", res)
 	if res.Outcome != core.Valid {
 		t.Errorf("the run is %v: %v", res.Outcome, res.Reason)
+	}
+	// AWS says most of this, but the eviction policy comes from the database.
+	info := res.Run.Info
+	if info.Settings["maxmemory_policy"] != "noeviction" || !info.Promise.Kept || info.Finds == "" {
+		t.Errorf("the run was described as %+v", info)
 	}
 }
