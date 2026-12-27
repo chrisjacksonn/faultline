@@ -19,7 +19,8 @@ type Group struct {
 	log    core.Log
 	stop   chan struct{}
 	once   sync.Once
-	wg     sync.WaitGroup
+	wg     sync.WaitGroup // the writers
+	left   sync.WaitGroup // connections that were given up on and aren't closed yet
 
 	mu     sync.Mutex
 	status []Status
@@ -34,6 +35,10 @@ type Status struct {
 	CleanSince  int64 // when its first write since the last unknown one was confirmed, 0 while it's waiting for that
 	Err         error // why it had to stop by itself, which only happens when the log can't be written
 }
+
+// leftoverWait is how long Stop waits for a driver that's still busy with a
+// connection nobody wants any more.
+const leftoverWait = time.Second
 
 // Start starts run.Settings.Writers writers and returns straight away. They write
 // until Stop is called or ctx ends.
@@ -58,10 +63,17 @@ func (g *Group) Status() []Status {
 }
 
 // Stop lets every writer finish and log the write it's on, then closes all the
-// connections. Once it returns, nothing more is written.
+// connections. Once it returns, nothing more is logged. A driver that doesn't
+// come back is left to close its connection later.
 func (g *Group) Stop() {
 	g.once.Do(func() { close(g.stop) })
 	g.wg.Wait()
+	closed := make(chan struct{})
+	go func() { g.left.Wait(); close(closed) }()
+	select {
+	case <-closed:
+	case <-time.After(leftoverWait):
+	}
 }
 
 func (g *Group) update(w int, change func(*Status)) {
@@ -110,7 +122,7 @@ func (g *Group) write(ctx context.Context, w int) {
 	)
 	defer func() {
 		if conn != nil {
-			conn.Close()
+			g.drop(conn)
 		}
 	}()
 	g.update(w, func(st *Status) { st.Keys = 1 })
@@ -143,9 +155,7 @@ func (g *Group) write(ctx context.Context, w int) {
 			g.update(w, func(st *Status) { st.Err = fmt.Errorf("can't write the log: %w", err) })
 			return
 		}
-		wctx, cancel := context.WithTimeout(ctx, s.WriteTimeout)
-		werr := conn.Write(wctx, core.Key(g.run.ID, w, id.K), core.Value(g.run.ID, id))
-		cancel()
+		werr := g.send(ctx, conn, core.Key(g.run.ID, w, id.K), core.Value(g.run.ID, id))
 		rec := core.Record{T: g.clock.Now(), E: core.EvOK, W: w, K: id.K, N: id.N}
 		if werr != nil {
 			rec.E, rec.Err = core.EvUnknown, werr.Error()
@@ -164,8 +174,7 @@ func (g *Group) write(ctx context.Context, w int) {
 			continue
 		}
 		g.update(w, func(st *Status) { st.LastUnknown, st.CleanSince = rec.T, 0 })
-		conn.Close()
-		conn = nil
+		conn = nil             // send has seen to closing it
 		onKey = s.WritesPerKey // the write may still land, so never touch this key again
 	}
 }
@@ -174,4 +183,41 @@ func (g *Group) open(ctx context.Context) (core.Session, error) {
 	ctx, cancel := context.WithTimeout(ctx, g.run.Settings.OpenTimeout)
 	defer cancel()
 	return g.target.Open(ctx)
+}
+
+// send writes once, and waits for the answer or for the end of WriteTimeout,
+// whichever comes first. The driver runs on a goroutine of its own, because one
+// that ignores its deadline must not hang the run. If send returns an error, the
+// connection is no good any more and send sees to closing it.
+func (g *Group) send(ctx context.Context, conn core.Session, key, value string) error {
+	ctx, cancel := context.WithTimeout(ctx, g.run.Settings.WriteTimeout)
+	defer cancel()
+	answer := make(chan error, 1)
+	go func() {
+		err := conn.Write(ctx, key, value)
+		if err == nil {
+			err = ctx.Err() // a yes after the deadline is too late
+		}
+		answer <- err
+	}()
+	select {
+	case err := <-answer:
+		if err != nil {
+			g.drop(conn)
+		}
+		return err
+	case <-ctx.Done():
+		// A session is for one goroutine at a time, so it can only be closed
+		// once the write has returned.
+		g.left.Go(func() {
+			<-answer
+			conn.Close()
+		})
+		return ctx.Err()
+	}
+}
+
+// drop closes a connection without making the writer wait for it.
+func (g *Group) drop(conn core.Session) {
+	g.left.Go(func() { conn.Close() })
 }
