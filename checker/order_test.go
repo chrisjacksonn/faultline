@@ -20,37 +20,39 @@ func TestLinesOutOfOrder(t *testing.T) {
 		if c.Want.Outcome != core.Valid {
 			continue
 		}
-		rng := rand.New(rand.NewPCG(1, uint64(i)))
-		recs, err := core.ReadLog(bytes.NewReader(c.Log))
-		if err != nil {
-			t.Fatal(err)
-		}
-		lines := bytes.SplitAfter(c.Log, []byte("\n"))
-		want, wantVerdicts := Check(bytes.NewReader(c.Log))
-		for range 40 {
-			// Whoever logs a line has a queue: each writer, the beats, and the run itself.
-			queues := map[int][][]byte{}
-			from := 1
-			for ; recs[from].E != core.EvRead; from++ {
-				who := recs[from].W
-				if recs[from].E == core.EvBeat {
-					who = -1
+		t.Run(c.Name, func(t *testing.T) {
+			t.Parallel()
+			rng := rand.New(rand.NewPCG(1, uint64(i)))
+			recs, err := core.ReadLog(bytes.NewReader(c.Log))
+			if err != nil {
+				t.Fatal(err)
+			}
+			want, wantVerdicts := checkLines(recs, nil)
+			for range 40 {
+				// Whoever logs a line has a queue: each writer, the beats, and the run itself.
+				queues := map[int][]core.Record{}
+				from := 1
+				for ; recs[from].E != core.EvRead; from++ {
+					who := recs[from].W
+					if recs[from].E == core.EvBeat {
+						who = -1
+					}
+					queues[who] = append(queues[who], recs[from])
 				}
-				queues[who] = append(queues[who], lines[from])
-			}
-			mixed := [][]byte{lines[0]}
-			for len(queues) > 0 {
-				names := slices.Sorted(maps.Keys(queues))
-				who := names[rng.IntN(len(names))]
-				mixed, queues[who] = append(mixed, queues[who][0]), queues[who][1:]
-				if len(queues[who]) == 0 {
-					delete(queues, who)
+				mixed := []core.Record{recs[0]}
+				for len(queues) > 0 {
+					names := slices.Sorted(maps.Keys(queues))
+					who := names[rng.IntN(len(names))]
+					mixed, queues[who] = append(mixed, queues[who][0]), queues[who][1:]
+					if len(queues[who]) == 0 {
+						delete(queues, who)
+					}
+				}
+				got, gotVerdicts := checkLines(append(mixed, recs[from:]...), nil)
+				if !reflect.DeepEqual(got, want) || !reflect.DeepEqual(gotVerdicts, wantVerdicts) {
+					t.Fatalf("the order of the lines changed the answer from %+v to %+v (%s)", want.Judged, got.Judged, got.Reason)
 				}
 			}
-			got, gotVerdicts := Check(bytes.NewReader(bytes.Join(append(mixed, lines[from:]...), nil)))
-			if !reflect.DeepEqual(got, want) || !reflect.DeepEqual(gotVerdicts, wantVerdicts) {
-				t.Fatalf("%s: the order of the lines changed the answer from %+v to %+v (%s)", c.Name, want.Judged, got.Judged, got.Reason)
-			}
-		}
+		})
 	}
 }

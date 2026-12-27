@@ -29,6 +29,12 @@ type Verdict struct {
 // log isn't an error, it's an invalid run.
 func Check(r io.Reader) (core.Result, []Verdict) {
 	recs, err := core.ReadLog(r)
+	return checkLines(recs, err)
+}
+
+// checkLines judges the lines of a log. err says what stopped the reading, if
+// something did.
+func checkLines(recs []core.Record, err error) (core.Result, []Verdict) {
 	c := &check{writers: map[int]*writer{}, keys: map[keyID]*key{}, unknown: math.MaxInt64}
 	if err != nil {
 		c.damaged("%v", err)
