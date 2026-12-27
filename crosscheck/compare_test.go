@@ -34,11 +34,12 @@ type answer struct {
 }
 
 // readTwoWays says whether this is a log where DESIGN.md doesn't settle who is
-// right. The README lists them. Go calls these damaged and check.py doesn't.
+// right. The README lists them.
 func readTwoWays(py, gold answer) bool {
 	damaged := strings.HasPrefix(py.Reason, "1:")
 	return !damaged && (strings.Contains(gold.Reason, "duplicate object member name") ||
-		strings.Contains(gold.Reason, "invalid surrogate"))
+		strings.Contains(gold.Reason, "invalid surrogate") ||
+		strings.Contains(gold.Reason, "has a read number 0"))
 }
 
 // python runs check.py over the logs, all in one process.

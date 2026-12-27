@@ -108,7 +108,7 @@ var damages = []struct {
 	{"add a field", func(r *rand.Rand, l []string) []string {
 		i := r.IntN(len(l))
 		if rest, ok := strings.CutSuffix(l[i], "}"); ok {
-			l[i] = rest + pick(r, `,"x":1`, `,"x":{"t":-1,"t":2}`, `,"w":9`, `,"n":"soon"`, `,"v":5`, `,"err":5`, `,"err":"x"`,
+			l[i] = rest + pick(r, `,"x":1`, `,"x":{"t":-1,"t":2}`, `,"T":5`, `,"W":9`, `,"V":"x"`, `,"E":"end"`, `,"S":"failed"`, `,"x":[1,{"e":2}]`, `,"x":`+strings.Repeat("[", 2000)+strings.Repeat("]", 2000), `,"w":9`, `,"n":"soon"`, `,"v":5`, `,"err":5`, `,"err":"x"`,
 				`,"s":"done"`, `,"run":null`, `,"e":"beat"`, `,"x":NaN`, `,"x":1e400`, `,"x":"\ud800"`, `,`) + "}"
 		}
 		return l
@@ -155,6 +155,62 @@ var damages = []struct {
 		i := r.IntN(len(l))
 		return slices.Delete(l, i, min(i+1+r.IntN(30), len(l)))
 	}},
+	{"take a writer out", func(r *rand.Rand, l []string) []string {
+		// With one writer fewer the run can still be valid, and the median changes.
+		m := writersField.FindStringSubmatch(l[0])
+		if m == nil {
+			return l
+		}
+		writers, _ := strconv.Atoi(m[1])
+		last := `"w":` + strconv.Itoa(writers)
+		l = slices.DeleteFunc(l, func(line string) bool {
+			return strings.Contains(line, last+",") || strings.Contains(line, last+"}")
+		})
+		l[0] = strings.Replace(l[0], m[0], `"writers":`+strconv.Itoa(writers-1), 1)
+		return l
+	}},
+	{"call the run something else", func(r *rand.Rand, l []string) []string {
+		// The values have the run's id in them, so their checksums change too.
+		m := idField.FindStringSubmatch(l[0])
+		if m == nil {
+			return l
+		}
+		old, id := m[1], pick(r, "a/b", "\u00e9", "é", "", "1", "a b", "run/1/1/1")
+		spelled := id
+		if id == "\u00e9" {
+			spelled = "é" // the same letter, written two ways in the file
+		}
+		l[0] = strings.Replace(l[0], m[0], `"id":"`+id+`"`, 1)
+		for i, line := range l {
+			if v := valueField.FindStringSubmatch(line); v != nil {
+				parts := strings.Split(v[1], "/")
+				if len(parts) == 5 && parts[0] == old {
+					l[i] = strings.Replace(line, v[1], signed(spelled, parts[1], parts[2], parts[3]), 1)
+				}
+			}
+		}
+		return l
+	}},
+	{"spell a letter as an escape", func(r *rand.Rand, l []string) []string {
+		i := r.IntN(len(l))
+		var at []int
+		for j := range len(l[i]) - 1 {
+			if l[i][j] == '"' && l[i][j+1] >= 'a' && l[i][j+1] <= 'z' {
+				at = append(at, j+1)
+			}
+		}
+		if len(at) > 0 {
+			j := at[r.IntN(len(at))]
+			l[i] = fmt.Sprintf(`%s\u%04x%s`, l[i][:j], l[i][j], l[i][j+1:])
+		}
+		return l
+	}},
+	{"end lines the Windows way", func(r *rand.Rand, l []string) []string {
+		for i := range l {
+			l[i] += "\r"
+		}
+		return l
+	}},
 	{"read once more", func(r *rand.Rand, l []string) []string {
 		// A third read, usually late enough and sometimes finding less.
 		last := len(l) - 1
@@ -186,14 +242,16 @@ var damages = []struct {
 }
 
 var (
-	numberField = regexp.MustCompile(`"(t|w|k|n|p|writers|reread)":(\d+)`)
-	timeField   = regexp.MustCompile(`"t":(\d+)`)
-	valueField  = regexp.MustCompile(`,"v":"([^"]*)"`)
-	anyField    = regexp.MustCompile(`"(t|e|w|k|n|p|v|s|id|err|note|writers|reread)":("[^"]*"|\d+),?`)
-	fieldName   = regexp.MustCompile(`"(t|e|w|k|n|p|v|s|id|run|settings|writers|reread)":`)
-	kindField   = regexp.MustCompile(`"e":"[^"]*"`)
-	endField    = regexp.MustCompile(`"s":"[^"]*"`)
-	groupField  = regexp.MustCompile(`"(e":"[a-z]+"|w":\d+|k":\d+|p":\d+)`)
+	numberField  = regexp.MustCompile(`"(t|w|k|n|p|writers|reread)":(\d+)`)
+	timeField    = regexp.MustCompile(`"t":(\d+)`)
+	valueField   = regexp.MustCompile(`,"v":"([^"]*)"`)
+	anyField     = regexp.MustCompile(`"(t|e|w|k|n|p|v|s|id|err|note|writers|reread)":("[^"]*"|\d+),?`)
+	fieldName    = regexp.MustCompile(`"(t|e|w|k|n|p|v|s|id|run|settings|writers|reread)":`)
+	kindField    = regexp.MustCompile(`"e":"[^"]*"`)
+	endField     = regexp.MustCompile(`"s":"[^"]*"`)
+	writersField = regexp.MustCompile(`"writers":(\d+)`)
+	idField      = regexp.MustCompile(`"id":"([^"]*)"`)
+	groupField   = regexp.MustCompile(`"(e":"[a-z]+"|w":\d+|k":\d+|p":\d+)`)
 )
 
 func pick[T any](r *rand.Rand, from ...T) T { return from[r.IntN(len(from))] }
@@ -248,7 +306,16 @@ func damage(r *rand.Rand, log []byte) ([]byte, string) {
 		did = append(did, "cut")
 	}
 	if r.IntN(5) == 0 {
-		out = packed(out)
+		// Now and then in two parts, which gzip allows.
+		at := 0
+		if r.IntN(10) == 0 {
+			at = r.IntN(len(out) + 1)
+		}
+		if at > 0 {
+			out = append(packed(out[:at]), packed(out[at:])...)
+		} else {
+			out = packed(out)
+		}
 		did = append(did, "compress")
 		// Only cut or change it. Junk after the end of a gzip file is a difference
 		// between the two languages' libraries, not between the checkers.

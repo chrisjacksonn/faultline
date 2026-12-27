@@ -377,6 +377,9 @@ def judge(path):
 
 
 def main(args):
+    # A skipped field may hold anything, and Python gives up on deep nesting long
+    # before JSON does. Go's own limit is 10,000.
+    sys.setrecursionlimit(20_000)
     flag = args[0] if args[:1] in (["--writes"], ["--all"]) else None
     logs = args[1:] if flag else args
     if not logs:

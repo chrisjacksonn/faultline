@@ -15,8 +15,8 @@ import (
 	"github.com/chrisjacksonn/faultline/internal/fake"
 )
 
-// record makes one short log with the pretend database for each of its setups.
-// It does what faultline run does, but with 3 writers and few writes, so that a
+// record makes short logs with the pretend database, one for each of its setups.
+// It does what faultline run does, but with 2 to 4 writers and few writes, so that a
 // log is small enough to damage thousands of times. Inside synctest the run's
 // clock is pretend, so even the database that stays dead takes no time.
 func record(t *testing.T) [][]byte {
@@ -29,7 +29,9 @@ func record(t *testing.T) [][]byte {
 		dir := t.TempDir()
 		synctest.Test(t, func(t *testing.T) {
 			settings := core.Quick()
-			settings.Writers, settings.Rate = 3, 30
+			settings.Writers = 2 + i%3 // odd and even, for the median
+			settings.Rate = 10 * settings.Writers
+			settings.WritesPerKey = 1 + i%5
 			batch := core.Batch{Target: "fake", Setup: name, Crash: core.Failover, Count: 1, Settings: settings}
 			db := fake.NewDB(setups[name], uint64(i+1))
 			_, err := campaign.RunOnce(t.Context(), campaign.Job{
