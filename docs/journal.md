@@ -276,3 +276,67 @@ a path would have ended the project. Now it refuses to answer without results.
 Logs leave out addresses, passwords and account numbers. The errors that the command
 prints didn't at first, and those are what people paste into a bug report. They go
 through the same filter now.
+
+## 2026-12-27: Looking for mistakes in the tool itself
+
+### Our own client could have kept a database down
+
+A writer that loses its connection tried again every 0.1 seconds. With 20 writers that's
+200 logins a second, aimed at a server that has only just started. PostgreSQL needs 3 to
+15 milliseconds of processor time for a login, and the servers used here have two small
+processors. At 15 milliseconds that's more than they can do. No login is done in time,
+every writer gives up and starts again, and the database looks dead for as long as we
+keep asking. In a test with a pretend server of that size, none of the 20 writers ever
+got back in. It would have been the longest downtime there is, caused by the tool.
+
+Now the writers take turns. Together they try once every 0.1 seconds, and the first one
+to have a write confirmed tells the others. That helped with something else too. A server
+that lets everyone in but never answers a write cost all 20 writers a whole second at the
+same moment, so an outage of 10.05 seconds was measured as 11.02. Now half of the writers
+are always free to try, and 10.55 seconds is measured as 10.63.
+
+### Twenty writers in step
+
+The writers start 1 millisecond apart, so there's always one that has just had a write
+confirmed. That matters, because a database that only forgets its last few milliseconds
+should still be caught. But each writer counted its next turn from its last write. If
+anything held them all up for a moment, such as a slow disk, they went on together and
+stayed in step: 20 writes in the same millisecond, and then nothing for 20.
+
+In a test with 200 pretend crashes that each lost the last millisecond, all 200 were
+caught. After a single pause of 50 milliseconds it was 23. Every single number was still
+right, but most of the small losses had fallen into the gaps. Now each writer has moments
+of its own and goes back to them.
+
+### A name that made every write look lost
+
+Logs leave out anything that looks like an AWS account or address. `p-` and eight more
+characters looks like the ID of an AWS policy, so for a setup called `p` the filter would
+have changed the name of the run in the log's first line. Every key and value has that
+name in it, so nothing matched any more, and the checker counted every confirmed write as
+lost. No setup has such a name. But a filter that can change the evidence shouldn't be
+near it, so the few names that the checker needs are left alone now.
+
+### A new server that forgot its runs
+
+Runs are numbered by what's on the server's disk. Terraform replaces that server when its
+scripts change, and the new one has an empty disk. It would have started at run 1 again
+and copied its logs over the old ones in the bucket, without an error anywhere. Now the
+server gets its earlier runs back before it starts a batch, and if it can't, it doesn't
+start. On a laptop each session has a folder of its own for the same reason.
+
+### A rehearsal on a pretend AWS
+
+Nothing has run on a real account yet, but some of it can be tried without one. moto is a
+program that pretends to be AWS. Terraform put up four of the five databases there and
+took them down again. The fifth, ElastiCache, needs something that moto doesn't know.
+Then came the case that matters most, a stack that somebody forgot. The cleanup found
+every database, network and role and deleted them in the right order, and `terraform
+destroy` had no trouble afterwards with things that were gone already.
+
+It turned up one mistake. When one of the cleanup's many lists failed for a moment, it
+stopped and left six things behind. Now it says what failed and goes on.
+
+It doesn't prove that AWS does the same. moto is wrong about some things, for example
+about what happens to a route table when its subnet is deleted, and there the rehearsal
+went by the AWS documentation instead.
