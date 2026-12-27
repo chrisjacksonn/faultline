@@ -35,3 +35,10 @@ run "long_names_are_refused" {
 
   expect_failures = [var.stack]
 }
+
+run "only_the_runner_has_a_way_out" {
+  assert {
+    condition     = aws_route_table_association.public.subnet_id == aws_subnet.public.id && !contains([for s in aws_subnet.db : s.id], aws_subnet.public.id)
+    error_message = "Only the runner's subnet may have a route to the internet."
+  }
+}

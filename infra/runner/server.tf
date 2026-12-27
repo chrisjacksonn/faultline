@@ -91,6 +91,7 @@ resource "aws_instance" "runner" {
   # It downloads the binary as it boots, so everything it needs comes first.
   depends_on = [
     aws_route_table_association.public,
+    aws_iam_role_policy.runner,
     aws_s3_object.binary,
     aws_s3_object.binary_sum,
   ]
