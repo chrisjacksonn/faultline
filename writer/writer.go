@@ -17,6 +17,7 @@ type Group struct {
 	target core.Target
 	clock  core.Clock
 	log    core.Log
+	began  time.Time // what the writers' turns are counted from
 	stop   chan struct{}
 	once   sync.Once
 	wg     sync.WaitGroup // the writers
@@ -45,6 +46,7 @@ const leftoverWait = time.Second
 func Start(ctx context.Context, run core.RunInfo, target core.Target, clock core.Clock, log core.Log) *Group {
 	g := &Group{
 		run: run, target: target, clock: clock, log: log,
+		began:  time.Now(),
 		stop:   make(chan struct{}),
 		status: make([]Status, run.Settings.Writers),
 	}
@@ -132,14 +134,18 @@ func (g *Group) write(ctx context.Context, w int) {
 	s := g.run.Settings
 	// Each writer gets a whole number of writes a second, and the gap between
 	// them is rounded up, so all of them together never go over Rate.
-	perSecond := time.Duration(s.Rate / s.Writers)
-	every := (time.Second + perSecond - 1) / perSecond
+	perSecond := s.Rate / s.Writers
+	every := (time.Second + time.Duration(perSecond) - 1) / time.Duration(perSecond)
 	var (
-		conn    core.Session
-		dial    = dialer{w: w}
-		id      = core.Write{W: w, K: 1}
-		onKey   int       // writes sent to the current key
-		nextDue time.Time // zero until the first connection is there
+		conn  core.Session
+		dial  = dialer{w: w}
+		id    = core.Write{W: w, K: 1}
+		onKey int // writes sent to the current key
+		turn  = turns{
+			first:  g.began.Add(every * time.Duration(w-1) / time.Duration(s.Writers)),
+			every:  every,
+			recent: make([]time.Time, perSecond),
+		}
 	)
 	defer func() {
 		if conn != nil {
@@ -152,17 +158,11 @@ func (g *Group) write(ctx context.Context, w int) {
 				return
 			}
 		}
-		// Spread the writers out, so their writes don't all arrive together.
-		// It counts from the first connection, because connecting to a real
-		// database takes longer than the gap between two writes.
-		if nextDue.IsZero() {
-			nextDue = time.Now().Add(every * time.Duration(w-1) / time.Duration(s.Writers))
-		}
-		if !g.pause(ctx, time.Until(nextDue)) {
+		wait := time.Until(turn.due(time.Now()))
+		if !g.pause(ctx, wait) {
 			return
 		}
-		// After an outage this carries on at the normal pace instead of catching up.
-		nextDue = time.Now().Add(every)
+		turn.sent(time.Now(), wait >= 0)
 
 		if onKey == s.WritesPerKey {
 			id.K++
