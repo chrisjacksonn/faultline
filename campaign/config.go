@@ -32,6 +32,12 @@ func loadConfig(ctx context.Context, from string, b core.Batch, params parameter
 		return core.Config{Target: b.Target, Setup: b.Setup}, nil
 	}
 
+	// The error for a file that isn't there repeats its name, and somebody may
+	// have put the JSON itself where the name goes, password and all.
+	if strings.Contains(from, "{") {
+		return core.Config{}, fmt.Errorf("--config takes a file name or ssm:NAME, not the JSON itself")
+	}
+
 	var text []byte
 	var err error
 	if name, ok := strings.CutPrefix(from, "ssm:"); ok {
@@ -56,6 +62,14 @@ func loadConfig(ctx context.Context, from string, b core.Batch, params parameter
 	}
 	if cfg.Endpoint == "" && b.Target != "fake" {
 		return core.Config{}, fmt.Errorf("%s has no endpoint", from)
+	}
+	// A parameter only exists on AWS. Without a region the tool would skip the
+	// check of its own network and leave the cleanup deadline alone.
+	if strings.HasPrefix(from, "ssm:") && cfg.Region == "" {
+		return core.Config{}, fmt.Errorf("%s has no region, and a config from SSM is always for AWS", from)
+	}
+	if strings.HasPrefix(from, "ssm:") && !cfg.TLS {
+		return core.Config{}, fmt.Errorf("%s doesn't turn on TLS, which is always on for AWS", from)
 	}
 	return cfg, nil
 }
