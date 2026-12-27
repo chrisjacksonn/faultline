@@ -19,9 +19,6 @@ var instancePerHour = map[string]float64{"db.t4g.medium": 0.073}
 const (
 	// Aurora charges per I/O, and one small write costs about one.
 	perMillionWrites = 0.20
-	// The runner: a t4g.small, its public IPv4 address and 20 GB of disk.
-	// https://aws.amazon.com/ec2/pricing/on-demand/
-	runnerPerHour = 0.0168 + 0.005 + 0.0022
 )
 
 // The settings that change what a confirmed write means or how a failover goes.
@@ -76,7 +73,7 @@ func (t *target) describeCluster(ctx context.Context, info core.Info) (core.Info
 		return core.Info{}, fmt.Errorf("there's no price for %s storage, only for Standard", storage)
 	}
 	var classes, zones []string
-	hourly := runnerPerHour
+	hourly := core.RunnerPerHour
 	for _, i := range c.instances {
 		class := aws.ToString(i.DBInstanceClass)
 		price, ok := instancePerHour[class]

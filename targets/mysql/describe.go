@@ -31,9 +31,6 @@ var instancePerHour = map[string]float64{"db.t4g.micro": 0.032} // with a standb
 const (
 	gp3PerGBMonth = 0.23 // with a standby
 	hoursPerMonth = 730
-	// The test server that every stack has: a t4g.small, its public address
-	// and 20 GB of disk. https://aws.amazon.com/ec2/pricing/on-demand/
-	runnerPerHour = 0.0168 + 0.005 + 20*0.08/hoursPerMonth
 )
 
 // Describe reads the version and the settings from the running server, and on
@@ -91,7 +88,7 @@ func (t *target) describeInstance(ctx context.Context, info *core.Info) error {
 	disk := aws.ToInt32(inst.AllocatedStorage)
 	info.Size = class + " with a standby"
 	info.Region = t.cfg.Region
-	info.Price.PerHour = price + float64(disk)*gp3PerGBMonth/hoursPerMonth + runnerPerHour
+	info.Price.PerHour = price + float64(disk)*gp3PerGBMonth/hoursPerMonth + core.RunnerPerHour
 	info.Promise = promise
 	info.Finds = "looks up the instance endpoint again"
 	info.Settings["storage_type"] = aws.ToString(inst.StorageType)

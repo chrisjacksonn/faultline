@@ -11,6 +11,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/docdb"
 	"github.com/aws/aws-sdk-go-v2/service/docdb/types"
+
+	"github.com/chrisjacksonn/faultline/internal/awscall"
 )
 
 const (
@@ -76,17 +78,7 @@ func (f *failover) Fire(ctx context.Context) error {
 		// The SDK sends a call again when the answer gets lost, which could
 		// fail the cluster over twice.
 	}, func(o *docdb.Options) { o.Retryer = aws.NopRetryer{} })
-	if refused(err) {
-		return err
-	}
-	return nil // it may have worked, Proof will tell
-}
-
-// refused says whether AWS certainly turned the call down. Without an answer,
-// or with an error on AWS's side, it may still happen.
-func refused(err error) bool {
-	var answer interface{ HTTPStatusCode() int }
-	return errors.As(err, &answer) && answer.HTTPStatusCode() >= 400 && answer.HTTPStatusCode() < 500
+	return awscall.Refused(err)
 }
 
 // Proof waits until the database itself shows a different primary. The answer to

@@ -13,6 +13,7 @@ import (
 	ec "github.com/aws/aws-sdk-go-v2/service/elasticache"
 	"github.com/aws/aws-sdk-go-v2/service/elasticache/types"
 
+	"github.com/chrisjacksonn/faultline/internal/awscall"
 	"github.com/chrisjacksonn/faultline/internal/core"
 	"github.com/chrisjacksonn/faultline/internal/limit"
 )
@@ -91,17 +92,17 @@ func (f *failover) Fire(ctx context.Context) error {
 		NodeGroupId:        aws.String("0001"), // the only shard
 	}, func(o *ec.Options) {
 		// A second try could cause a second failover.
-		o.RetryMaxAttempts = 1
+		o.Retryer = aws.NopRetryer{}
 	})
-	var tooMany *types.APICallRateForCustomerExceededFault
-	switch {
-	case errors.As(err, &tooMany):
-		err = fmt.Errorf("%w: %w", core.ErrLimit, err)
-	case !refused(err):
-		return nil // a lost answer leaves it open, and Proof finds out
+	if err = awscall.Refused(err); err == nil {
+		return nil
 	}
 	// If this fails, the count is one too high, which only stops a batch early.
 	_ = f.count.GiveBack(f.fired)
+	var tooMany *types.APICallRateForCustomerExceededFault
+	if errors.As(err, &tooMany) {
+		return fmt.Errorf("%w: %w", core.ErrLimit, err)
+	}
 	return err
 }
 

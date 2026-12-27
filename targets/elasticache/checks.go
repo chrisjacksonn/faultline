@@ -161,7 +161,7 @@ func (t *Target) Describe(ctx context.Context) (core.Info, error) {
 		Size:     fmt.Sprintf("2 x %s", t.setup.nodeType),
 		Region:   t.cfg.Region,
 		Settings: map[string]string{"tls": fmt.Sprint(t.cfg.TLS)},
-		Price:    core.Price{PerHour: 2*t.setup.nodeHour + runnerHour, PerCrash: map[core.CrashType]float64{core.PowerCut: powerCut}},
+		Price:    core.Price{PerHour: 2*t.setup.nodeHour + core.RunnerPerHour, PerCrash: map[core.CrashType]float64{core.PowerCut: powerCut}},
 	}
 	err = t.onNode(primary, func(conn *redis.Conn) error {
 		server, err := info(ctx, conn, "server")

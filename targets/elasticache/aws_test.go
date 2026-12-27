@@ -139,7 +139,7 @@ func (p *pretend) TestFailover(_ context.Context, _ *ec.TestFailoverInput, opts 
 		f(&o)
 	}
 	p.fired++
-	p.attempts = o.RetryMaxAttempts
+	p.attempts = o.Retryer.MaxAttempts()
 	if p.fireErr == nil && !p.ignore {
 		time.AfterFunc(takesOver, p.promote)
 	}
@@ -154,7 +154,7 @@ func (p *pretend) StartExperiment(_ context.Context, in *fis.StartExperimentInpu
 		f(&o)
 	}
 	p.fired++
-	p.attempts = o.RetryMaxAttempts
+	p.attempts = o.Retryer.MaxAttempts()
 	p.template = *in.ExperimentTemplateId
 	if p.fireErr != nil {
 		return nil, p.fireErr

@@ -7,10 +7,10 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
-	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/aws-sdk-go-v2/service/memorydb"
 	"github.com/aws/aws-sdk-go-v2/service/memorydb/types"
 
+	"github.com/chrisjacksonn/faultline/internal/awscall"
 	"github.com/chrisjacksonn/faultline/internal/core"
 	"github.com/chrisjacksonn/faultline/internal/limit"
 )
@@ -89,20 +89,16 @@ func (f *failover) Fire(ctx context.Context) error {
 	}, func(o *memorydb.Options) {
 		// The SDK would send it again if an answer got lost, and there's
 		// nothing to stop that from causing a second failover.
-		o.RetryMaxAttempts = 1
+		o.Retryer = aws.NopRetryer{}
 	})
-
-	var limited *types.APICallRateForCustomerExceededFault
-	var answer *awshttp.ResponseError
-	switch {
-	case errors.As(err, &limited):
-		err = fmt.Errorf("%w: AWS refused: %w", core.ErrLimit, err)
-	case errors.As(err, &answer) && answer.HTTPStatusCode() >= 400 && answer.HTTPStatusCode() < 500:
-		err = fmt.Errorf("AWS refused the failover: %w", err)
-	default:
-		return nil // a lost answer leaves it open, and Proof finds out
+	if err = awscall.Refused(err); err == nil {
+		return nil
 	}
 	// If this fails, the count is one too high, which only stops a batch early.
 	_ = f.count.GiveBack(f.fired)
+	var tooMany *types.APICallRateForCustomerExceededFault
+	if errors.As(err, &tooMany) {
+		return fmt.Errorf("%w: %w", core.ErrLimit, err)
+	}
 	return err
 }

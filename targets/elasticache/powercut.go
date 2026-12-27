@@ -11,6 +11,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/fis"
 	"github.com/aws/aws-sdk-go-v2/service/fis/types"
 
+	"github.com/chrisjacksonn/faultline/internal/awscall"
 	"github.com/chrisjacksonn/faultline/internal/core"
 	"github.com/chrisjacksonn/faultline/internal/limit"
 )
@@ -128,18 +129,18 @@ func (p *powercut) Fire(ctx context.Context) error {
 		return err
 	}
 	out, err := p.t.aws.fis.StartExperiment(ctx, &fis.StartExperimentInput{ExperimentTemplateId: &p.template},
-		func(o *fis.Options) { o.RetryMaxAttempts = 1 })
-	var tooMany *types.ServiceQuotaExceededException
-	switch {
-	case errors.As(err, &tooMany):
-		err = fmt.Errorf("%w: %w", core.ErrLimit, err)
-	case !refused(err):
-		if err == nil && out.Experiment != nil {
-			p.id = aws.ToString(out.Experiment.Id)
-		}
-		return nil // as for a failover
+		func(o *fis.Options) { o.Retryer = aws.NopRetryer{} })
+	if err == nil && out.Experiment != nil {
+		p.id = aws.ToString(out.Experiment.Id)
 	}
-	_ = p.count.GiveBack(p.fired)
+	if err = awscall.Refused(err); err == nil {
+		return nil
+	}
+	_ = p.count.GiveBack(p.fired) // as for a failover
+	var tooMany *types.ServiceQuotaExceededException
+	if errors.As(err, &tooMany) {
+		return fmt.Errorf("%w: %w", core.ErrLimit, err)
+	}
 	return err
 }
 

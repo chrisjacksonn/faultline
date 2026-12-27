@@ -2,15 +2,15 @@ package aurora
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"net"
 	"strings"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/rds"
 	"github.com/aws/aws-sdk-go-v2/service/rds/types"
+
+	"github.com/chrisjacksonn/faultline/internal/awscall"
 )
 
 const (
@@ -66,33 +66,7 @@ func (f *failover) Fire(ctx context.Context) error {
 		// With two instances, a second failover would hand the role straight back.
 		o.Retryer = aws.NopRetryer{}
 	})
-	// A 4xx answer means AWS turned the request down. After a 5xx, a timeout or a
-	// dropped connection it may still happen.
-	status := 0 // of the answer, if one came
-	var answer interface{ HTTPStatusCode() int }
-	if errors.As(err, &answer) {
-		status = answer.HTTPStatusCode()
-	}
-	switch {
-	case status >= 400 && status < 500:
-		return fmt.Errorf("AWS refused the failover: %w", err)
-	case status == 0 && err != nil && unsent(err):
-		return fmt.Errorf("the command was never sent: %w", err)
-	}
-	return nil
-}
-
-// unsent says whether a call that got no answer failed before any of it could
-// have left this computer.
-func unsent(err error) bool {
-	var network *net.OpError
-	if errors.As(err, &network) && network.Op == "dial" {
-		return true
-	}
-	// Otherwise it can only have arrived if it broke while it was being sent, or
-	// ran out of time. Anything else, such as a missing login, comes before that.
-	var sending interface{ ConnectionError() bool }
-	return !errors.As(err, &sending) && !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled)
+	return awscall.Refused(err)
 }
 
 // Proof waits until the server that takes writes is the other instance. The

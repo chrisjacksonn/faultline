@@ -19,9 +19,7 @@ const size = "db.t4g.medium"
 // 2026-12-26 at https://aws.amazon.com/documentdb/pricing/. It leaves out what
 // AWS charges for CPU above the baseline, which the README gives.
 var price = core.Price{
-	// Two instances at $0.07566, and the runner: a t4g.small ($0.0168), its
-	// public address ($0.005) and its 20 GB disk ($0.0022).
-	PerHour: 0.1753,
+	PerHour: 2*0.07566 + core.RunnerPerHour,
 	// Standard storage charges $0.20 per million I/Os, and a small write takes
 	// two: one for the document and one for its index.
 	PerMillionWrite: 0.40,

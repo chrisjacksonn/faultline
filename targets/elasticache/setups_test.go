@@ -20,7 +20,7 @@ var hourly = map[string]float64{
 func TestSetups(t *testing.T) {
 	for name, want := range hourly {
 		s := setups[name]
-		if got := 2*s.nodeHour + runnerHour; math.Abs(got-want) > 1e-9 {
+		if got := 2*s.nodeHour + core.RunnerPerHour; math.Abs(got-want) > 1e-9 {
 			t.Errorf("%s costs %v an hour, want %v", name, got, want)
 		}
 	}

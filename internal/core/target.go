@@ -65,6 +65,11 @@ type Price struct {
 	PerMillionWrite float64               `json:"per_million_writes,omitempty"` // for databases that charge per write
 }
 
+// RunnerPerHour is what the server that runs the tool costs, in us-east-1 and
+// us-east-2: a t4g.small ($0.0168), its public address ($0.005) and a 20 GB disk
+// ($0.0022). Checked 2026-12-26: https://aws.amazon.com/ec2/pricing/on-demand/
+const RunnerPerHour = 0.0168 + 0.005 + 0.0022
+
 // Target is one database under test.
 type Target interface {
 	// Describe reads the facts for Info from the running database, rather than

@@ -3,7 +3,6 @@ package docdb
 import (
 	"context"
 	"errors"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -142,7 +141,7 @@ func TestFireOnlyFailsWhenAWSSaidNo(t *testing.T) {
 		"wrong state":        {answer(400, &types.InvalidDBClusterStateFault{}), true},
 		"no such cluster":    {answer(404, &types.DBClusterNotFoundFault{}), true},
 		"AWS's own fault":    {answer(500, errors.New("InternalFailure")), false},
-		"the answer is lost": {&net.OpError{Op: "read", Err: errors.New("connection reset")}, false},
+		"the answer is lost": {&smithyhttp.RequestSendError{Err: errors.New("connection reset")}, false},
 		"no answer in time":  {context.DeadlineExceeded, false},
 	} {
 		f, _, api := prepared(t)

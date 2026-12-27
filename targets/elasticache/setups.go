@@ -17,7 +17,6 @@ const (
 	valkeyMicro = 0.0128
 	valkeyLarge = 0.1192
 	syncExtra   = 0.0215 // synchronous durability costs 18% more on every node
-	runnerHour  = 0.0240 // t4g.small with its IPv4 address and 20 GB disk
 	powerCut    = 0.30   // three minutes of one FIS action at $0.10 a minute
 )
 

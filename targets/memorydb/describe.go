@@ -17,10 +17,6 @@ import (
 // https://aws.amazon.com/memorydb/pricing/
 var nodePerHour = map[string]float64{"db.t4g.small": 0.0336}
 
-// The test server: a t4g.small with its public address and 20 GB of disk.
-// https://aws.amazon.com/ec2/pricing/on-demand/
-const runnerPerHour = 0.024
-
 // Describe reads the version and settings from the running database. On AWS the
 // version and most settings come from AWS's description of the running cluster,
 // because the database can't tell you them.
@@ -75,7 +71,7 @@ func (t *Target) cloudInfo(cluster types.Cluster) (core.Info, error) {
 		Engine: strings.ToLower(aws.ToString(cluster.Engine)) + " " + aws.ToString(cluster.EnginePatchVersion),
 		Size:   fmt.Sprintf("%d x %s", nodes, size),
 		Region: t.cfg.Region,
-		Price:  core.Price{PerHour: float64(nodes)*price + runnerPerHour},
+		Price:  core.Price{PerHour: float64(nodes)*price + core.RunnerPerHour},
 		Promise: core.Promise{ // in AWS's own words, read on 2026-12-27
 			Kept:   true,
 			Words:  "Successful write operations are durably stored in a distributed Multi-AZ transactional logs before returning to clients.",

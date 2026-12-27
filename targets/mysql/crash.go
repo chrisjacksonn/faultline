@@ -12,7 +12,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/rds"
 	"github.com/aws/aws-sdk-go-v2/service/rds/types"
-	smithyhttp "github.com/aws/smithy-go/transport/http"
+
+	"github.com/chrisjacksonn/faultline/internal/awscall"
 )
 
 // rdsAPI is the part of the AWS SDK's RDS client that this package uses, so
@@ -87,13 +88,7 @@ func (f *failover) Fire(ctx context.Context) error {
 		// crash the database twice.
 		o.Retryer = aws.NopRetryer{}
 	})
-	// An answer in the 400s means that AWS did nothing. Anything else that goes
-	// wrong leaves it open, so Proof has to find out.
-	var answer *smithyhttp.ResponseError
-	if errors.As(err, &answer) && answer.HTTPStatusCode() >= 400 && answer.HTTPStatusCode() < 500 {
-		return fmt.Errorf("AWS refused to reboot: %w", err)
-	}
-	return nil
+	return awscall.Refused(err)
 }
 
 // Proof waits until the address leads to another server that has only just

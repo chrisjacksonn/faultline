@@ -2,7 +2,6 @@ package elasticache
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -14,13 +13,6 @@ import (
 
 // proofPause is how often a crash that hasn't shown yet is looked for.
 const proofPause = time.Second
-
-// refused reports whether AWS certainly turned a command down. After a timeout or
-// a server error it may still have happened.
-func refused(err error) bool {
-	var answer interface{ HTTPStatusCode() int }
-	return errors.As(err, &answer) && answer.HTTPStatusCode() >= 400 && answer.HTTPStatusCode() < 500
-}
 
 // waitForPromotion returns once the node that wasn't the primary says it is. The
 // two take turns, so old has to be the primary from just before the crash.
