@@ -27,7 +27,7 @@ func TestDescribeCluster(t *testing.T) {
 	if math.Abs(info.Price.PerHour-0.170) > 1e-9 || info.Price.PerMillionWrite != 0.20 {
 		t.Errorf("price %+v", info.Price)
 	}
-	want := map[string]string{"storage": "aurora standard", "backup_retention_days": "1", "two_zones": "true"}
+	want := map[string]string{"storage": "aurora standard", "backup_retention_days": "1", "zones": "zone-aurora-1, zone-aurora-2"}
 	if !maps.Equal(info.Settings, want) {
 		t.Errorf("settings %v", info.Settings)
 	}

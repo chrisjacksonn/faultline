@@ -1,9 +1,52 @@
 package aurora
 
 import (
+	"errors"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/rds/types"
+
+	"github.com/chrisjacksonn/faultline/internal/core"
 )
+
+// AWS sometimes accepts a failover that comes soon after another one and never does it.
+// That run would be invalid, and three in a row stop a batch.
+func TestThereIsTimeBetweenTwoFailovers(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		event := func(ago time.Duration, message string) types.Event {
+			return types.Event{
+				SourceType: types.SourceTypeDbCluster, SourceIdentifier: aws.String("faultline"),
+				Date: aws.Time(time.Now().Add(-ago)), Message: &message,
+			}
+		}
+		for name, c := range map[string]struct {
+			events  []types.Event
+			waiting string // part of the error, or "" for healthy
+		}{
+			"nothing yet":        {nil, ""},
+			"one just now":       {[]types.Event{event(10*time.Second, "Completed failover to DB instance: aurora-2.")}, "was 10s ago"},
+			"almost long enough": {[]types.Event{event(299*time.Second, "Completed failover to DB instance: aurora-2.")}, "was 4m59s ago"},
+			"long enough":        {[]types.Event{event(5*time.Minute, "Completed failover to DB instance: aurora-2.")}, ""},
+			"only just begun":    {[]types.Event{event(time.Hour, "Completed failover to DB instance: aurora-1."), event(time.Second, "Started cross AZ failover to DB instance: aurora-2")}, "Started cross AZ failover"},
+			"something else":     {[]types.Event{event(time.Second, "Backing up DB cluster")}, ""},
+		} {
+			db := &target{cfg: core.Config{IDs: map[string]string{"cluster": "faultline"}}, rds: eventLog{&pretendRDS{writer: "aurora-1"}, c.events}}
+			err := db.longSinceFailover(t.Context())
+			if (err == nil) != (c.waiting == "") || err != nil && !strings.Contains(err.Error(), c.waiting) {
+				t.Errorf("%s: got %v, want %q", name, err, c.waiting)
+			}
+		}
+	})
+	// Nobody knows when the last one was if AWS doesn't say.
+	db := &target{rds: &pretendRDS{writer: "aurora-1", broken: errors.New("throttled")}}
+	if err := db.longSinceFailover(t.Context()); err == nil {
+		t.Error("a list that AWS didn't give was taken for an empty one")
+	}
+}
 
 func TestKeepingUp(t *testing.T) {
 	writer := replica{name: "aurora-1", writer: true, lag: -1, age: -1}

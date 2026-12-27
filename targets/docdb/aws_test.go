@@ -232,6 +232,9 @@ func TestDescribe(t *testing.T) {
 	if info.Engine != "DocumentDB 8.0.3+4.0.00000" || info.Size != "2 x db.t4g.medium" || info.Region != "us-west-2" || !reflect.DeepEqual(info.Price, price) {
 		t.Errorf("got %+v", info)
 	}
+	if zones := info.Settings["zones"]; !strings.Contains(zones, ", ") {
+		t.Errorf("the zones are %q", zones)
+	}
 	targettest.Promised(t, info)
 	// Info is published, so it must not hold an address.
 	if s := fmt.Sprint(info); strings.Contains(s, ".fake") || strings.Contains(s, "27017") {

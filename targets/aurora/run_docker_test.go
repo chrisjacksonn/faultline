@@ -9,6 +9,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/rds/types"
+
 	"github.com/chrisjacksonn/faultline/campaign"
 	"github.com/chrisjacksonn/faultline/internal/core"
 )
@@ -91,6 +94,15 @@ func TestHealthyOnAWS(t *testing.T) {
 	if err != nil || !strings.HasPrefix(info.Engine, "Aurora PostgreSQL 17.11.0 (PostgreSQL 17") || info.Price.PerHour == 0 {
 		t.Errorf("Describe = %+v, %v", info, err)
 	}
+
+	db.rds = eventLog{api, []types.Event{{
+		SourceType: types.SourceTypeDbCluster, SourceIdentifier: aws.String(db.cfg.IDs["cluster"]),
+		Date: aws.Time(time.Now()), Message: aws.String("Completed failover to DB instance: aurora-1."),
+	}}}
+	if err := db.Healthy(within(t)); err == nil || !strings.Contains(err.Error(), "after the last failover") {
+		t.Errorf("Healthy right after a failover: %v", err)
+	}
+	db.rds = api
 
 	api.writer = "aurora-2"
 	if err := db.Healthy(within(t)); err == nil || !strings.Contains(err.Error(), "the RDS API says aurora-2") {

@@ -16,11 +16,12 @@ Setups: `default`.
 - **Driver:** `retryWrites` and `retryReads` off, always written out. Since version 8.0.2 DocumentDB accepts retried writes, so forgetting this gives no error and hides the crash. Write concern `majority`, read preference `primary`.
 - **One client per writer** with one connection. Connect as a replica set (`rs0`), never with a direct connection: after a failover that can stay on the old primary for good. Heartbeat 500 milliseconds, because the default of 10 seconds could add 10 seconds of downtime that isn't the database's.
   - The driver also keeps one connection to each instance, to ask who the primary is. That can't be turned off.
+  - One connection with its login may take 5 seconds, as long as a writer has for all of `Open`. With less, a server that's slow with logins would look slower to come back than it is.
   - The driver replaces a dropped connection without a word, so the session shuts its own dialer the moment the driver tries.
   - Once the instances are known, a new client is given their addresses and not the cluster endpoint. With only the endpoint, it couldn't get past a silent old primary until DNS moved. With both, the driver drops the endpoint from its list, which can set off a data race in the driver when the client closes.
   - An instance that has been named once is never forgotten. One that's restarting might be missing from the primary's list, and it can be the next primary.
   - `Open` gives up as soon as every server has said that it isn't the primary, like the other databases' drivers, instead of waiting out its deadline.
-- **Error 147** means "not the primary" here, and the driver doesn't know it.
+- **Error 147** means "not the primary" here, and the driver doesn't know it. MongoDB's 10107 comes with the same words, so the log has the code too.
 - **Proof:** a different instance now says that it's the primary, asked on a new connection. The API's answer to the failover call already shows the new writer before anything has happened, so it proves nothing. An event saying "Promoting previous primary again" goes in the note.
 - **Healthy:** the cluster and both instances are `available`, and one is the primary and the other a replica that's keeping up.
 - **Terraform:** exactly three subnets, engine 8.0.3, Standard storage, and `skip_final_snapshot = true`, without which destroy fails. Backups run 19:00 to 19:30 and maintenance on Mondays 20:00 to 20:30, both UTC. Don't run tests then.
@@ -40,7 +41,8 @@ The crash is a forced failover. The database engine itself doesn't crash.
 
 Everything above was tested with MongoDB 8, a pretend cluster and a pretend AWS. The first real run has to check these:
 
-- How long a failover takes, whether the call returns before it happens, and what the events say.
+- How long a failover takes, whether the call returns before it happens, and what the events say. The note of every crash has all three.
+- Whether AWS ever accepts a failover and doesn't do it when the last one wasn't long ago, as it does on Aurora. `Healthy` doesn't leave any time for that here.
 - What the old primary does: closes its connections, answers 147 or 10107, or goes silent.
 - That `hello` gives each instance's own address as `me` and in `hosts`, that the address starts with the instance identifier, and that each certificate matches it.
 - Whether an instance that's restarting stays in the other one's `hosts`.
@@ -48,5 +50,5 @@ Everything above was tested with MongoDB 8, a pretend cluster and a pretend AWS.
 - What `getEngineVersion` returns. If it has no `engineVersion`, the version AWS gives is used.
 - That a `db.t4g.medium` copes with 10 new clients a second during a failover, and with 20 at once when it's back. It allows 1000 connections.
 - That the replica shows a new write quickly enough for `Healthy`.
-- How many I/Os a small write costs, which the price assumes is two.
+- How many I/Os a small write costs, which the price assumes is two. `VolumeWriteIOPs` in CloudWatch counts them, 5 minutes at a time.
 - That the runner's permissions are enough, and that `terraform destroy` works first time.

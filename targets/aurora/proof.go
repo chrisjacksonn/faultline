@@ -4,11 +4,15 @@ import (
 	"context"
 	"fmt"
 	"time"
+
+	"github.com/chrisjacksonn/faultline/internal/core"
 )
 
 const (
-	lookEvery   = 500 * time.Millisecond
-	lookTimeout = 2 * time.Second // for one look, so a silent server can't use up the whole wait
+	lookEvery = 500 * time.Millisecond
+	// For one look, so that a silent server can't use up the whole wait. It's as long as
+	// a writer may take to log in, or a slow server could have writers and still no proof.
+	lookTimeout = 5 * time.Second
 )
 
 // sighting is what a new connection says about the server that takes writes.
@@ -74,13 +78,11 @@ func waitFor(ctx context.Context, look func(context.Context) (sighting, error), 
 			return nil
 		}
 		lastErr = err // only the newest look says why it's still waiting
-		select {
-		case <-ctx.Done():
+		if ended := core.Sleep(ctx, lookEvery); ended != nil {
 			if lastErr != nil {
-				return fmt.Errorf("%w (the last failed look: %v)", ctx.Err(), lastErr)
+				return fmt.Errorf("%w (the last failed look: %v)", ended, lastErr)
 			}
-			return ctx.Err()
-		case <-time.After(lookEvery):
+			return ended
 		}
 	}
 }

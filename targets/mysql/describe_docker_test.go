@@ -49,6 +49,16 @@ func checkDescribeOnAWS(t *testing.T, addr string) {
 	if got := info.Price.PerHour; math.Abs(got-0.0623) > 0.0001 {
 		t.Errorf("the price is $%.4f an hour", got)
 	}
+	if !strings.HasPrefix(info.Engine, "MySQL 8.4.") || info.Settings["zones"] != "zone-a, zone-b" {
+		t.Errorf("described as %q in %q", info.Engine, info.Settings["zones"])
+	}
+	// RDS has a function that says which patch it runs, and the zones change places.
+	run(t, addr, "CREATE FUNCTION mysql.rds_version() RETURNS VARCHAR(20) DETERMINISTIC RETURN '8.4.13.R5'")
+	p.inst.AvailabilityZone, p.inst.SecondaryAvailabilityZone = p.inst.SecondaryAvailabilityZone, p.inst.AvailabilityZone
+	info, err = db.Describe(t.Context())
+	if err != nil || info.Engine != "MySQL 8.4.13.R5" || info.Settings["zones"] != "zone-a, zone-b" {
+		t.Errorf("after a failover, described as %q in %q: %v", info.Engine, info.Settings["zones"], err)
+	}
 	p.inst.DBInstanceClass = aws.String("db.m6g.large")
 	if _, err := db.Describe(t.Context()); err == nil {
 		t.Error("Describe made up a price for a size it doesn't know")

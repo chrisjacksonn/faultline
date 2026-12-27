@@ -3,6 +3,8 @@ package docdb
 import (
 	"context"
 	"fmt"
+	"net"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -119,8 +121,13 @@ func TestARefusedWriteArrivesOnce(t *testing.T) {
 		c.waitUntilKnown(t, instanceB)
 		held.Store(true)
 		c.failover(old)
-		if err := write(t, s, "k", "v"); err == nil {
-			t.Error("a replica confirmed a write")
+		err := write(t, s, "k", "v")
+		if err == nil {
+			t.Fatal("a replica confirmed a write")
+		}
+		// The words are the same for both codes, and the log should say which one it was.
+		if code := fmt.Sprintf("codes [%d]", c.refusal); !strings.Contains(err.Error(), code) {
+			t.Errorf("the error doesn't say %s: %v", code, err)
 		}
 		if values, most := c.mostSent(); values != 1 || most != 1 {
 			t.Errorf("the write arrived %d times, want once", most)
@@ -270,5 +277,43 @@ func TestCloseDoesntWaitForASilentServer(t *testing.T) {
 	}
 	if took := time.Since(start); took > time.Second {
 		t.Errorf("it took %s", took)
+	}
+}
+
+// slow is a server that takes this long to let anybody in.
+type slow struct {
+	next *cluster
+	wait time.Duration
+}
+
+func (s slow) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
+	if err := core.Sleep(ctx, s.wait); err != nil {
+		return nil, err
+	}
+	return s.next.DialContext(ctx, network, address)
+}
+
+// A server that has only just taken over can need seconds for each login. The driver has
+// a limit of its own for one connection, and if that were shorter than what a writer
+// gets, DocumentDB would look slower to come back than a database with the same logins.
+func TestAServerWithSlowLogins(t *testing.T) {
+	t.Parallel()
+	target := onCluster(newCluster(t))
+	// Every run begins with this, and from then on the target knows both instances.
+	if err := target.Healthy(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	target.dialer = slow{target.dialer.(*cluster), 2100 * time.Millisecond}
+
+	ctx, cancel := context.WithTimeout(t.Context(), core.Defaults().OpenTimeout)
+	defer cancel()
+	s, err := target.Open(ctx)
+	if err != nil {
+		t.Fatalf("a writer has %s for this and didn't get in: %v", core.Defaults().OpenTimeout, err)
+	}
+	s.Close()
+	// The proof connects anew too.
+	if _, err := (&failover{target: target}).ask(t.Context()); err != nil {
+		t.Errorf("writers get in and the proof doesn't: %v", err)
 	}
 }

@@ -2,9 +2,13 @@ package mysql
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"slices"
+	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	mysqldriver "github.com/go-sql-driver/mysql"
 
 	"github.com/chrisjacksonn/faultline/internal/core"
 )
@@ -53,10 +57,21 @@ func (t *target) Describe(ctx context.Context) (core.Info, error) {
 		}
 		info.Settings[name] = rows[0][0]
 	}
-	if t.aws != nil {
-		if err := t.describeInstance(ctx, &info); err != nil {
-			return core.Info{}, err
-		}
+	if t.aws == nil {
+		return info, nil
+	}
+	// AWS also patches MySQL within one version, and only its own function says which
+	// patch this is, such as 8.4.13.R5. Without that function it's just the version.
+	rows, err = c.query(ctx, "SELECT mysql.rds_version()")
+	var refused *mysqldriver.MySQLError
+	if err != nil && !errors.As(err, &refused) {
+		return core.Info{}, fmt.Errorf("reading the patch: %w", err)
+	}
+	if err == nil && rows[0][0] != "" {
+		info.Engine = "MySQL " + rows[0][0]
+	}
+	if err := t.describeInstance(ctx, &info); err != nil {
+		return core.Info{}, err
 	}
 	return info, nil
 }
@@ -95,5 +110,8 @@ func (t *target) describeInstance(ctx context.Context, info *core.Info) error {
 	info.Settings["allocated_storage_gb"] = fmt.Sprint(disk)
 	info.Settings["backup_retention_days"] = fmt.Sprint(aws.ToInt32(inst.BackupRetentionPeriod))
 	info.Settings["engine_lifecycle_support"] = aws.ToString(inst.EngineLifecycleSupport)
+	zones := []string{aws.ToString(inst.AvailabilityZone), aws.ToString(inst.SecondaryAvailabilityZone)}
+	slices.Sort(zones) // they change places with every failover
+	info.Settings["zones"] = strings.Join(zones, ", ")
 	return nil
 }

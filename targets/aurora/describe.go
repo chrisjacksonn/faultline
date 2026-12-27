@@ -3,6 +3,7 @@ package aurora
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -90,7 +91,8 @@ func (t *target) describeCluster(ctx context.Context, info core.Info) (core.Info
 	}
 	info.Settings["storage"] = "aurora standard"
 	info.Settings["backup_retention_days"] = strconv.Itoa(int(aws.ToInt32(c.BackupRetentionPeriod)))
-	info.Settings["two_zones"] = strconv.FormatBool(zones[0] != zones[1])
+	slices.Sort(zones) // the writer changes zones with every failover
+	info.Settings["zones"] = strings.Join(zones, ", ")
 	info.Price = core.Price{PerHour: hourly, PerMillionWrite: perMillionWrites}
 	info.Promise = promise
 	info.Finds = "looks up the cluster endpoint again"

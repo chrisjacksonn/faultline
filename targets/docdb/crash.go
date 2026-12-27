@@ -13,24 +13,29 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/docdb/types"
 
 	"github.com/chrisjacksonn/faultline/internal/awscall"
+	"github.com/chrisjacksonn/faultline/internal/core"
 )
 
 const (
 	fireTimeout = 10 * time.Second // for the answer to the failover call
-	askTimeout  = 2 * time.Second  // for one question to the database
 	askPause    = 200 * time.Millisecond
 	// AWS writes its events some time after things happen.
 	eventWait = 30 * time.Second
 )
+
+// askTimeout is for one question to the database. If writers can log in to a new primary
+// that's slow, the proof has to be able to as well.
+var askTimeout = connectTimeout
 
 // failover crashes the cluster with FailoverDBCluster.
 type failover struct {
 	target    *target
 	eventWait time.Duration
 
-	from string // the primary before the crash
-	to   string // the replica, which the call names
-	sent time.Time
+	from   string // the primary before the crash
+	to     string // the replica, which the call names
+	sent   time.Time
+	answer string // how long AWS took to answer the call
 }
 
 // Prepare looks up which instance is which. The roles swap with every failover.
@@ -78,6 +83,10 @@ func (f *failover) Fire(ctx context.Context) error {
 		// The SDK sends a call again when the answer gets lost, which could
 		// fail the cluster over twice.
 	}, func(o *docdb.Options) { o.Retryer = aws.NopRetryer{} })
+	f.answer = fmt.Sprintf("AWS answered it after %.1f s", time.Since(f.sent).Seconds())
+	if err != nil {
+		f.answer = "AWS's answer to it got lost"
+	}
 	return awscall.Refused(err)
 }
 
@@ -89,7 +98,8 @@ func (f *failover) Proof(ctx context.Context) (string, error) {
 	for {
 		now, err := f.ask(ctx)
 		if err == nil && now != f.from {
-			note := fmt.Sprintf("the primary moved from %s to %s, as the new one said itself on a new connection", f.from, now)
+			note := fmt.Sprintf("the primary moved from %s to %s, as the new one said itself on a new connection %.1f s after the command. %s",
+				f.from, now, time.Since(f.sent).Seconds(), f.answer)
 			if events := f.howItEnded(ctx); len(events) > 0 {
 				note += ". AWS events: " + strings.Join(events, " | ")
 			}
@@ -98,16 +108,14 @@ func (f *failover) Proof(ctx context.Context) (string, error) {
 		if err == nil {
 			last = now
 		}
-		select {
-		case <-ctx.Done():
+		if ended := core.Sleep(ctx, askPause); ended != nil {
 			// Time can run out in the middle of a question, and then its error
 			// says less than the answer before it did.
 			seen := "the last answer was that it's still " + last
 			if last == "" {
 				seen = err.Error()
 			}
-			return "", fmt.Errorf("no other instance said that it's the primary (%s): %w", seen, ctx.Err())
-		case <-time.After(askPause):
+			return "", fmt.Errorf("no other instance said that it's the primary (%s): %w", seen, ended)
 		}
 	}
 }
@@ -135,10 +143,8 @@ func (f *failover) howItEnded(ctx context.Context) []string {
 				return events
 			}
 		}
-		select {
-		case <-ctx.Done():
+		if core.Sleep(ctx, askPause) != nil {
 			return events
-		case <-time.After(askPause):
 		}
 	}
 }

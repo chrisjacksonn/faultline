@@ -14,6 +14,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/rds/types"
 
 	"github.com/chrisjacksonn/faultline/internal/awscall"
+	"github.com/chrisjacksonn/faultline/internal/core"
 )
 
 // rdsAPI is the part of the AWS SDK's RDS client that this package uses, so
@@ -119,7 +120,7 @@ func (f *failover) Proof(ctx context.Context) (string, error) {
 				return "", errors.New("AWS abandoned the failover, because one happened recently")
 			}
 		}
-		if err := sleep(ctx, pollEvery); err != nil {
+		if err := core.Sleep(ctx, pollEvery); err != nil {
 			return "", fmt.Errorf("no proof of a failover, %s: %w", waiting, err)
 		}
 	}
@@ -134,7 +135,7 @@ func (f *failover) completedEvent(ctx context.Context) string {
 		if msg := f.newEvent(ctx, eventCompleted); msg != "" {
 			return "; AWS says: " + msg
 		}
-		if sleep(ctx, eventsEvery) != nil {
+		if core.Sleep(ctx, eventsEvery) != nil {
 			return "; AWS had no event saying that it completed"
 		}
 	}
@@ -232,13 +233,4 @@ func ready(inst types.DBInstance) error {
 		return errors.New("the instance has no standby")
 	}
 	return nil
-}
-
-func sleep(ctx context.Context, d time.Duration) error {
-	select {
-	case <-time.After(d):
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
 }

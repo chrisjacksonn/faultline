@@ -52,13 +52,14 @@ var promise = core.Promise{
 // Describe reads the version from the running server, and the rest from AWS.
 func (t *target) Describe(ctx context.Context) (core.Info, error) {
 	info := core.Info{Size: "one server", Settings: map[string]string{
-		"write_concern":   "majority",
-		"read_preference": "primary",
-		"retry_writes":    "false",
-		"retry_reads":     "false",
-		"heartbeat":       heartbeat.String(),
-		"connect_timeout": connectTimeout.String(),
-		"tls":             strconv.FormatBool(t.cfg.TLS),
+		"write_concern":    "majority",
+		"read_preference":  "primary",
+		"retry_writes":     "false",
+		"retry_reads":      "false",
+		"heartbeat":        heartbeat.String(),
+		"connect_timeout":  connectTimeout.String(),
+		"more_connections": "one from every writer to each instance, to ask who the primary is",
+		"tls":              strconv.FormatBool(t.cfg.TLS),
 	}}
 	if t.aws == nil {
 		var build struct {
@@ -105,7 +106,7 @@ func (t *target) Describe(ctx context.Context) (core.Info, error) {
 	}
 	slices.Sort(zones) // the primary is listed first one run and second the next
 	info.Settings["storage"] = "standard"
-	info.Settings["instance_zones"] = strings.Join(zones, ", ")
+	info.Settings["zones"] = strings.Join(zones, ", ")
 	info.Settings["promotion_tiers"] = strings.Join(tiers, ", ")
 	info.Settings["parameter_group"] = aws.ToString(m.cluster.DBClusterParameterGroup)
 	info.Settings["backup_retention_days"] = fmt.Sprint(aws.ToInt32(m.cluster.BackupRetentionPeriod))

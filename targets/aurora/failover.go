@@ -17,9 +17,13 @@ const (
 	// AWS sometimes accepts a failover and never does it. Its own driver tests
 	// call 5 minutes a generous wait for the writer to change.
 	neverHappened = 5 * time.Minute
-	// It can also move the writer and move it straight back. Those tests saw a
-	// failover settle within 31 seconds.
+	// It can also move the writer and move it straight back. In those tests that was
+	// over in 3 to 4 seconds as a rule and in 31 at the very most. A move back that
+	// comes after this is still before the second time that everything is read back.
 	watchFor = 30 * time.Second
+	// It's more likely to drop a failover if there was one not long before. It doesn't
+	// say how long, so this leaves the same time as for MySQL.
+	quiet = 5 * time.Minute
 
 	failoverAnswer = 30 * time.Second
 )
@@ -120,17 +124,26 @@ func (f *failover) Proof(ctx context.Context) (string, error) {
 func (f *failover) events(ctx context.Context) string {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), lookTimeout)
 	defer cancel()
-	out, err := f.target.rds.DescribeEvents(ctx, &rds.DescribeEventsInput{
-		SourceType:       types.SourceTypeDbCluster,
-		SourceIdentifier: aws.String(f.target.cfg.IDs["cluster"]),
-		StartTime:        aws.Time(f.fired.Add(-time.Minute)), // in case the clocks differ
-	})
-	if err != nil || len(out.Events) == 0 {
+	events, err := f.target.events(ctx, f.fired.Add(-time.Minute)) // in case the clocks differ
+	if err != nil || len(events) == 0 {
 		return ""
 	}
 	var messages []string
-	for _, e := range out.Events {
+	for _, e := range events {
 		messages = append(messages, strings.TrimSuffix(aws.ToString(e.Message), "."))
 	}
 	return " (AWS events: " + strings.Join(messages, "; ") + ")"
+}
+
+// events returns what AWS logged about the cluster since then.
+func (t *target) events(ctx context.Context, since time.Time) ([]types.Event, error) {
+	out, err := t.rds.DescribeEvents(ctx, &rds.DescribeEventsInput{
+		SourceType:       types.SourceTypeDbCluster,
+		SourceIdentifier: aws.String(t.cfg.IDs["cluster"]),
+		StartTime:        &since,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("asking AWS for events: %w", err)
+	}
+	return out.Events, nil
 }

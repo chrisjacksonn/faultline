@@ -15,12 +15,13 @@ import (
 	"github.com/chrisjacksonn/faultline/internal/rdsca"
 )
 
-const (
-	// The driver asks each server who the primary is this often. Its default of
-	// 10 seconds could add 10 seconds of downtime that isn't the database's.
-	heartbeat      = 500 * time.Millisecond
-	connectTimeout = 2 * time.Second
-)
+// The driver asks each server who the primary is this often. Its default of 10 seconds
+// could add 10 seconds of downtime that isn't the database's.
+const heartbeat = 500 * time.Millisecond
+
+// One connection with its login may take as long as a writer's whole attempt, so that a
+// server with slow logins has the same chance here as with the other databases.
+var connectTimeout = core.Defaults().OpenTimeout
 
 // clientOptions are the settings of every connection to the database.
 func clientOptions(cfg core.Config) (*options.ClientOptions, error) {

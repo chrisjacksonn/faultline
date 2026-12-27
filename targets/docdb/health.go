@@ -10,6 +10,8 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 	"go.mongodb.org/mongo-driver/v2/mongo/readpref"
+
+	"github.com/chrisjacksonn/faultline/internal/core"
 )
 
 // checkTimeout stops Healthy from waiting for a server as long as the caller
@@ -73,10 +75,8 @@ func (t *target) replicaKeepsUp(ctx context.Context, c client) error {
 			}
 			return fmt.Errorf("reading from the replica: %w", err)
 		}
-		select {
-		case <-ctx.Done():
+		if core.Sleep(ctx, 100*time.Millisecond) != nil {
 			return behind
-		case <-time.After(100 * time.Millisecond):
 		}
 	}
 }

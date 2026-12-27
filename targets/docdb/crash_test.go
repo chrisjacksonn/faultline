@@ -57,8 +57,10 @@ func TestAFailoverThatWorks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(note, "from faultline-docdb-0 to faultline-docdb-1") || !strings.Contains(note, completed) {
-		t.Errorf("note: %s", note)
+	for _, words := range []string{"from faultline-docdb-0 to faultline-docdb-1", " s after the command", "AWS answered it after 0.", completed} {
+		if !strings.Contains(note, words) {
+			t.Errorf("the note doesn't say %q: %s", words, note)
+		}
 	}
 	if strings.Contains(note, ".fake") {
 		t.Errorf("the note has an address: %s", note)
@@ -165,6 +167,16 @@ func TestFireNamesTheCluster(t *testing.T) {
 	f.target.aws = asked
 	if err := f.Fire(t.Context()); err != nil || asked.name != "faultline-docdb" {
 		t.Errorf("asked to fail over the cluster %q, %v", asked.name, err)
+	}
+}
+
+// The answer to the call can get lost although the failover happens.
+func TestTheNoteSaysThatTheAnswerGotLost(t *testing.T) {
+	t.Parallel()
+	f, db, api := prepared(t)
+	api.failover = func() error { db.failover(closes); return context.DeadlineExceeded }
+	if note, err := fireAndProve(t, f, 5*time.Second); err != nil || !strings.Contains(note, "AWS's answer to it got lost") {
+		t.Errorf("got %q, %v", note, err)
 	}
 }
 

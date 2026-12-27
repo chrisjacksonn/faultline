@@ -49,7 +49,7 @@ Run them with `make docker-test PKG=./targets/mysql/...`, and the Terraform test
 
 - That a forced failover moves the address and restarts `Uptime` the way `Proof` expects, how long the DNS change takes, and that the certificate check passes.
 - The wording of the events, how late they come, and how soon after one failover AWS abandons the next.
-- How long the zone fields take to catch up, and whether 5 minutes is enough for the standby.
+- How long the zone fields take to catch up, and whether 5 minutes is enough for the standby. If AWS rebuilds it after a failover, the events of the first session say so 15 minutes later (`RDS-EVENT-0361` and `0362`, or `0052` and `0053`), and `Healthy` should wait for that.
 - How much CPU above the baseline is charged (`CPUSurplusCreditsCharged`), and whether the standby's is charged too.
 - That RDS 8.4 starts with `innodb_flush_log_at_trx_commit`, `sync_binlog` and autocommit at 1 and the binary log on, and takes both parameters.
 - Whether RDS looks up client names, which decides whether it could lock the runner out at all.

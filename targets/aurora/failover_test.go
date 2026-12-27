@@ -436,7 +436,7 @@ func TestASilentAPIHoldsNothingUp(t *testing.T) {
 		if note != "the writer moved from aurora-1 to aurora-2" || err != nil {
 			t.Errorf("Proof = %q, %v", note, err)
 		}
-		if took := time.Since(start); took != 32*time.Second { // 30 of them to watch the writer
+		if took := time.Since(start); took != watchFor+lookTimeout {
 			t.Errorf("Proof took %s", took)
 		}
 	})

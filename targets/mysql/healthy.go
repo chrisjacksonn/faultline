@@ -11,7 +11,7 @@ import (
 
 // zoneWait is how long to wait for AWS to say that the primary has changed
 // zones. It takes some minutes. After this long it's taken to have changed
-// twice, so that it can't hold up a batch for ever. A batch gives up after 15.
+// twice, so that it can't hold up a batch for ever. A batch gives up after 30.
 const zoneWait = 10 * time.Minute
 
 // Healthy returns nil when the server takes writes and, on AWS, the next

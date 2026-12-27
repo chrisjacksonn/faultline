@@ -3,8 +3,10 @@ package aurora
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -52,7 +54,26 @@ func (t *target) Healthy(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	return keepingUp(replicas, c.writer, c.reader)
+	if err := keepingUp(replicas, c.writer, c.reader); err != nil {
+		return err
+	}
+	return t.longSinceFailover(ctx)
+}
+
+// longSinceFailover returns an error if a failover began or ended a moment ago, because
+// AWS might accept the next one and never do it.
+func (t *target) longSinceFailover(ctx context.Context) error {
+	events, err := t.events(ctx, time.Now().Add(-quiet))
+	if err != nil {
+		return err
+	}
+	for _, e := range events {
+		msg := aws.ToString(e.Message)
+		if age := time.Since(aws.ToTime(e.Date)); age < quiet && strings.Contains(msg, "failover") {
+			return fmt.Errorf("waiting until %s after the last failover: %q was %s ago", quiet, msg, age.Round(time.Second))
+		}
+	}
+	return nil
 }
 
 func readReplicas(ctx context.Context, conn *pgx.Conn) ([]replica, error) {

@@ -184,7 +184,7 @@ func TestASilentServerCantHoldUpProof(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 15*time.Minute)
 		defer cancel()
 		start := time.Now()
-		if _, err := crash.Proof(ctx); err != nil || time.Since(start) > 5*time.Second {
+		if _, err := crash.Proof(ctx); err != nil || time.Since(start) > 10*time.Second {
 			t.Errorf("after %s: %v", time.Since(start), err)
 		}
 	})

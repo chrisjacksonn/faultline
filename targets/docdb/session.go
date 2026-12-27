@@ -109,7 +109,11 @@ func (s *session) Write(ctx context.Context, key, value string) error {
 // write. No error isn't enough: with the wrong write concern the driver reports
 // success for a write that nobody confirmed.
 func confirmed(res *mongo.UpdateResult, err error) error {
+	var refused mongo.ServerError
 	switch {
+	case errors.As(err, &refused):
+		// Two different codes for "not the primary" come with the same words.
+		return fmt.Errorf("codes %v: %w", refused.ErrorCodes(), err)
 	case err != nil:
 		return err
 	case !res.Acknowledged:
