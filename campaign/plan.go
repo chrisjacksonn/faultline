@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 
 	"github.com/chrisjacksonn/faultline/internal/core"
@@ -25,6 +26,11 @@ func newBatch(target string) core.Batch {
 func readPlan(path string) ([]core.Batch, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
+		// As with --config, somebody may have put the JSON where the name goes.
+		var file *fs.PathError
+		if errors.As(err, &file) {
+			err = file.Err
+		}
 		return nil, fmt.Errorf("reading the plan: %w", err)
 	}
 	var plan struct {

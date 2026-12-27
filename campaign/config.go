@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -67,10 +69,17 @@ func loadConfig(ctx context.Context, from string, b core.Batch, params parameter
 	if cfg.Endpoint == "" && b.Target != "fake" {
 		return core.Config{}, fmt.Errorf("%s has no endpoint", from)
 	}
-	// A parameter only exists on AWS, and so do these addresses. Without a region
-	// the tool would skip the check of its own network and leave the cleanup
+	// A URL is what most people have at hand, and the login is in it. Nobody would
+	// know that part as a secret, so a driver's error could print it.
+	if cfg.Endpoint != "" && !isHostPort(cfg.Endpoint) {
+		return core.Config{}, fmt.Errorf("%s: the endpoint has to be host:port and nothing else, not a URL", from)
+	}
+	// A parameter only exists on AWS, and so do these addresses, and only a database
+	// there has a region. The pretend one has no connection to encrypt. Without a
+	// region the tool would skip the check of its own network and leave the cleanup
 	// deadline alone.
-	onAWS := strings.HasPrefix(from, "ssm:") || strings.Contains(cfg.Endpoint, ".amazonaws.com")
+	onAWS := strings.HasPrefix(from, "ssm:") || strings.Contains(cfg.Endpoint, ".amazonaws.com") ||
+		cfg.Region != "" && b.Target != "fake"
 	if onAWS && cfg.Region == "" {
 		return core.Config{}, fmt.Errorf("%s has no region, and it's for a database on AWS", from)
 	}
@@ -78,6 +87,21 @@ func loadConfig(ctx context.Context, from string, b core.Batch, params parameter
 		return core.Config{}, fmt.Errorf("%s doesn't turn on TLS, which is always on for AWS", from)
 	}
 	return cfg, nil
+}
+
+func isHostPort(s string) bool {
+	host, port, err := net.SplitHostPort(s)
+	if err != nil || host == "" || strings.ContainsAny(host, "/@") {
+		return false
+	}
+	_, err = strconv.ParseUint(port, 10, 16)
+	return err == nil
+}
+
+// looksLikeLogin says whether a word from the command line may be a login: a
+// config in JSON, a URL, user:password or password=. An error mustn't repeat one.
+func looksLikeLogin(s string) bool {
+	return strings.ContainsAny(s, "{:@=")
 }
 
 func readParameter(ctx context.Context, name string, params parameters) ([]byte, error) {

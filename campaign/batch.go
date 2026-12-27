@@ -33,9 +33,8 @@ func (p Parts) run(ctx context.Context, args []string, stdout io.Writer) error {
 		return fmt.Errorf("--max-usd can't be %v", *maxUSD)
 	}
 	if f.NArg() > 0 {
-		// JSON, a URL or "password=..." may be a config that lost its --config, so
-		// that isn't repeated.
-		if strings.ContainsAny(f.Arg(0), "{:@=") {
+		// It may be a config that lost its --config.
+		if looksLikeLogin(f.Arg(0)) {
 			return fmt.Errorf("there's an argument that doesn't belong to any flag, and it looks like a config. Is --config missing in front of it?")
 		}
 		return fmt.Errorf("don't know what to do with %q", f.Arg(0))
@@ -56,6 +55,12 @@ func (p Parts) run(ctx context.Context, args []string, stdout io.Writer) error {
 		var err error
 		if batches, err = readPlan(*plan); err != nil {
 			return err
+		}
+	}
+	// These names are repeated in errors, and a login can end up in them too.
+	for _, b := range batches {
+		if looksLikeLogin(b.Target + b.Setup + string(b.Crash)) {
+			return fmt.Errorf("a target, setup or crash is a name, and one of them looks like a config or a URL instead")
 		}
 	}
 	if *state == "" {
