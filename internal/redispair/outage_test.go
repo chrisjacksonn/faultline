@@ -255,17 +255,18 @@ func TestAnOldPrimaryDoesNotKeepTheWriters(t *testing.T) {
 // who asked later isn't better off: those connections lead to the old one, and a write on
 // one is stuck for a second.
 func TestAnOldPrimaryThatWakesUpFirst(t *testing.T) {
-	const login = 100 * time.Millisecond
 	var worst time.Duration
-	for i := range 100 {
+	// In about half of these, the writers were late when only the time counted at which
+	// somebody had asked.
+	for i := range 15 {
 		synctest.Test(t, func(t *testing.T) {
-			s := &split{from: time.Now().Add(time.Second), login: login}
-			s.thaw = s.from.Add(3*time.Second + time.Duration(i*17%1000)*time.Millisecond)
-			s.taken = s.thaw.Add(450*time.Millisecond + time.Duration(i*7%100)*time.Millisecond)
+			s := &split{from: time.Now().Add(time.Second), login: 100 * time.Millisecond}
+			s.thaw = s.from.Add(3095*time.Millisecond + time.Duration(i)*100*time.Millisecond)
+			s.taken = s.thaw.Add(550 * time.Millisecond)
 			s.notice = s.taken.Add(time.Hour)
 			s.pair = pairWith(s.probe)
 			away := s.taken.Sub(s.from)
-			worst = max(worst, medianGap(t, s, away+6*time.Second)-away)
+			worst = max(worst, medianGap(t, s, away+4*time.Second)-away)
 		})
 	}
 	// Asking the nodes and logging in take 0.1 seconds each, and that's needed a few times.

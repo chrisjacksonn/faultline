@@ -162,8 +162,8 @@ func TestNewsAboutAHeldConnection(t *testing.T) {
 			"asked for just before":                   {950, 3000, true},
 			"asked for before":                        {949, 3000, false},
 			"asked for later, got in later":           {2000, 3500, true},
-			"asked for later, got in just before":     {2000, 2900, true},
-			"asked for later, got in earlier":         {2000, 2899, false},
+			"asked for later, got in just before":     {2000, 2950, true},
+			"asked for later, got in before":          {2000, 2949, false},
 			"asked for before, but got in long after": {500, 5000, false},
 		} {
 			g := start(t, 0, nil, &memLog{})

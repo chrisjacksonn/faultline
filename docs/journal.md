@@ -712,4 +712,6 @@ blame.
 
 An older version didn't do that. It gave up a connection that it couldn't use right away, and
 holding on to those was meant to be an improvement. Now the time when a connection got in
-counts as well.
+counts as well. At first it was allowed to be a tenth of a second earlier. Of 11,520 made-up
+failovers one was still a second late, because the old server had woken up in just that
+moment, so now it's half of that, like everywhere else.
