@@ -8,7 +8,8 @@ the first session needs to check, step by step.
 
 ## Before you start
 
-**Tools:** Go, Terraform 1.15 or newer, version 2 of the AWS CLI, and `jq`.
+**Tools:** Go, Terraform 1.15 or newer, version 2 of the AWS CLI, and `jq`. Only a shell on
+the server needs one more, AWS's Session Manager plugin.
 
 **The account:**
 
@@ -20,6 +21,9 @@ the first session needs to check, step by step.
 - Every runner uses 2 vCPUs, and a new account often starts with 5. For more than
   two databases at a time, raise "Running On-Demand Standard instances" first. That
   can take a couple of days.
+- Every stack makes a network (VPC) of its own, and AWS allows 5 in a region unless you
+  ask for more. The one that comes with the account counts too, so there's room for 4
+  stacks at a time.
 
 **Logging in:** everything is made in the region of your login.
 
@@ -93,7 +97,8 @@ bucket=$(terraform -chdir=targets/$stack/terraform output -json runner | jq -r .
 
 `stack` is `aurora`, `mysql`, `docdb`, `memorydb` or `elasticache`. The stack has 4
 hours to live from the moment of the apply, and every finished crash starts those 4
-hours again.
+hours again. Then the cleanup deletes all of it, also the bucket with the logs. So copy
+a batch that ends in the evening (step 4) before the night is over.
 
 ElastiCache takes a list of clusters, from a name to a setup, and they can all be
 tested at the same time:
@@ -170,10 +175,13 @@ The runner puts every finished log in the stack's bucket within a minute. The bu
 goes away with the stack, and nobody can read it while a project is paused.
 
 ```
-aws s3 sync "s3://$bucket/runs" "runs-from-aws/$stack"
-bin/faultline check runs-from-aws/$stack/main/logs/*.jsonl.gz
-bin/faultline report runs-from-aws/$stack/main
+aws s3 sync "s3://$bucket/runs" "runs-from-aws/$stack/$bucket"
+bin/faultline check runs-from-aws/$stack/$bucket/*/logs/*.jsonl.gz
+bin/faultline report runs-from-aws/$stack
 ```
+
+A stack that's put up again has a new bucket. So every session keeps a folder of its
+own, none can replace the logs of another, and `report` takes them all together.
 
 `check` works out every number again from the raw log. git ignores `runs-from-aws`:
 the logs hold no addresses, but the settings saved in the next step do.
@@ -182,7 +190,7 @@ The second checker, in Python, has to say the same about every write. This print
 logs where it doesn't, so it should print nothing:
 
 ```
-for log in runs-from-aws/$stack/*/logs/*.jsonl.gz; do
+for log in runs-from-aws/$stack/*/*/logs/*.jsonl.gz; do
   cmp -s <(bin/faultline check --writes "$log") <(python3 crosscheck/check.py --writes "$log") || echo "$log"
 done
 ```
@@ -190,7 +198,7 @@ done
 Go or stop, with one folder for each database:
 
 ```
-bin/faultline decide runs-from-aws/aurora/main runs-from-aws/elasticache/valkey-a
+bin/faultline decide runs-from-aws/aurora runs-from-aws/elasticache
 ```
 
 ## 5. Take it down
@@ -199,19 +207,22 @@ Save what AWS knows about the stack first, because it's gone afterwards. For Aur
 and MySQL:
 
 ```
-aws rds describe-db-clusters > runs-from-aws/$stack/clusters.json
-aws rds describe-db-instances > runs-from-aws/$stack/instances.json
-aws rds describe-events --duration 1440 > runs-from-aws/$stack/events.json
+folder=runs-from-aws/$stack/$bucket
+aws rds describe-db-clusters --output yaml > $folder/clusters.yaml
+aws rds describe-db-instances --output yaml > $folder/instances.yaml
+aws rds describe-events --duration 1440 --output yaml > $folder/events.yaml
 ```
 
 DocumentDB has the same three under `aws docdb`. ElastiCache and MemoryDB have:
 
 ```
-aws elasticache describe-replication-groups > runs-from-aws/$stack/clusters.json
-aws elasticache describe-events --duration 1440 > runs-from-aws/$stack/events.json
-aws memorydb describe-clusters --show-shard-details > runs-from-aws/$stack/clusters.json
-aws memorydb describe-events --duration 1440 > runs-from-aws/$stack/events.json
+aws elasticache describe-replication-groups --output yaml > $folder/clusters.yaml
+aws elasticache describe-events --duration 1440 --output yaml > $folder/events.yaml
+aws memorydb describe-clusters --show-shard-details --output yaml > $folder/clusters.yaml
+aws memorydb describe-events --duration 1440 --output yaml > $folder/events.yaml
 ```
+
+They're YAML because `report` takes every `.json` file in there for a result.
 
 Then copy the results one last time, and:
 

@@ -50,10 +50,10 @@ systemctl stop batch-main                  # end the current run cleanly and sto
 Copy the logs and results to your laptop after every batch, and during long ones. AWS blocks S3 if the spending limit is reached, and `terraform destroy` deletes the bucket. The cleanup deletes it as well, along with the rest of the stack, 4 hours after the last finished crash. So a batch that ends in the evening and isn't copied has no logs in the morning.
 
 ```
-aws s3 sync s3://BUCKET/runs runs-from-aws/BUCKET
+aws s3 sync s3://BUCKET/runs runs-from-aws/STACK/BUCKET
 ```
 
-A stack that's put up again has a new bucket, and numbers its runs from 1 again. Keep the folder per bucket, so that one session never replaces the logs of another, and add `--copy 2` to its batches, `--copy 3` the next time and so on, because `faultline report` refuses two runs with the same name.
+A stack that's put up again has a new bucket, and numbers its runs from 1 again. The folder for each bucket keeps one session from replacing the logs of another. Add `--copy 2` to the new stack's batches, `--copy 3` the next time and so on, because `faultline report` refuses two runs with the same name.
 
 - A new binary needs `make runner` and `terraform apply`. The next batch picks it up.
 - A change in `server/` replaces the server on the next apply, which ends whatever is running. A newer Amazon Linux image doesn't. The next batch gets the earlier runs back from the bucket and numbers its own after them.
