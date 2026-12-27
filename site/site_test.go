@@ -80,7 +80,7 @@ func TestTable(t *testing.T) {
 	has(t, html,
 		`<th scope="row">aurora</th>`, "0 lost in 2 crashes", ">5.0 s<", ">12.0 s<", ">15.0 s<", `data-label="Keys checked">40<`, `data-label="Invalid">1<`,
 		`class="bad">3 lost in 1 crash<`,
-		"<h3>Failover</h3>", "<h3>Power cut</h3>", "never came back", "no valid crashes",
+		"<h3>Failover</h3>", "<h3>Power cut</h3>", ">stuck<", "no valid crashes",
 	)
 	if strings.Index(html, "<h3>Power cut</h3>") < strings.Index(html, "mysql") {
 		t.Error("the failovers should all be in one table, before the power cuts")

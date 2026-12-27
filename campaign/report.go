@@ -110,11 +110,6 @@ func writeReport(w io.Writer, results []core.Result) {
 		fmt.Fprintln(w, "\nNo results yet.")
 		return
 	}
-	// core.Table takes a row's promise from its first run, and a run that broke
-	// early doesn't know it, so the runs that have one go first.
-	slices.SortStableFunc(results, func(a, b core.Result) int {
-		return cmp.Compare(b.Run.Info.Promise.Source, a.Run.Info.Promise.Source)
-	})
 	byCrash := map[core.CrashType][]core.Row{}
 	showTotal, pretend := false, false
 	for _, r := range core.Table(results) {
@@ -273,10 +268,11 @@ func lostIn(lost, crashes int) string {
 	return fmt.Sprintf("%d lost in %s", lost, count(crashes, "crash", "crashes"))
 }
 
-// downtime puts a downtime in words. core.Never stands for a stuck run.
+// downtime puts a downtime in words. core.Never stands for a stuck run. All that's
+// known then is that the database wasn't back in time, not that it never came back.
 func downtime(ns int64) string {
 	if ns == core.Never {
-		return "never came back"
+		return "stuck"
 	}
 	return fmt.Sprintf("%.1f s", time.Duration(ns).Seconds())
 }

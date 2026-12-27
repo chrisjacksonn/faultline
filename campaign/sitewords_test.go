@@ -15,7 +15,8 @@ import (
 
 var (
 	htmlRow  = regexp.MustCompile(`<tr><th scope="row">.*</tr>`)
-	htmlCell = regexp.MustCompile(`<t[hd][^>]*>([^<]*)</t[hd]>`)
+	htmlCell = regexp.MustCompile(`<t[hd][^>]*>(.*?)</t[hd]>`)
+	htmlLink = regexp.MustCompile(`<a href="([^"]*)">([^<]*)</a>`)
 )
 
 // The page and the report are built from the same results, so they have to show
@@ -23,10 +24,12 @@ var (
 func TestReportAndSiteAgree(t *testing.T) {
 	two := made("aurora", "default", 2, core.Valid, 7*sec, 2)
 	two.Judged.Total = 11 * sec
+	two.Judged.Late = 3
 	broken := made("mysql", "default", 2, core.Invalid, 0, 0)
-	broken.Missing = 4
-	dir := saved(t,
-		made("aurora", "default", 1, core.Valid, 4*sec+sec/2, 0), two,
+	broken.Missing, broken.Reason = 4, "the disk was full"
+	first := made("aurora", "default", 1, core.Valid, 4*sec+sec/2, 0)
+	first.Run.Info.Promise = core.Promise{Kept: true, Source: "https://aws.example/aurora?a=1&b=2"}
+	dir := saved(t, first, two,
 		made("aurora", "default", 3, core.Invalid, 0, 0),
 		made("elasticache", "async", 1, core.Stuck, 0, 0),
 		made("mysql", "default", 1, core.Valid, 90*sec, 0), broken,
@@ -44,7 +47,7 @@ func TestReportAndSiteAgree(t *testing.T) {
 	for _, tr := range htmlRow.FindAllString(string(index), -1) {
 		var cells []string
 		for _, m := range htmlCell.FindAllStringSubmatch(tr, -1) {
-			cells = append(cells, html.UnescapeString(m[1]))
+			cells = append(cells, html.UnescapeString(htmlLink.ReplaceAllString(m[1], "[$2]($1)")))
 		}
 		onPage = append(onPage, cells)
 	}
@@ -56,13 +59,18 @@ func TestReportAndSiteAgree(t *testing.T) {
 		if !strings.HasPrefix(line, "|") || cells[0] == "Database" || cells[0] == "---" {
 			continue
 		}
-		inReport = append(inReport, slices.Delete(cells, 5, 6)) // the page has no column for AWS's promise
+		inReport = append(inReport, cells)
 	}
 	if !slices.EqualFunc(onPage, inReport, slices.Equal) || len(onPage) != 3 {
 		t.Errorf("the page says\n%q\nand the report says\n%q", onPage, inReport)
 	}
-	const warning = "Confirmed writes were missing from runs that can't be judged. That isn't a result, and a person has to look at their logs."
-	if !strings.Contains(html.UnescapeString(string(index)), warning) || !strings.Contains(report, warning) {
-		t.Error("the page and the report warn in different words")
+	for _, both := range []string{
+		"Confirmed writes were missing from runs that can't be judged. That isn't a result, and a person has to look at their logs.",
+		"3 late writes",
+		broken.Run.ID + ", invalid: the disk was full",
+	} {
+		if !strings.Contains(html.UnescapeString(string(index)), both) || !strings.Contains(report, both) {
+			t.Errorf("%q has to be on the page and in the report", both)
+		}
 	}
 }

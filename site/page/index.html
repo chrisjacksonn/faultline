@@ -21,14 +21,21 @@
 {{range .Crashes}}
 <h3>{{.Title}}</h3>
 <table class="results">
-<thead><tr><th>Database</th><th>Setup</th><th class="num">Crashes</th><th>Lost writes</th><th class="num">Keys checked</th><th class="num">Middle downtime</th><th class="num">Longest downtime</th><th class="num">Outages added up</th><th class="num">Stuck</th><th class="num">Invalid</th></tr></thead>
+<thead><tr><th>Database</th><th>Setup</th><th class="num">Crashes</th><th>Lost writes</th><th class="num">Keys checked</th><th>AWS promises to keep them</th><th class="num">Middle downtime</th><th class="num">Longest downtime</th><th class="num">Outages added up</th><th class="num">Stuck</th><th class="num">Invalid</th></tr></thead>
 <tbody>
-{{range .Rows}}<tr><th scope="row">{{.Target}}</th><td data-label="Setup">{{.Setup}}</td><td class="num" data-label="Crashes">{{.Crashes}}</td><td data-label="Lost writes"{{if .HasLost}} class="bad"{{end}}>{{.Lost}}</td><td class="num" data-label="Keys checked">{{.Keys}}</td><td class="num" data-label="Middle downtime">{{.Median}}</td><td class="num" data-label="Longest downtime">{{.Worst}}</td><td class="num" data-label="Outages added up">{{.Total}}</td><td class="num" data-label="Stuck">{{.Stuck}}</td><td class="num" data-label="Invalid">{{.Invalid}}</td></tr>
+{{range .Rows}}<tr><th scope="row">{{.Target}}</th><td data-label="Setup">{{.Setup}}</td><td class="num" data-label="Crashes">{{.Crashes}}</td><td data-label="Lost writes"{{if .HasLost}} class="bad"{{end}}>{{.Lost}}</td><td class="num" data-label="Keys checked">{{.Keys}}</td><td data-label="AWS promises to keep them">{{if .PromiseSource}}<a href="{{.PromiseSource}}">{{.Promise}}</a>{{else}}{{.Promise}}{{end}}</td><td class="num" data-label="Middle downtime">{{.Median}}</td><td class="num" data-label="Longest downtime">{{.Worst}}</td><td class="num" data-label="Outages added up">{{.Total}}</td><td class="num" data-label="Stuck">{{.Stuck}}</td><td class="num" data-label="Invalid">{{.Invalid}}</td></tr>
 {{end}}</tbody>
 </table>
 {{if .Unclear}}<p class="warning">Confirmed writes were missing from runs that can't be judged. That isn't a result, and a person has to look at their logs. {{range .Unclear}}{{.}}. {{end}}</p>{{end}}
+{{if .Late}}<p>Confirmed writes that were gone on an earlier read and back on the last one aren't lost. They're called late. {{range .Late}}{{.}}. {{end}}</p>{{end}}
 {{end}}
 <p class="small">Crashes counts the valid ones. Middle downtime is the median crash, and a crash's own downtime is its median writer's longest pause. Longest is the worst writer in any crash. Outages added up is for a database that went away more than once. Only the newest write on a key can be checked, so keys checked says how many checks there were. A stuck run never settled, so it counts as the longest downtime there is. An invalid run went wrong for a reason other than the database and is counted only here.</p>
+{{if .Bad}}<details>
+<summary>Every stuck and invalid run, with why</summary>
+<ul class="small">
+{{range .Bad}}<li>{{.}}</li>
+{{end}}</ul>
+</details>{{end}}
 {{end}}
 </section>
 {{with .Replay}}

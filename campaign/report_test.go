@@ -64,7 +64,7 @@ func TestReport(t *testing.T) {
 	))
 	for _, want := range []string{
 		"| aurora | default | 1 | 0 lost in 1 crash | 20 | [yes](https://docs.aws.amazon.com/kept) | 4.5 s | 5.5 s | 0 | 1 |",
-		"| elasticache | async | 1 | 3 lost in 1 crash | 20 | not recorded | never came back | never came back | 1 | 0 |",
+		"| elasticache | async | 1 | 3 lost in 1 crash | 20 | not recorded | stuck | stuck | 1 | 0 |",
 		"| mysql | default | 0 | no valid crashes | 0 | not recorded | none | none | 0 | 1 |",
 	} {
 		if !strings.Contains(got, want) {

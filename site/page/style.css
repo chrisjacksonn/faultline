@@ -41,6 +41,7 @@ table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nu
 th, td { text-align: left; padding: 0.5rem 0.75rem 0.5rem 0; border-bottom: 1px solid var(--rule); }
 thead th { font-size: 0.8125rem; font-weight: 500; color: var(--quiet); vertical-align: bottom; }
 .num { text-align: right; }
+@media (min-width: 62rem) { .results td { white-space: nowrap; } }
 
 summary { cursor: pointer; padding: 0.4rem 0; }
 dl { margin: 0 0 1rem; font-size: 0.875rem; }

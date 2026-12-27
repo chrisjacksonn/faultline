@@ -24,7 +24,7 @@ The replay draws confirmed writes that came less than 100 ms apart as one bar. I
 
 ## What it must do
 
-- **Table:** one row per database, setup and crash type, from `core.Table`. It shows crashes, lost writes, the middle and longest downtime, stuck runs and invalid runs. The words are "0 lost in 150 crashes", never that a database doesn't lose data. Failovers are only compared with failovers.
+- **Table:** one row per database, setup and crash type, from `core.Table`. It has the same columns as `faultline report`, in the same words: crashes, lost writes, whether AWS promises to keep them, the middle and longest downtime, stuck runs and invalid runs. Late writes are named below it, and so is the reason for every stuck or invalid run. The words are "0 lost in 150 crashes", never that a database doesn't lose data. Failovers are only compared with failovers.
 - **Replay:** one line per writer across time. The reader sees the confirmed writes stop, the unknown ones, the moment of the crash command, and the writes coming back. Play, pause and drag. Lost writes stand out if there are any. It says which run it is and how it was judged.
 - **How it was measured:** a short section with the settings, the exact versions and sizes, and links to DESIGN.md, the code and the raw logs. AWS's terms ask for everything needed to repeat a test like this.
 - **Static:** plain HTML, CSS and JavaScript in the output folder. No framework, no build step, and nothing loaded from another site. It has to work when opened straight from the disk.
