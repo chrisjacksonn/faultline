@@ -1,0 +1,21 @@
+#!/bin/bash
+# Stands in for the faultline binary where the numbers of the runs matter. Like
+# the real one, it counts the runs that --out already has and makes the missing
+# ones. Every log says which server it was made on.
+set -euo pipefail
+while (($#)); do
+	case $1 in
+	--out) out=$2 ;;
+	--count) count=$2 ;;
+	esac
+	shift
+done
+mkdir -p "$out/logs" "$out/results/batch"
+
+shopt -s nullglob
+have=("$out"/results/batch/*.json)
+for ((n = ${#have[@]} + 1; n <= count; n++)); do
+	run=$(printf 'run-%04d' "$n")
+	echo "$run on $(cat /etc/hostname)" >"$out/logs/$run.jsonl.gz"
+	echo '{}' >"$out/results/batch/$run.json"
+done

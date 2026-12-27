@@ -30,6 +30,12 @@ run "the_server_may_do_its_job_and_nothing_else" {
     error_message = "The server may only use its own bucket."
   }
 
+  # A new server has to read the earlier runs, to number its own after them.
+  assert {
+    condition     = one([for s in jsondecode(aws_iam_role_policy.runner.policy).Statement : toset(flatten([s.Action])) if s.Resource == "arn:aws:s3:::faultline-test-logs/runs/*"]) == toset(["s3:GetObject", "s3:PutObject"])
+    error_message = "The server has to copy its runs to the bucket and back."
+  }
+
   assert {
     condition     = one([for s in jsondecode(aws_iam_role_policy.lease.policy).Statement : s.Condition if s.Sid == "MoveItsDeadline"]) == { StringEquals = { "aws:ResourceTag/stack" = "test" }, "ForAllValues:StringEquals" = { "aws:TagKeys" = "delete-after" } }
     error_message = "The server may only move delete-after, and only in its own stack."

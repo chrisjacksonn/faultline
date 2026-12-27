@@ -25,6 +25,8 @@ done
 case $command in
 cp) cp "${paths[0]}" "${paths[1]}" ;;
 sync)
+	# A folder in the bucket that isn't there is an empty one.
+	[[ ${paths[0]} == /srv/s3/* && ! -d ${paths[0]} ]] && exit 0
 	cd "${paths[0]}"
 	find . -type f | while read -r file; do
 		file=${file#./}

@@ -7,10 +7,17 @@
 set -euo pipefail
 name=${1:?usage: faultline-start NAME [flags for faultline run]}
 shift
+set -a # export, for the aws command
 # shellcheck source=/dev/null
 . /etc/faultline.env
+set +a
 
 faultline-fetch
+
+# A new server has an empty disk, and faultline numbers a run after the ones it
+# finds in --out. So bring back what's in the bucket first, or the new runs take
+# the numbers of earlier ones and their logs replace them there.
+aws s3 sync "s3://$BUCKET/runs/$name" "/var/lib/faultline/$name" --only-show-errors
 
 # systemd refuses a second batch with the same name, and two copies can't share a
 # folder anyway.

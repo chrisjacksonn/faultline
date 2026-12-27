@@ -38,9 +38,9 @@ resource "aws_iam_role_policy" "runner" {
         Resource = "${aws_s3_bucket.logs.arn}/bin/*"
       },
       {
-        Sid      = "CopyLogsToTheBucket"
+        Sid      = "CopyLogsToTheBucketAndBack"
         Effect   = "Allow"
-        Action   = "s3:PutObject"
+        Action   = ["s3:PutObject", "s3:GetObject"]
         Resource = "${aws_s3_bucket.logs.arn}/runs/*"
       },
       {

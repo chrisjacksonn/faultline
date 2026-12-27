@@ -24,7 +24,7 @@ A test that mocks the AWS provider has to give it three availability zones.
 - **How to reach each database:** one encrypted SSM parameter per entry in `databases`, named `/faultline/<stack>/<name>` and holding a `core.Config` in JSON, with the region and stack filled in. No password ends up in user data, output or a log.
 - **Starting a batch:** one command that can be sent with `aws ssm send-command` and returns straight away. The batch keeps going when the session ends, and a batch that was cut off by a restart of the server isn't started again by itself. Several can run side by side, one per database in the stack.
 - **Watching a batch:** one command that shows the latest progress lines.
-- **Logs in S3:** finished logs and results are copied to the bucket within a minute, and once more when a batch ends. A log that's still being written isn't copied. The README says how to copy them to a laptop, which has to happen often, because AWS blocks S3 if the spending limit is reached.
+- **Logs in S3:** finished logs and results are copied to the bucket within a minute, and once more when a batch ends. A log that's still being written isn't copied. Before a batch starts, what the bucket holds under its name is copied back, so that a new server carries on with new run numbers and replaces nothing. The README says how to copy them to a laptop, which has to happen often, because AWS blocks S3 if the spending limit is reached.
 - **Permissions:** the server may read its own parameters, write to its own bucket, read and move the tags of its own stack, and make the calls in `crash_policy`. Nothing else.
 - **Tags:** the provider in each database folder sets `project`, `stack` and `delete-after` on everything. This module has to leave nothing untagged, including the disk.
 - **Going away:** `terraform destroy` works first time, with files in the bucket.
@@ -50,11 +50,13 @@ systemctl stop batch-main                  # end the current run cleanly and sto
 Copy the logs and results to your laptop after every batch, and during long ones. AWS blocks S3 if the spending limit is reached, and `terraform destroy` deletes the bucket.
 
 ```
-aws s3 sync s3://BUCKET/runs runs-from-aws
+aws s3 sync s3://BUCKET/runs runs-from-aws/BUCKET
 ```
 
+A stack that's put up again has a new bucket, and numbers its runs from 1 again. Keep the folder per bucket, so that one session never replaces the logs of another, and add `--copy 2` to its batches, `--copy 3` the next time and so on, because `faultline report` refuses two runs with the same name.
+
 - A new binary needs `make runner` and `terraform apply`. The next batch picks it up.
-- A change in `server/` replaces the server on the next apply, which ends whatever is running. A newer Amazon Linux image doesn't.
+- A change in `server/` replaces the server on the next apply, which ends whatever is running. A newer Amazon Linux image doesn't. The next batch gets the earlier runs back from the bucket and numbers its own after them.
 - After a restart of the server, start the batch again with the same name. The log that was cut off is only copied once that has happened, because faultline judges it first.
 
 ## How we'll know it works
