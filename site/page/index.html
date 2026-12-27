@@ -30,6 +30,32 @@
 <p class="small">Crashes counts the valid ones. Middle downtime is the median crash, and a crash's own downtime is its median writer's. Longest is the worst writer in any crash. A stuck run never settled, so it counts as the longest downtime there is. An invalid run went wrong for a reason other than the database and is counted only here.</p>
 {{end}}
 </section>
+{{with .Replay}}
+<section id="replay">
+<h2>Replay of one crash</h2>
+<p>{{.Run}}: a {{.Crash}} of {{.What}}.</p>
+{{if .Pretend}}<p class="warning">This crash is of the pretend database in memory, not of a real one.</p>{{end}}
+<p><strong>{{.Verdict}}</strong></p>
+<p class="small">The checker read the raw log and judged it by the rules in DESIGN.md. A confirmed write is lost if the second read finds neither it nor a newer one. A writer's downtime is the longest gap between two confirmed writes in a row that ends after the crash command.{{if .Note}} Proof of the crash: {{.Note}}.{{end}}</p>
+<noscript><p>The picture needs JavaScript. The table below it has the same facts.</p></noscript>
+<div id="player" hidden>
+<p class="controls"><button type="button" id="play">Play</button> <input type="range" id="time" min="0" step="100" aria-label="Time in the run"></p>
+<p id="now" class="readout"></p>
+<p class="legend small"><span class="key confirmed"></span>confirmed <span class="key unknown"></span>unknown <span class="key lost"></span>lost <span class="key crash"></span>crash command <span class="key proven"></span>crash proven</p>
+<canvas id="chart" role="img" aria-label="One line for each writer across time, showing its confirmed, unknown and lost writes. The table below has each writer's numbers."></canvas>
+<p class="small">One line for each writer, with its number on the left and its downtime on the right. Drag across it, or point at a mark to read it. Pauses shorter than {{.Pause}} between confirmed writes may not be drawn.</p>
+</div>
+<details>
+<summary>Every writer as a table</summary>
+<table class="writers">
+<thead><tr><th>Writer</th><th class="num">Confirmed</th><th class="num">Unknown</th><th class="num">Lost</th><th class="num">Downtime</th></tr></thead>
+<tbody>
+{{range .Writers}}<tr><th scope="row">{{.N}}</th><td class="num" data-label="Confirmed">{{.Confirmed}}</td><td class="num" data-label="Unknown">{{.Unknown}}</td><td class="num" data-label="Lost">{{.Lost}}</td><td class="num" data-label="Downtime">{{.Downtime}}</td></tr>
+{{end}}</tbody>
+</table>
+</details>
+</section>
+{{end}}
 <section id="method">
 <h2>How it was measured</h2>
 <p>Each writer has one connection and sends each write once, with every automatic retry turned off. A write is logged before it is sent and again when the database confirms it. After the crash every key is read back twice, and the second read decides what was lost.</p>
@@ -44,5 +70,7 @@
 {{end}}
 </section>
 </main>
+{{if .Replay}}<script src="data.js"></script>
+<script src="replay.js"></script>{{end}}
 </body>
 </html>

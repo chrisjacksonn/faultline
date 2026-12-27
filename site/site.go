@@ -14,12 +14,13 @@ import (
 func Command(ctx context.Context, args []string, stdout io.Writer) error {
 	f := flag.NewFlagSet("faultline site", flag.ContinueOnError)
 	results := f.String("results", "", "folder with result files, such as the --out folder of faultline run")
+	log := f.String("log", "", "raw log of the crash to replay")
 	out := f.String("out", "", "folder to build the page in")
 	if err := f.Parse(args); err != nil {
 		return err
 	}
 	if *out == "" || f.NArg() > 0 {
-		return fmt.Errorf("usage: faultline site --results DIR --out DIR")
+		return fmt.Errorf("usage: faultline site --results DIR --log LOG --out DIR")
 	}
 	var p page
 	if *results != "" {
@@ -28,6 +29,12 @@ func Command(ctx context.Context, args []string, stdout io.Writer) error {
 			return err
 		}
 		p.addResults(found)
+	}
+	if *log != "" {
+		var err error
+		if p.Replay, err = loadReplay(*log); err != nil {
+			return err
+		}
 	}
 	if err := p.write(*out); err != nil {
 		return err

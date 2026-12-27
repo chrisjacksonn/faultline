@@ -1,0 +1,91 @@
+package site
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/chrisjacksonn/faultline/internal/golden"
+)
+
+// logFile saves one of the golden logs.
+func logFile(t *testing.T, name string) string {
+	t.Helper()
+	for _, c := range golden.Cases() {
+		if c.Name == name {
+			path := filepath.Join(t.TempDir(), name+".jsonl")
+			write(t, path, string(c.Log))
+			return path
+		}
+	}
+	t.Fatalf("there's no golden log called %s", name)
+	return ""
+}
+
+// drawn reads data.js back from a built page.
+func drawn(t *testing.T, dir string) timeline {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(dir, "data.js"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := strings.TrimSuffix(strings.TrimPrefix(string(b), "window.replay = "), ";\n")
+	var got timeline
+	if err := json.Unmarshal([]byte(text), &got); err != nil {
+		t.Fatal(err)
+	}
+	return got
+}
+
+func TestReplaySaysWhichRunAndHowItWasJudged(t *testing.T) {
+	dir, html := build(t, "--log", logFile(t, "clean"))
+	has(t, html,
+		"fake-default-failover-0001: a failover of fake default, handmade, none.",
+		"Valid run: 12 writes confirmed, 3 unknown, 0 lost. The middle writer was down for 5.5 s and the worst for 7.5 s.",
+		"pretend database in memory", "judged it by the rules in DESIGN.md",
+		"Proof of the crash: the pretend database went down and came back.",
+		`<script src="data.js"></script>`, `<td class="num" data-label="Downtime">7.5 s</td>`,
+		"No results yet.",
+	)
+	if _, err := os.Stat(filepath.Join(dir, "replay.js")); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestReplayOfARunThatCannotBeJudged(t *testing.T) {
+	for name, want := range map[string]string{
+		"stuck":    "Stuck: the database didn&#39;t settle",
+		"no-proof": "Invalid run: nothing proves that the crash happened.",
+		"cut-off":  "Invalid run: the log is cut off or damaged",
+	} {
+		_, html := build(t, "--log", logFile(t, name))
+		has(t, html, want, "not judged")
+		if strings.Contains(html, "0 lost") {
+			t.Errorf("%s: says nothing was lost, but nobody knows", name)
+		}
+	}
+}
+
+func TestSomethingThatIsNotALog(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "log")
+	write(t, path, "not a log\n")
+	for _, p := range []string{path, path + "-missing"} {
+		if err := Command(context.Background(), []string{"--log", p, "--out", t.TempDir()}, io.Discard); err == nil {
+			t.Errorf("%s: no error", p)
+		}
+	}
+}
+
+func TestNoLogNoReplay(t *testing.T) {
+	dir, html := build(t)
+	if strings.Contains(html, "<script") || strings.Contains(html, "Replay") {
+		t.Error("there's a replay with no log")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "data.js")); err == nil {
+		t.Error("data.js was written")
+	}
+}

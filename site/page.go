@@ -25,6 +25,7 @@ type page struct {
 	Crashes []crashTable
 	Pretend bool // some numbers come from the pretend database
 	Setups  []setup
+	Replay  *replay // nil without a log
 }
 
 // crashTable holds the rows for one crash type. Each type has its own table,
@@ -114,12 +115,15 @@ func (p *page) write(dir string) error {
 		return err
 	}
 	out := map[string][]byte{"index.html": html.Bytes()}
+	if p.Replay != nil {
+		out["data.js"] = p.Replay.data
+	}
 	entries, err := files.ReadDir("page")
 	if err != nil {
 		return err
 	}
 	for _, e := range entries {
-		if strings.HasSuffix(e.Name(), ".html") {
+		if strings.HasSuffix(e.Name(), ".html") || e.Name() == "replay.js" && p.Replay == nil {
 			continue
 		}
 		if out[e.Name()], err = files.ReadFile("page/" + e.Name()); err != nil {
