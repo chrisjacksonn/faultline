@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -66,6 +67,39 @@ func (p *powercut) Prepare(ctx context.Context) error {
 	return nil
 }
 
+// powerCutUnderway returns an error if a power cut on this group hasn't finished.
+// The power goes most of a minute after the start, so until then everything else
+// looks fine, also to a new process that knows nothing about the experiment.
+func (t *Target) powerCutUnderway(ctx context.Context) error {
+	ours := map[string]bool{}
+	for name, id := range t.cfg.IDs {
+		if strings.HasPrefix(name, "template-") {
+			ours[id] = true
+		}
+	}
+	in := &fis.ListExperimentsInput{}
+	for {
+		out, err := t.aws.fis.ListExperiments(ctx, in)
+		if err != nil {
+			return fmt.Errorf("asking FIS about running experiments: %w", err)
+		}
+		for _, e := range out.Experiments {
+			if e.State == nil || !ours[aws.ToString(e.ExperimentTemplateId)] {
+				continue
+			}
+			switch e.State.Status {
+			case types.ExperimentStatusPending, types.ExperimentStatusInitiating,
+				types.ExperimentStatusRunning, types.ExperimentStatusStopping:
+				return fmt.Errorf("waiting for a power cut, its experiment is still %s", e.State.Status)
+			}
+		}
+		if out.NextToken == nil {
+			return nil
+		}
+		in.NextToken = out.NextToken
+	}
+}
+
 // experimentsSince returns when experiments were created. That counts ones that
 // aren't power cuts too, which only makes it stop early.
 func experimentsSince(ctx context.Context, api fisAPI, since time.Time) ([]time.Time, error) {
@@ -120,20 +154,35 @@ func (p *powercut) Proof(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	// The first look can come too soon to catch a primary that failed by itself.
+	// If FIS still hasn't started the cut now, something else moved the primary.
+	if s := p.state(ctx); s != nil && (s.Status == types.ExperimentStatusPending || s.Status == types.ExperimentStatusInitiating) {
+		return "", fmt.Errorf("the primary moved from node %s to node %s while the FIS experiment was still %s",
+			p.old.name, now.name, s.Status)
+	}
 	return fmt.Sprintf("the power was cut in zone %s, and the primary moved from node %s to node %s%s",
 		p.old.zone, p.old.name, now.name, p.t.events(ctx, p.fired)), nil
 }
 
-// failed returns an error if the experiment ended without doing its job.
-func (p *powercut) failed(ctx context.Context) error {
+// state returns what FIS says about the experiment, or nil if there's no finding
+// out. Then only the database can tell.
+func (p *powercut) state(ctx context.Context) *types.ExperimentState {
 	if p.id == "" {
 		return nil
 	}
 	out, err := p.t.aws.fis.GetExperiment(ctx, &fis.GetExperimentInput{Id: &p.id})
-	if err != nil || out.Experiment == nil || out.Experiment.State == nil {
+	if err != nil || out.Experiment == nil {
+		return nil
+	}
+	return out.Experiment.State
+}
+
+// failed returns an error if the experiment ended without doing its job.
+func (p *powercut) failed(ctx context.Context) error {
+	state := p.state(ctx)
+	if state == nil {
 		return nil // keep watching the database
 	}
-	state := out.Experiment.State
 	if state.Status != types.ExperimentStatusFailed && state.Status != types.ExperimentStatusCancelled {
 		return nil
 	}

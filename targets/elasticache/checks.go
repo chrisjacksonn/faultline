@@ -128,6 +128,9 @@ func (t *Target) Healthy(ctx context.Context) error {
 		if err := g.ready(); err != nil {
 			return err
 		}
+		if err := t.powerCutUnderway(ctx); err != nil {
+			return err
+		}
 	}
 	var primaries, replicas int
 	for _, r := range t.finder.look(ctx) {

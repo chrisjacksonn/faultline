@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -306,6 +307,39 @@ func TestPrimaryMovesBeforeThePowerCut(t *testing.T) {
 	})
 }
 
+// The primary fails over by itself 5 seconds after the power cut was asked for.
+// AWS measured 42 seconds at the very least before the power goes, and FIS is
+// still getting ready, so this can't be the cut. When the cut does come, it
+// misses the new primary.
+func TestPromotionThatIsTooSoonForAPowerCut(t *testing.T) {
+	// The old primary either keeps answering until the other one takes over, or
+	// is already gone when the command is sent.
+	for name, goneFirst := range map[string]bool{"until then it answered": false, "nobody was the primary for a while": true} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				p := newPretend()
+				p.experiment = fistypes.ExperimentStatusInitiating
+				target, injectors := p.target(t, t.TempDir())
+				var gone atomic.Bool
+				target.finder.probe = func(ctx context.Context, n node) (state, error) {
+					if n.name == "a" && gone.Load() {
+						return state{}, errors.New("connection refused")
+					}
+					return p.probe(ctx, n)
+				}
+				note, err := crashOnce(t, injectors[core.PowerCut], func() {
+					gone.Store(goneFirst)
+					time.AfterFunc(5*time.Second, p.promote)
+				})
+				if err == nil {
+					t.Errorf("the experiment is still %s, and the proof is %q", p.experiment, note)
+				}
+				time.Sleep(takesOver)
+			})
+		})
+	}
+}
+
 func TestExperimentThatFails(t *testing.T) {
 	for code, limit := range map[string]bool{"SomethingElse": false, "QuotaExceededFailure": true} {
 		t.Run(code, func(t *testing.T) {
@@ -450,4 +484,67 @@ func TestSetUpNeedsTheRightDurability(t *testing.T) {
 	if err := target.SetUp(t.Context()); err == nil || !strings.Contains(err.Error(), "durability") {
 		t.Errorf("a group without durability as valkey-sync: %v", err)
 	}
+}
+
+// stillListed is an AWS that lists the experiment that was just started.
+type stillListed struct {
+	*pretend
+	started time.Time
+}
+
+func (l stillListed) ListExperiments(context.Context, *fis.ListExperimentsInput, ...func(*fis.Options)) (*fis.ListExperimentsOutput, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return &fis.ListExperimentsOutput{Experiments: []fistypes.ExperimentSummary{{
+		Id:                   aws.String("e1"),
+		ExperimentTemplateId: aws.String(l.template),
+		CreationTime:         aws.Time(l.started),
+		State:                &fistypes.ExperimentState{Status: l.experiment},
+	}}}, nil
+}
+
+// The tool is stopped just after it started a power cut, and started again. The
+// power takes most of a minute to go, so both nodes and the group still look
+// fine, and only FIS knows what is coming. If Healthy lets the next run begin,
+// the old cut lands in it and passes for that run's own crash.
+func TestHealthyWaitsForAPowerCutThatIsStillComing(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := newPretend()
+		dir := t.TempDir()
+		_, injectors := p.target(t, dir)
+		cut := injectors[core.PowerCut]
+		if err := cut.Prepare(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if err := cut.Fire(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		time.AfterFunc(3*time.Minute, p.complete)
+
+		target, injectors := p.target(t, dir)
+		target.aws.fis = stillListed{p, time.Now()}
+		if err := target.Healthy(t.Context()); err == nil {
+			t.Error("healthy while a power cut is on its way")
+		}
+		for target.Healthy(t.Context()) != nil {
+			time.Sleep(time.Second)
+		}
+		// AWS says yes to this failover and doesn't do it, so nothing may prove it.
+		p.ignore = true
+		if note, err := crashOnce(t, injectors[core.Failover]); err == nil {
+			t.Errorf("a failover that never happened was proven by the last run's power cut: %q", note)
+		}
+	})
+}
+
+func TestHealthyDoesNotWaitForANeighboursPowerCut(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := newPretend()
+		p.template = "cut-another-cluster"
+		target, _ := p.target(t, t.TempDir())
+		target.aws.fis = stillListed{p, time.Now()}
+		if err := target.Healthy(t.Context()); err != nil {
+			t.Error(err)
+		}
+	})
 }
