@@ -53,12 +53,13 @@ func record(t *testing.T) [][]byte {
 func recordWithCommand(t *testing.T, faultline, setup string) []byte {
 	out := t.TempDir()
 	run(t, faultline, "run", "--target", "fake", "--setup", setup, "--out", out)
-	// On a very busy computer a run can be invalid, and then there's another one.
 	found, err := filepath.Glob(filepath.Join(out, "logs", "*.jsonl.gz"))
 	if err != nil || len(found) == 0 {
 		t.Fatal(fmt.Errorf("faultline run left %d logs behind: %v", len(found), err))
 	}
-	data, err := os.ReadFile(found[0])
+	// On a very busy computer a run can be invalid. Then there's another one, and the
+	// command stops at the first that isn't.
+	data, err := os.ReadFile(found[len(found)-1])
 	if err != nil {
 		t.Fatal(err)
 	}

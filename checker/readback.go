@@ -44,5 +44,11 @@ func (c *check) readBack() map[int]span {
 		}
 		k.found[r.P] = n
 	}
+	for p := 1; p < c.last; p++ {
+		if _, ok := spans[p]; !ok {
+			c.damaged("there's a read %d but no read %d", c.last, p)
+			break
+		}
+	}
 	return spans
 }

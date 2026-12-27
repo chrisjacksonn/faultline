@@ -29,11 +29,11 @@ The class is `confirmed`, `unknown`, `lost` or `late`. Only a valid run has writ
 CROSSCHECK_FILES="$PWD/runs-from-aws/*/*/*/logs/*.jsonl.gz" go test -count=1 -v -timeout 60m -run LogsFromOutside ./crosscheck
 ```
 
-It names each log on which they disagree about anything: valid, stuck or invalid, every number and the class of every write. Diffing what the two print with `--writes` isn't enough, because that shows no downtime, and nothing at all for a run that isn't valid.
+It names each log on which they disagree about anything: valid, stuck or invalid, every number and the class of every write. At the end it says how many logs it compared and how many of them were valid. Diffing what the two print with `--writes` isn't enough, because that shows no downtime, and nothing at all for a run that isn't valid.
 
 ## The test
 
-`go test ./crosscheck` builds the faultline command and runs both checkers on the logs in `internal/golden`, on logs recorded with the pretend database, and on damaged copies of the valid ones: lines dropped, repeated, swapped or changed, times moved, the file cut anywhere, compressed or not. They have to agree on the outcome, every number and the class of every write. It skips itself where there's no `python3`.
+`go test ./crosscheck` builds the faultline command and runs both checkers on the logs in `internal/golden`, on logs recorded with the pretend database, and on damaged copies of the valid ones: lines dropped, repeated, swapped or changed, times moved, the file cut anywhere, compressed or not. They have to agree on the outcome, every number and the class of every write. It skips itself where there's no `python3`, unless you name the logs yourself. Then it fails.
 
 `make check` runs a small round. For a big one:
 
@@ -53,7 +53,7 @@ Another test takes one rule at a time out of `check.py`. Some log in `internal/g
 
 ## What it has found
 
-Writing the same checker twice found three mistakes in the Go checker and six places where two careful people could read DESIGN.md differently. The mistakes are fixed, the page settles all six, and each of them has a log in `internal/golden`.
+Writing the same checker twice found three mistakes in the Go checker and eight places where two careful people could read DESIGN.md differently. The mistakes are fixed, the page settles all eight, and each of them has a log in `internal/golden`.
 
 - **An `E` that isn't an `e`:** a line with another `e` has to be skipped, but the Go checker read a field called `E` on it as its `e`. A note could have ended the run.
 - **A `start` line at another time than 0** is damage, because the table says `t` is 0. The Go checker accepted it.
@@ -63,6 +63,8 @@ Writing the same checker twice found three mistakes in the Go checker and six pl
 - **A read finds write 0, with the right checksum. Did it find nothing?** No. Nobody ever sends write 0, so the tool has a bug and the run is invalid. The other answer would have been a lost write.
 - **May a field that gets skipped be there twice, or hold half a character?** No, the line is damaged.
 - **Is a read number 0 a missing read or a contradiction?** A contradiction, so the writes that are missing aren't counted either.
+- **What if there's a read 1 and a read 3, but no read 2?** That's a contradiction too. Both checkers only took it for a read that's missing.
+- **How big may a number be?** It has to fit in 64 bits. `check.py` also read bigger ones, and the Go checker called the line damaged.
 - **How many confirmed writes are missing in a run that can't be judged?** The page didn't say what that number was.
 
 The page doesn't say what the counts of a damaged log should be, so they're only compared for logs that are whole and don't contradict themselves. One more difference comes from the languages and doesn't matter: zero bytes or other junk after the end of a gzip file.

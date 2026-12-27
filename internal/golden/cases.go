@@ -264,6 +264,10 @@ func Cases() []Case {
 			text := core.Key(s.id, 3, 2) + "/05"
 			s.text(2, 3, 2, fmt.Sprintf("%s/%08x", text, crc32.ChecksumIEEE([]byte(text))))
 		}},
+		{"plus-in-front", "a value says +5 instead of 5, so it isn't one that was written, although its checksum is right", lost(1, core.Write{W: 3, K: 2, N: 4}, core.Write{W: 3, K: 2, N: 5}), func(s *scene) {
+			text := core.Key(s.id, 3, 2) + "/+5"
+			s.text(2, 3, 2, fmt.Sprintf("%s/%08x", text, crc32.ChecksumIEEE([]byte(text))))
+		}},
 		{"ten-writes", "write 10 is newer than write 9", with(fine, func(w *Want) { w.Confirmed += 5 }), func(s *scene) {
 			for n := 6; n <= 10; n++ {
 				s.confirm(17_390+100*n, 1, 2, n)
@@ -278,6 +282,18 @@ func Cases() []Case {
 		{"out-of-order", "the crash line is further down than lines that came after it", fine, func(s *scene) {
 			crash, proof := `{"t":10000000000,"e":"crash"}`+"\n", `{"t":13000000000,"e":"crashed"`
 			s.raw = func(b []byte) []byte { return change(proof, crash+proof)(change(crash, "")(b)) }
+		}},
+		{"reads-out-of-order", "a line of the second read is further up than the first read, and the second one still decides", lost(1, core.Write{W: 3, K: 2, N: 4}, core.Write{W: 3, K: 2, N: 5}), func(s *scene) {
+			s.found(2, 3, 2, 0)
+			first, second := `{"t":20000000000,"e":"read"`, `{"t":80000000000,"e":"read","w":3,"k":2,"p":2}`+"\n"
+			s.raw = func(b []byte) []byte { return change(first, second+first)(change(second, "")(b)) }
+		}},
+		{"proof-at-crash", "the crash was proven at the very moment the crash command was sent, which isn't before it", fine, func(s *scene) {
+			s.drop(is(core.EvCrashed))
+			s.at(10_000, core.Record{E: core.EvCrashed})
+		}},
+		{"result-at-read", "the last write was confirmed at the very moment the first read began, which isn't after it", with(fine, func(w *Want) { w.Confirmed++ }), func(s *scene) {
+			s.confirm(19_990, 3, 2, 6)
 		}},
 		{"compressed", "the log is a gzip file", fine, func(s *scene) {
 			s.raw = func(b []byte) []byte {
@@ -406,6 +422,17 @@ func Cases() []Case {
 		{"half-character", "a field that gets skipped holds half a character", invalid, func(s *scene) {
 			s.raw = change(`{"t":0,"e":"beat"}`, `{"t":0,"e":"beat","x":"\ud800"}`)
 		}},
+		{"minus-zero", "a time is written as -0, and numbers are digits only", invalid, func(s *scene) {
+			s.raw = change(`{"t":0,"e":"beat"}`, `{"t":-0,"e":"beat"}`)
+		}},
+		{"huge-time", "writes are missing, but the end line's time doesn't fit in 64 bits, so not even that counts", invalid, func(s *scene) {
+			s.found(2, 3, 2, 0)
+			s.raw = change(`{"t":81000000000,"e":"end"`, `{"t":9223372036854775808,"e":"end"`)
+		}},
+		{"stuck-huge-writers", "it says stuck, but the number of writers doesn't fit in 64 bits", invalid, func(s *scene) {
+			neverBack(s)
+			s.raw = change(`"writers":3`, `"writers":9223372036854775808`)
+		}},
 		{"negative-time", "a line is from before the run", invalid, func(s *scene) {
 			s.raw = change(`{"t":0,"e":"beat"}`, `{"t":0,"e":"beat"}`+"\n"+`{"t":-1,"e":"beat"}`)
 		}},
@@ -514,13 +541,19 @@ func Cases() []Case {
 				s.hide[id] = id[0] == 2
 			}
 		}},
-		{"skipped-read", "there's a read 1 and a read 3 but no read 2", invalid, func(s *scene) {
+		{"skipped-read", "there's a read 1 and a read 3 but no read 2, so not even the missing writes count", invalid, func(s *scene) {
+			s.found(2, 3, 2, 0)
 			s.readAgain(140_000)
 			for id := range s.reads {
 				s.hide[id] = id[0] == 2
 			}
 		}},
-		{"reads-from-2", "the reads are called 2 and 3", invalid, func(s *scene) {
+		{"stuck-skipped-read", "it says stuck, but there's a read 1 and a read 3 and no read 2", invalid, func(s *scene) {
+			s.end.S = core.EndStuck
+			s.raw = func(b []byte) []byte { return bytes.ReplaceAll(b, []byte(`"p":2`), []byte(`"p":3`)) }
+		}},
+		{"reads-from-2", "the reads are called 2 and 3, so not even the missing writes count", invalid, func(s *scene) {
+			s.found(2, 3, 2, 0)
 			s.raw = func(b []byte) []byte {
 				b = bytes.ReplaceAll(b, []byte(`"p":2`), []byte(`"p":3`))
 				return bytes.ReplaceAll(b, []byte(`"p":1`), []byte(`"p":2`))
@@ -572,6 +605,20 @@ func Cases() []Case {
 			s.drop(func(r core.Record) bool { return r.W == 2 && r.N >= 3 })
 			delete(s.reads, [3]int{1, 2, 2})
 			delete(s.reads, [3]int{2, 2, 2})
+		}},
+		{"quit-at-crash", "writer 2's last write was confirmed at the very moment of the crash command, which isn't after it", invalid, func(s *scene) {
+			s.drop(func(r core.Record) bool { return r.W == 2 && r.N >= 2 })
+			delete(s.reads, [3]int{1, 2, 2})
+			delete(s.reads, [3]int{2, 2, 2})
+			s.confirm(9_990, 2, 1, 2)
+		}},
+		{"began-at-crash", "writer 2's first write was confirmed at the very moment of the crash command, which isn't before it", invalid, func(s *scene) {
+			s.drop(func(r core.Record) bool { return r.W == 2 })
+			s.confirm(9_990, 2, 1, 1)
+			s.send(10_010, 2, 1, 2)
+			s.unknown(11_010, 2, 1, 2)
+			s.confirm(15_000, 2, 2, 3)
+			s.confirm(15_500, 2, 2, 4)
 		}},
 		{"late-starter", "writer 3 only began after the crash command", invalid, func(s *scene) {
 			s.drop(func(r core.Record) bool { return r.W == 3 })

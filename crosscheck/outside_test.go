@@ -2,37 +2,84 @@ package crosscheck
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
 
 // disagreements has each checker judge a log and names what they don't agree on.
-// Both get the same log, except where a test wants them to differ.
-func disagreements(t *testing.T, faultline, forGo, forPython string) []string {
-	return differences(python(t, []string{forPython})[0], golang(t, faultline, []string{forGo})[0])
+// Both get the same log, except where a test wants them to differ. The outcome is the
+// one that check.py gives.
+func disagreements(t *testing.T, faultline, forGo, forPython string) (found []string, outcome string) {
+	py := python(t, []string{forPython})[0]
+	return differences(py, golang(t, faultline, []string{forGo})[0]), py.Outcome
 }
 
 // TestLogsFromOutside compares the two checkers on logs of your choosing, such as
 // the real campaign's. See the README. Without any it takes the example from
 // DESIGN.md, so that make check notices if this stops working.
 func TestLogsFromOutside(t *testing.T) {
-	needPython(t)
 	pattern := os.Getenv("CROSSCHECK_FILES")
 	if pattern == "" {
 		pattern = "../internal/golden/testdata/example.jsonl"
+		needPython(t)
+	} else if _, err := exec.LookPath("python3"); err != nil {
+		t.Fatal("there's no python3 here, so nothing was compared")
 	}
 	logs, err := filepath.Glob(pattern)
 	if err != nil || len(logs) == 0 {
 		t.Fatalf("no logs match %s (a relative path starts in the crosscheck folder): %v", pattern, err)
 	}
 	faultline := build(t)
+	outcomes := map[string]int{}
 	for _, log := range logs {
-		if d := disagreements(t, faultline, log, log); len(d) > 0 {
+		d, outcome := disagreements(t, faultline, log, log)
+		if len(d) > 0 {
 			t.Errorf("%s\n  %s", log, strings.Join(d, "\n  "))
 		}
+		outcomes[outcome]++
 	}
-	t.Logf("compared the checkers on %d logs", len(logs))
+	// Both call any other file invalid, so agreeing on nothing but invalid logs says little.
+	t.Logf("compared the checkers on %d logs: %d valid, %d stuck, %d invalid", len(logs), outcomes["valid"], outcomes["stuck"], outcomes["invalid"])
+}
+
+// Without Python there's nothing to compare. That mustn't look as if both agreed.
+func TestLogsFromOutsideNeedPython(t *testing.T) {
+	cmd := exec.Command(os.Args[0], "-test.run=^TestLogsFromOutside$")
+	cmd.Env = append(os.Environ(), "CROSSCHECK_FILES=../internal/golden/testdata/clean.jsonl", "PATH="+t.TempDir())
+	if said, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(said), "nothing was compared") {
+		t.Errorf("without python3 it ends with %v and says:\n%s", err, said)
+	}
+}
+
+// If the comparison stopped looking at one of the numbers, the checkers would agree on
+// it whatever they said. So this changes one thing at a time.
+func TestEveryNumberIsCompared(t *testing.T) {
+	same := answer{Outcome: "valid"}
+	for i := range reflect.TypeFor[answer]().NumField() {
+		field := reflect.TypeFor[answer]().Field(i)
+		if field.Name == "Reason" || field.Name == "NoCounts" {
+			continue // each has words of its own, and only check.py leaves counts out
+		}
+		other := same
+		switch f := reflect.ValueOf(&other).Elem().Field(i); f.Kind() {
+		case reflect.String:
+			f.SetString("stuck")
+		case reflect.Slice:
+			f.Set(reflect.MakeSlice(f.Type(), 2, 2))
+		default:
+			f.SetInt(1)
+		}
+		if d := differences(other, same); len(d) != 1 {
+			t.Errorf("only %s is different, but the comparison found %q", field.Name, d)
+		}
+	}
+	// Leaving a valid log's counts out is no way around it.
+	if d := differences(answer{Outcome: "valid", NoCounts: true}, answer{Outcome: "valid", Keys: 1}); len(d) != 1 {
+		t.Errorf("check.py left out how many keys there were, and the comparison found %q", d)
+	}
 }
 
 // Handing each checker a different log stands in for two checkers that disagree
@@ -73,7 +120,7 @@ func TestComparisonSeesEveryDisagreement(t *testing.T) {
 		{"down 5.5 seconds for one and 6.5 for the other", golden("clean"), slower, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			d := disagreements(t, faultline, c.forGo, c.forPython)
+			d, _ := disagreements(t, faultline, c.forGo, c.forPython)
 			if (len(d) > 0) != c.differ {
 				t.Errorf("want a difference: %v, but got %.500q", c.differ, d)
 			}

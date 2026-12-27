@@ -1,5 +1,5 @@
 {
-  "shows": "there's a read 1 and a read 3 but no read 2",
+  "shows": "there's a read 1 and a read 3 but no read 2, so not even the missing writes count",
   "outcome": "invalid",
   "confirmed": 0,
   "unknown": 0,

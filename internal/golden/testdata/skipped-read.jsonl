@@ -183,5 +183,5 @@
 {"t":140000000000,"e":"read","w":2,"k":1,"p":3,"v":"fake-default-failover-0001/2/1/2/5fb3c990"}
 {"t":140000000000,"e":"read","w":2,"k":2,"p":3,"v":"fake-default-failover-0001/2/2/5/c391e26a"}
 {"t":140000000000,"e":"read","w":3,"k":1,"p":3,"v":"fake-default-failover-0001/3/1/2/62d3e020"}
-{"t":140000000000,"e":"read","w":3,"k":2,"p":3,"v":"fake-default-failover-0001/3/2/5/fef1cbda"}
+{"t":140000000000,"e":"read","w":3,"k":2,"p":3}
 {"t":141000000000,"e":"end","s":"done"}

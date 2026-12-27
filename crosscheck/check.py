@@ -46,12 +46,11 @@ def once(pairs):
 
 
 def number(digits):
-    """Numbers are digits only, so a minus sign makes it something else (a float,
-    which no check accepts). Python refuses to read thousands of digits, and any
-    number that long is as good as any other."""
-    if digits.startswith("-"):
+    """Numbers are digits only and fit in 64 bits. Anything else becomes a float,
+    which no check accepts."""
+    if digits.startswith("-") or len(digits) > 19 or int(digits) >= 2**63:
         return float(digits)
-    return int(digits) if len(digits) < 40 else 10**40
+    return int(digits)
 
 
 def not_json(word):
@@ -236,8 +235,6 @@ class Run:
         for line in reads:
             w, k = line["w"], line["k"]
             self.writer(w)
-            if line["p"] < 1:
-                raise Invalid("2: reads don't count from 1")
             if (w, k) not in self.keys:
                 raise Invalid("2: a key was read that was never written")
             read = self.reads.setdefault(line["p"], {})
@@ -247,6 +244,8 @@ class Run:
             if n is not None and n not in self.keys[w, k]:
                 raise Invalid("2: a read found a write that was never sent to that key")
             read[w, k] = line["t"], n or 0
+        if sorted(self.reads) != list(range(1, len(self.reads) + 1)):
+            raise Invalid("2: reads don't count 1, 2, 3")
 
 
 # Reasons 3 to 8, and telling a stuck run apart.
@@ -270,8 +269,7 @@ def outcome(run):
 
     if len(run.reads) < 2:
         raise Invalid("7: there are fewer than 2 reads")
-    # `p` counts the reads, so the reads there should be are 1, 2 and so on.
-    reads = [run.reads.get(p, {}) for p in range(1, len(run.reads) + 1)]
+    reads = [run.reads[p] for p in sorted(run.reads)]
     if any(len(read) < len(run.keys) for read in reads):
         raise Invalid("7: a key is missing from a read")
     for before, after in zip(reads, reads[1:]):

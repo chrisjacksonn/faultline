@@ -42,6 +42,19 @@ func TestEveryRuleHasALog(t *testing.T) {
 		{"a writer has a number from 1", `if not 1 <= w <=`, `if not 0 <= w <=`},
 		{"its k starts at 1", `(k != self.k or k == 0)`, `k != self.k`},
 		{"its k never goes back", `if k != self.k + 1 and (k != self.k or k == 0):`, `if k > self.k + 1 or k == 0:`},
+		// Before and after always mean a lower or a higher t, so these four are about two
+		// lines at the same nanosecond.
+		{"crashed doesn't come before crash", `kinds["crashed"][0]["t"] < self.crash`, `kinds["crashed"][0]["t"] <= self.crash`},
+		{"all writing is over when the first read comes", `line["t"] > first_read`, `line["t"] >= first_read`},
+		{"an ok at the crash line isn't before it", `any(t < run.crash for t in times)`, `any(t <= run.crash for t in times)`},
+		{"and it isn't after it either", `any(t > run.crash for t in times)`, `any(t >= run.crash for t in times)`},
+		{"the last read decides, wherever its lines are", `reads = [run.reads[p] for p in sorted(run.reads)]
+    classes`, `reads = [run.reads[p] for p in run.reads]
+    classes`},
+		{"reads count 1, 2, 3", `if sorted(self.reads) != list(range(1, len(self.reads) + 1)):`, `if 0 in self.reads:`},
+		{"numbers are digits only", `if digits.startswith("-") or`, `if`},
+		{"and so is the n in a value", `if not n or n.strip("0123456789") or`, `if not n.strip("+") or`},
+		{"numbers fit in 64 bits", `len(digits) > 19 or int(digits) >= 2**63`, `False`},
 	} {
 		t.Run(c.rule, func(t *testing.T) {
 			if n := strings.Count(string(source), c.old); n != 1 {

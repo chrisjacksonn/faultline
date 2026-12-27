@@ -24,6 +24,7 @@ import (
 type answer struct {
 	Outcome                        string
 	Missing                        int
+	NoCounts                       bool // whether it left out the next four
 	Sent, Confirmed, Unknown, Keys int
 	Lost, LostKeys, Late           int
 	Downtime, Worst, Total         int64
@@ -38,23 +39,27 @@ func python(t *testing.T, logs []string) []answer {
 	var out []answer
 	for line := range strings.Lines(run(t, "python3", append([]string{"check.py", "--all"}, logs...)...)) {
 		var p struct {
-			Outcome, Reason                string
-			Missing                        int
-			Sent, Confirmed, Unknown, Keys int
-			Lost, Late                     int
-			LostKeys                       int `json:"lost_keys"`
-			Downtime, Worst, Total         int64
-			Untouched                      int
-			Writers                        []int64
-			Writes                         [][4]any
+			Outcome, Reason          string
+			Missing                  int
+			Sent                     *int
+			Confirmed, Unknown, Keys int
+			Lost, Late               int
+			LostKeys                 int `json:"lost_keys"`
+			Downtime, Worst, Total   int64
+			Untouched                int
+			Writers                  []int64
+			Writes                   [][4]any
 		}
 		d := json.NewDecoder(strings.NewReader(line))
 		d.UseNumber()
 		if err := d.Decode(&p); err != nil {
 			t.Fatalf("check.py printed %q: %v", line, err)
 		}
-		a := answer{p.Outcome, p.Missing, p.Sent, p.Confirmed, p.Unknown, p.Keys, p.Lost, p.LostKeys, p.Late,
+		a := answer{p.Outcome, p.Missing, p.Sent == nil, 0, p.Confirmed, p.Unknown, p.Keys, p.Lost, p.LostKeys, p.Late,
 			p.Downtime, p.Worst, p.Total, p.Untouched, p.Writers, nil, p.Reason}
+		if p.Sent != nil {
+			a.Sent = *p.Sent
+		}
 		for _, w := range p.Writes {
 			a.Writes = append(a.Writes, fmt.Sprint(w[0], " ", w[1], " ", w[2], " ", w[3]))
 		}
@@ -121,7 +126,7 @@ func differences(py, gold answer) []string {
 	differ("missing", py.Missing, gold.Missing)
 	// check.py counts nothing in a log that's damaged or contradicts itself, and
 	// the page doesn't say what such a count would mean.
-	if py.Sent > 0 {
+	if !py.NoCounts || py.Outcome != "invalid" {
 		differ("sent", py.Sent, gold.Sent)
 		differ("confirmed", py.Confirmed, gold.Confirmed)
 		differ("unknown", py.Unknown, gold.Unknown)

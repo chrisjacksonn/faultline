@@ -261,7 +261,7 @@ CROSSCHECK_FILES="$PWD/runs-from-aws/$stack/*/*/logs/*.jsonl.gz" \
   go test -count=1 -v -timeout 60m -run LogsFromOutside ./crosscheck
 ```
 
-It has to say how many logs it compared. Without Python it only says that it was skipped.
+At the end it says how many logs it compared and how many of them were valid.
 
 Go or stop, with one folder for each database:
 
