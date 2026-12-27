@@ -6,6 +6,7 @@ package calibration_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math/rand/v2"
 	"os"
@@ -18,12 +19,14 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/redis/go-redis/v9"
 
 	"github.com/chrisjacksonn/faultline/campaign"
 	"github.com/chrisjacksonn/faultline/checker"
 	"github.com/chrisjacksonn/faultline/internal/core"
 	"github.com/chrisjacksonn/faultline/internal/dockertest"
 	"github.com/chrisjacksonn/faultline/targets/aurora"
+	"github.com/chrisjacksonn/faultline/targets/elasticache"
 )
 
 // killSettings are quicker and smaller than real ones, so that dozens of crashes
@@ -343,4 +346,235 @@ func TestKillsWithoutSynchronousCommit(t *testing.T) {
 	if lost == 0 || lossy < 10 {
 		t.Errorf("%d writes were lost, in %d of 20 kills", lost, lossy)
 	}
+}
+
+// redisPair is a Redis primary and its replica in two containers. The driver only
+// speaks cluster mode, so it's a cluster with one shard.
+type redisPair struct {
+	t                *testing.T
+	primary, replica *dockertest.Container
+}
+
+func startRedisPair(t *testing.T) redisPair {
+	t.Helper()
+	network := dockertest.Network(t)
+	start := func(alias string) *dockertest.Container {
+		return dockertest.Start(t, dockertest.Spec{
+			Image: "redis:7-alpine", Port: 6379, Network: network, Alias: alias,
+			Cmd: []string{"redis-server", "--cluster-enabled", "yes", "--save", "", "--repl-diskless-sync-delay", "0"},
+			Ready: func(ctx context.Context, addr string) error {
+				c := redis.NewClient(&redis.Options{Addr: addr})
+				defer c.Close()
+				return c.Ping(ctx).Err()
+			},
+		})
+	}
+	r := redisPair{t, start("primary"), start("replica")}
+	r.primary.Exec("redis-cli", "cluster", "addslotsrange", "0", "16383")
+	ip := strings.Fields(r.replica.Exec("hostname", "-i"))[0]
+	r.primary.Exec("redis-cli", "cluster", "meet", ip, "6379")
+	id := strings.TrimSpace(r.primary.Exec("redis-cli", "cluster", "myid"))
+	r.until("the replica follows the primary", func() bool {
+		out, _ := r.replica.TryExec("redis-cli", "cluster", "replicate", id)
+		return strings.TrimSpace(out) == "OK"
+	})
+	r.until("the cluster is up", func() bool {
+		return strings.Contains(r.primary.Exec("redis-cli", "cluster", "info"), "cluster_state:ok") &&
+			strings.Contains(r.replica.Exec("redis-cli", "info", "replication"), "master_link_status:up")
+	})
+	return r
+}
+
+// until doesn't stop the test when it gives up, because the crash calls it from a
+// goroutine that the run is waiting for.
+func (r redisPair) until(what string, ok func() bool) {
+	r.t.Helper()
+	for deadline := time.Now().Add(time.Minute); !ok(); time.Sleep(50 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			r.t.Errorf("gave up waiting until %s", what)
+			return
+		}
+	}
+}
+
+// replicated waits until the replica has everything the primary has.
+func (r redisPair) replicated() {
+	r.t.Helper()
+	offset := func(node *dockertest.Container, name string) string {
+		_, rest, _ := strings.Cut(node.Exec("redis-cli", "info", "replication"), "\n"+name+":")
+		line, _, _ := strings.Cut(rest, "\n")
+		return strings.TrimSpace(line)
+	}
+	r.until("the replica has caught up", func() bool {
+		want := offset(r.primary, "master_repl_offset")
+		return want != "" && offset(r.replica, "slave_repl_offset") == want
+	})
+}
+
+// promote makes the replica a primary without telling the old one, which goes on
+// taking writes. It has to forget the replica first, or it would step down.
+func (r redisPair) promote() {
+	r.t.Helper()
+	id := strings.TrimSpace(r.replica.Exec("redis-cli", "cluster", "myid"))
+	r.primary.Exec("redis-cli", "cluster", "forget", id)
+	r.replica.Exec("redis-cli", "cluster", "failover", "takeover")
+	r.until("the replica is a primary", func() bool {
+		return strings.HasPrefix(r.replica.Exec("redis-cli", "role"), "master")
+	})
+}
+
+// gate is a target whose writes the test can hold back, so that it can say
+// exactly how many reach the old primary after the promotion.
+type gate struct {
+	core.Target
+	mu      sync.Mutex
+	changed *sync.Cond
+	left    int      // writes that may still be sent, or -1 for no limit
+	flying  int      // writes sent but not answered yet
+	closed  bool     // no new connections, which would go to the new primary
+	killed  bool     // the old primary is dead
+	counted []string // confirmed since the last let
+}
+
+func newGate(target core.Target) *gate {
+	g := &gate{Target: target, left: -1}
+	g.changed = sync.NewCond(&g.mu)
+	return g
+}
+
+// let allows n more writes and waits until they've all been answered. With n at 0
+// it holds every write back and waits for the ones on their way.
+func (g *gate) let(n int) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.left, g.closed = n, true
+	g.counted = nil // only what's confirmed from here on counts
+	g.changed.Broadcast()
+	for g.left > 0 || g.flying > 0 {
+		g.changed.Wait()
+	}
+}
+
+// open lets everything through again, once the old primary is dead.
+func (g *gate) open() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.left, g.closed, g.killed = -1, false, true
+	g.changed.Broadcast()
+}
+
+func (g *gate) Open(ctx context.Context) (core.Session, error) {
+	g.mu.Lock()
+	closed := g.closed
+	g.mu.Unlock()
+	if closed {
+		return nil, errors.New("the test isn't letting anybody connect right now")
+	}
+	s, err := g.Target.Open(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return gatedSession{s, g}, nil
+}
+
+// Healthy stops asking once the old primary is dead. It stays dead, so the run
+// would only wait for it until it gave up.
+func (g *gate) Healthy(ctx context.Context) error {
+	g.mu.Lock()
+	killed := g.killed
+	g.mu.Unlock()
+	if killed {
+		return nil
+	}
+	return g.Target.Healthy(ctx)
+}
+
+type gatedSession struct {
+	core.Session
+	g *gate
+}
+
+func (s gatedSession) Write(ctx context.Context, key, value string) error {
+	g := s.g
+	g.mu.Lock()
+	for g.left == 0 {
+		g.changed.Wait()
+	}
+	if g.left > 0 {
+		g.left--
+	}
+	g.flying++
+	g.mu.Unlock()
+
+	err := s.Session.Write(ctx, key, value)
+
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.flying--
+	switch {
+	case g.closed && err == nil:
+		g.counted = append(g.counted, value)
+	case g.closed:
+		g.left++ // only confirmed writes use up the allowance
+	}
+	g.changed.Broadcast()
+	return err
+}
+
+// promoteAndKill is the crash: the replica catches up and is promoted, the old
+// primary confirms extra more writes, and then it's killed.
+type promoteAndKill struct {
+	r     redisPair
+	gate  *gate
+	extra int
+}
+
+func (promoteAndKill) Prepare(context.Context) error { return nil }
+
+func (p promoteAndKill) Fire(context.Context) error {
+	p.gate.let(0)
+	p.r.replicated()
+	p.r.promote()
+	p.gate.let(p.extra)
+	p.r.primary.Kill()
+	p.gate.open()
+	return nil
+}
+
+// Proof asks the replica. The old primary is certainly dead, because Fire fails
+// the test if docker kill doesn't work.
+func (p promoteAndKill) Proof(context.Context) (string, error) {
+	if role := p.r.replica.Exec("redis-cli", "role"); !strings.HasPrefix(role, "master") {
+		return "", errors.New("the replica never became a primary")
+	}
+	return "the replica is a primary and the old one was killed", nil
+}
+
+// Redis copies writes to its replica after it has confirmed them. A primary that
+// goes on alone after its replica was promoted loses everything it confirms from
+// then on, so the answer is known to the write.
+func TestPromotedReplicaLosesExactlyTheExtraWrites(t *testing.T) {
+	t.Parallel()
+	const extra = 500
+	r := startRedisPair(t)
+	target, _, err := elasticache.New(t.Context(), core.Config{
+		Target: "elasticache", Setup: "redis", Stack: "test",
+		IDs: map[string]string{"nodes": r.primary.Addr() + "," + r.replica.Addr()},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gated := newGate(target)
+	settings := killSettings()
+	// The writes that are held back during the promotion must not time out.
+	settings.WriteTimeout = 30 * time.Second
+	batch := core.Batch{Target: "elasticache", Setup: "redis", Crash: "promote-and-kill", Count: 1, Settings: settings}
+
+	res, lost := crashOnce(t, batch.Run(1, "test"), gated, promoteAndKill{r, gated, extra})
+
+	want := slices.Sorted(slices.Values(gated.counted))
+	if len(want) != extra || res.Judged.Lost != extra || !slices.Equal(lost, want) {
+		t.Errorf("the old primary took %d writes after the promotion, the checker found %d lost", len(want), res.Judged.Lost)
+	}
+	fmt.Printf("calibration: Redis 7 replica promoted, %d more writes to the old primary: %d confirmed, %d lost\n", len(want), res.Confirmed, res.Judged.Lost)
 }
