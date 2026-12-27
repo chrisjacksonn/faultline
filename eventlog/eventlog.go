@@ -168,7 +168,8 @@ func (l *File) scrub(s string) string {
 }
 
 // Compress makes path.gz, deletes path once the compressed copy is safely on
-// disk, and returns the new path with its SHA-256.
+// disk, and returns the new path with its SHA-256. If an earlier try was killed
+// after it made the copy, it finishes the job.
 func Compress(path string) (gz, sum string, err error) {
 	in, err := os.Open(path)
 	if err != nil {
@@ -177,15 +178,34 @@ func Compress(path string) (gz, sum string, err error) {
 	defer in.Close()
 
 	// The copy is made under another name, so that half a copy is never mistaken
-	// for a whole one. One left over from an earlier try is simply redone.
+	// for a whole one. One left over from an earlier try is removed, not written
+	// over: after a kill it can be a second name for a finished log.
 	gz = path + ".gz"
 	tmp := gz + ".tmp"
-	if err := mustNotExist(gz); err != nil {
+	if err := os.Remove(tmp); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return "", "", err
 	}
-	out, err := os.Create(tmp)
-	if err != nil {
+	if err := mustNotExist(gz); err == nil {
+		sum, err = compressTo(gz, tmp, in)
+		if err != nil {
+			return "", "", err
+		}
+	} else if sum, err = sumOfCopy(gz, in); err != nil {
 		return "", "", err
+	}
+	// The new name has to be on disk too before the original goes.
+	if err := syncPath(filepath.Dir(gz)); err != nil {
+		return "", "", err
+	}
+	return gz, sum, os.Remove(path)
+}
+
+// compressTo writes what's in to tmp, and gives it the name gz once all of it is
+// on disk.
+func compressTo(gz, tmp string, in io.Reader) (sum string, err error) {
+	out, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if err != nil {
+		return "", err
 	}
 	defer os.Remove(tmp)
 	defer out.Close()
@@ -193,26 +213,47 @@ func Compress(path string) (gz, sum string, err error) {
 	h := sha256.New()
 	zw := gzip.NewWriter(io.MultiWriter(out, h))
 	if _, err := io.Copy(zw, in); err != nil {
-		return "", "", err
+		return "", err
 	}
 	if err := zw.Close(); err != nil {
-		return "", "", err
+		return "", err
 	}
 	if err := out.Sync(); err != nil {
-		return "", "", err
+		return "", err
 	}
 	if err := out.Close(); err != nil {
-		return "", "", err
+		return "", err
 	}
 	// Unlike a rename, a link fails if there's already a file with that name.
 	if err := os.Link(tmp, gz); err != nil {
-		return "", "", err
+		return "", err
 	}
-	// The new name has to be on disk too before the original goes.
-	if err := syncDir(filepath.Dir(gz)); err != nil {
-		return "", "", err
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// sumOfCopy is for a gz that's already there. If it holds exactly what's in in,
+// an earlier try made it and was killed before it removed the original, and
+// sumOfCopy returns its SHA-256. Otherwise it's another log, which stays.
+func sumOfCopy(gz string, in io.Reader) (sum string, err error) {
+	taken := &fs.PathError{Op: "create", Path: gz, Err: fs.ErrExist}
+	original, err := io.ReadAll(in)
+	if err != nil {
+		return "", err
 	}
-	return gz, hex.EncodeToString(h.Sum(nil)), os.Remove(path)
+	packed, err := os.ReadFile(gz)
+	if err != nil {
+		return "", err
+	}
+	zr, err := gzip.NewReader(bytes.NewReader(packed))
+	if err != nil {
+		return "", taken
+	}
+	unpacked, err := io.ReadAll(zr)
+	if err != nil || !bytes.Equal(unpacked, original) {
+		return "", taken
+	}
+	h := sha256.Sum256(packed)
+	return hex.EncodeToString(h[:]), syncPath(gz)
 }
 
 func mustNotExist(path string) error {
@@ -226,11 +267,12 @@ func mustNotExist(path string) error {
 	return err
 }
 
-func syncDir(path string) error {
-	d, err := os.Open(path)
+// syncPath makes sure that a file, or the names in a folder, are on disk.
+func syncPath(path string) error {
+	f, err := os.Open(path)
 	if err != nil {
 		return err
 	}
-	defer d.Close()
-	return d.Sync()
+	defer f.Close()
+	return f.Sync()
 }

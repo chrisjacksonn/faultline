@@ -1,6 +1,7 @@
 package eventlog
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -8,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/chrisjacksonn/faultline/internal/core"
@@ -120,5 +122,105 @@ func TestCompressAfterKillKeepsTheFinishedCopy(t *testing.T) {
 	}
 	if got, err := os.ReadFile(path + ".gz"); string(got) != "a finished copy" {
 		t.Errorf("the compressed log now holds %q (%v)", got, err)
+	}
+}
+
+// A kill after the copy got its name, but before the original was removed, leaves
+// both of them. Compress has to be able to finish that. Nothing else removes the
+// original, and faultline-sync skips a copy for as long as its original is there,
+// so that log would never get to S3.
+func TestCompressFinishesAfterAKill(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "run.jsonl")
+	text := []byte(`{"t":1,"e":"crash"}` + "\n")
+	if err := os.WriteFile(path, text, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gz, sum, err := Compress(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// This is how such a kill leaves the folder.
+	if err := errors.Join(os.WriteFile(path, text, 0o644), os.Link(gz, gz+".tmp")); err != nil {
+		t.Fatal(err)
+	}
+
+	gotGz, gotSum, err := Compress(path)
+	if gotGz != gz || gotSum != sum || err != nil {
+		t.Errorf("trying again gave %q, %q and %v, want %q and %q", gotGz, gotSum, err, gz, sum)
+	}
+	if got := files(t, dir); !slices.Equal(got, []string{"run.jsonl.gz"}) {
+		t.Errorf("left %v, want only the compressed log", got)
+	}
+}
+
+// A kill just after the original was removed leaves .gz.tmp as a second name for
+// the finished copy. If that copy is moved away and its old name is used again,
+// the next Compress mustn't write through the leftover into it.
+func TestCompressLeavesAMovedLogAlone(t *testing.T) {
+	dir := t.TempDir()
+	path, moved := filepath.Join(dir, "run.jsonl"), filepath.Join(dir, "kept.jsonl.gz")
+	compress := func(text string) string {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		gz, _, err := Compress(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return gz
+	}
+	gz := compress(`{"t":1,"e":"crash"}` + "\n")
+	if err := os.Link(gz, gz+".tmp"); err != nil { // what the kill leaves
+		t.Fatal(err)
+	}
+	if err := os.Rename(gz, moved); err != nil {
+		t.Fatal(err)
+	}
+	want, err := os.ReadFile(moved)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	compress(`{"t":2,"e":"beat"}` + "\n")
+	if got, err := os.ReadFile(moved); !bytes.Equal(got, want) {
+		t.Errorf("the log that was moved away was overwritten: %d bytes became %d (%v)", len(want), len(got), err)
+	}
+}
+
+// A kill halfway leaves part of a copy. The next try has to start it over: the
+// leftover may not stop it, and nothing of it may end up in the new copy.
+func TestCompressStartsALeftoverCopyOver(t *testing.T) {
+	for name, leftover := range map[string]string{
+		"shorter": "half",
+		"longer":  strings.Repeat("a copy of a bigger log ", 1000),
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "run.jsonl")
+			for name, text := range map[string]string{path: `{"t":1,"e":"crash"}` + "\n", path + ".gz.tmp": leftover} {
+				if err := os.WriteFile(name, []byte(text), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			gz, sum, err := Compress(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := files(t, dir); !slices.Equal(got, []string{"run.jsonl.gz"}) {
+				t.Errorf("left %v, want only the compressed log", got)
+			}
+			packed, err := os.ReadFile(gz)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := sha256.Sum256(packed); sum != hex.EncodeToString(want[:]) {
+				t.Errorf("sum %s doesn't match the file", sum)
+			}
+			if recs, err := core.ReadLogFile(gz); err != nil || len(recs) != 1 {
+				t.Errorf("read %d lines and %v", len(recs), err)
+			}
+		})
 	}
 }
