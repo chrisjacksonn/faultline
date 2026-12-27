@@ -1,0 +1,147 @@
+package core
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+)
+
+// Config says which database to test and how to reach it. It holds a password
+// and an address, so it prints as neither.
+type Config struct {
+	Target   string            `json:"target"`           // folder name under targets, or "fake"
+	Setup    string            `json:"setup"`            // "default", or one of the target's other setups
+	Stack    string            `json:"stack"`            // the stack tag on everything that belongs to it
+	Region   string            `json:"region,omitempty"` // empty when it isn't on AWS
+	Endpoint string            `json:"endpoint"`         // host:port of the endpoint that takes writes
+	User     string            `json:"user,omitempty"`
+	Password string            `json:"password,omitempty"`
+	Database string            `json:"database,omitempty"`
+	TLS      bool              `json:"tls,omitempty"` // always true on AWS
+	IDs      map[string]string `json:"ids,omitempty"` // names the crash commands need, such as the cluster identifier
+}
+
+// String leaves out the address and the password.
+func (c Config) String() string {
+	return fmt.Sprintf("%s/%s in stack %q", c.Target, c.Setup, c.Stack)
+}
+
+// GoString leaves out the address and the password for %#v too.
+func (c Config) GoString() string { return c.String() }
+
+// Info is what someone else needs to know to repeat the test. It goes in the
+// first line of every log and in the published results, so it must not hold an
+// address or an account number.
+type Info struct {
+	Engine   string            `json:"engine"` // name and exact version, read from the running database
+	Size     string            `json:"size"`   // for example "2 x db.t4g.medium"
+	Region   string            `json:"region,omitempty"`
+	Settings map[string]string `json:"settings,omitempty"` // every setting that changes durability or failover
+	Price    Price             `json:"price"`
+}
+
+// Price is what a setup costs in US dollars, at list price.
+type Price struct {
+	PerHour         float64 `json:"per_hour"`                     // everything in the stack, including the runner
+	PerCrash        float64 `json:"per_crash,omitempty"`          // for crash commands that cost money
+	PerMillionWrite float64 `json:"per_million_writes,omitempty"` // for databases that charge per write
+}
+
+// Target is one database under test.
+type Target interface {
+	// Describe reads the facts for Info from the running database, rather than
+	// repeating what the Terraform asked for.
+	Describe(ctx context.Context) (Info, error)
+
+	// SetUp gets the database ready for one run. It creates what's missing,
+	// deletes what earlier runs left behind, and returns an error if a setting
+	// would make the results unfair, such as a cache that may evict keys. It has
+	// to be safe to call before every run.
+	SetUp(ctx context.Context) error
+
+	// Open makes one new connection that belongs to one writer. It looks the
+	// address up again every time, because a failover can move it. It tries once
+	// and returns when ctx ends.
+	Open(ctx context.Context) (Session, error)
+
+	// ReadBack returns the value of every key that exists, read from the server
+	// that takes writes. A key that isn't in the map isn't in the database. If any
+	// part of the read fails it returns an error and never a partial map, because
+	// a failed read must not look like a lost write.
+	ReadBack(ctx context.Context, keys []string) (map[string]string, error)
+
+	// Healthy returns nil when the database and its standby are both ready for
+	// the next crash, and otherwise an error that says what it's waiting for.
+	Healthy(ctx context.Context) error
+
+	// Close lets go of everything the target opened for itself.
+	Close() error
+}
+
+// Session is one writer's own connection. Only one goroutine uses it.
+type Session interface {
+	// Write creates the key or replaces its value. It sends the write once, and
+	// returns nil only if the database confirmed it. Nothing underneath may retry,
+	// reconnect or follow a redirect. Any error means the write is unknown. It
+	// returns within a moment of ctx ending, even if the server has gone silent.
+	Write(ctx context.Context, key, value string) error
+
+	// Close drops the connection without waiting for the server.
+	Close() error
+}
+
+// CrashType names a way to crash a database. Results are reported per type, and
+// only failovers are ever compared with failovers.
+type CrashType string
+
+const (
+	Failover      CrashType = "failover"       // the service's own failover command
+	InstanceCrash CrashType = "instance-crash" // the database process dies and restarts
+	NodeCrash     CrashType = "node-crash"     // the whole server restarts
+	PowerCut      CrashType = "power-cut"      // the zone the primary is in loses power
+)
+
+// ErrLimit means AWS won't allow another crash of this type today. The batch
+// stops and can be picked up later. It isn't an invalid run.
+var ErrLimit = errors.New("the daily limit for this crash type is used up")
+
+// Injector causes one crash. The run calls the three methods in order, once each.
+type Injector interface {
+	// Prepare does all the looking up, such as which zone the primary is in right
+	// now. It returns ErrLimit if the daily limit is used up.
+	Prepare(ctx context.Context) error
+
+	// Fire sends the crash command and nothing else, once. The run logs the time
+	// just before calling it. A dropped connection isn't an error if that's what
+	// the command is meant to cause.
+	Fire(ctx context.Context) error
+
+	// Proof waits until it can show that the crash really happened, and says how
+	// it knows, for example "the writer moved from instance 1 to instance 2". It
+	// never guesses from the time that has passed.
+	Proof(ctx context.Context) (string, error)
+}
+
+// NewFunc connects to a database that already exists and returns it together
+// with the crashes it knows how to cause. Every package under targets has one,
+// called New.
+type NewFunc func(ctx context.Context, cfg Config) (Target, map[CrashType]Injector, error)
+
+// Tags on everything Faultline creates on AWS.
+const (
+	TagProject     = "project"      // always ProjectName
+	TagStack       = "stack"        // which stack it belongs to
+	TagDeleteAfter = "delete-after" // UTC time in RFC 3339, such as 2027-01-02T15:04:05Z
+	ProjectName    = "faultline"
+)
+
+// CleanupAfter is how far ahead every finished crash moves a stack's
+// delete-after time. A stuck run stops moving it, so the stack still gets
+// deleted.
+const CleanupAfter = 4 * time.Hour
+
+// Lease moves the delete-after tag of one whole stack.
+type Lease interface {
+	Extend(ctx context.Context, until time.Time) error
+}
