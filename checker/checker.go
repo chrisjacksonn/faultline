@@ -48,10 +48,8 @@ func checkLines(recs []core.Record, err error) (core.Result, []Verdict) {
 	c.began, c.end = recs[0].T, recs[len(recs)-1]
 	switch {
 	case c.end.E != core.EvEnd:
-		c.damaged("the log doesn't stop at an end line, so the tool was killed")
-	case c.end.S == core.EndFailed:
-		c.invalid("the tool gave up: %s", c.end.Err)
-	case c.end.S != core.EndDone && c.end.S != core.EndStuck:
+		c.damaged("the log doesn't stop at an end line, so the tool was killed or its disk was full")
+	case c.end.S != core.EndDone && c.end.S != core.EndStuck && c.end.S != core.EndFailed:
 		c.damaged("the end line says %q", c.end.S)
 	}
 	for _, rec := range recs[1:] {

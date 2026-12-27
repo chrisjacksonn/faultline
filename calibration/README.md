@@ -6,6 +6,7 @@ Tests whose right answer is known before the tool gives its own. [docs/calibrati
 |---|---|---|
 | `bugs_test.go` | a pretend database, the log, or the tool's own network, in 20 ways | from what was planted |
 | `outages_test.go` | a pretend server that goes away for an exact time | from the script it follows |
+| `breakthetool_test.go` | the tool: killed, stopped, frozen, its disk full, its network cut | the database is honest, so nothing may ever be lost |
 | `kills_test.go` | real databases in containers, with `docker kill` | from the database itself, or from what was sent |
 
 ## What it must do
@@ -13,11 +14,11 @@ Tests whose right answer is known before the tool gives its own. [docs/calibrati
 - **Never ask the checker for the answer.** It comes from what was planted, from the database's own list of what it confirmed, or from reading the table directly.
 - **Be exact.** The same writes, and not only the same number of them.
 - **Fail without the bug.** Every planted bug is run a second time with nothing planted, and that has to come out clean.
-- **Whole runs.** Each test goes through `campaign.RunOnce`, from the first write to the verdict, the way a real crash does.
+- **Whole runs.** Each test goes from the first write to the verdict, the way a real crash does: through `campaign.RunOnce`, or with the real `faultline` command where the command itself gets killed, frozen or runs out of disk.
 
 ## Running it
 
-`make check` includes everything except the containers. For those: `make docker-test PKG=./calibration/...`
+`make check` includes everything except the containers. Filling a disk only works on a Mac, so that test skips itself elsewhere. For those: `make docker-test PKG=./calibration/...`
 
 ## What only a real account can show
 

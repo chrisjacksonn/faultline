@@ -53,7 +53,11 @@ func (c *check) finish() (core.Result, []Verdict) {
 	case len(c.crashed) == 1 && len(c.crash) == 1 && c.crashed[0] < c.crash[0]:
 		c.damaged("the crash was proven before the crash command was sent")
 	}
+	// First, because a tool that froze often gives up afterwards.
 	c.silence()
+	if c.end.S == core.EndFailed {
+		c.invalid("the tool gave up: %s", c.end.Err)
+	}
 	switch {
 	case len(c.crash) == 0:
 		c.invalid("no crash command was sent")

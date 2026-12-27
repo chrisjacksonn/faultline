@@ -254,13 +254,9 @@ func frozenTooLong(t *testing.T, binary, line string) {
 	// there's no need to wait for it to end.
 	c.waitFor(t, c.result(), `"outcome"`)
 	res := readResultFile(t, c.result())
-	noAnswer(t, res)
-	// A write that was waiting during the freeze can time out. Before the crash
-	// that alone ends the run, and then it's the reason that gets reported.
-	early := line == `"e":"ok"` && strings.Contains(res.Reason, "a write failed before the crash")
-	if !early && !strings.Contains(res.Reason, "without a beat") {
-		t.Errorf("the reason is %q", res.Reason)
-	}
+	// A write that was waiting during the freeze can time out, and before the crash
+	// that alone ends the run. The freeze is still the reason that gets reported.
+	noAnswer(t, res, "without a beat")
 }
 
 // A freeze this short leaves no gap of a second between two beats, so the run
@@ -461,8 +457,11 @@ func TestCutNetwork(t *testing.T) {
 		name                   string
 		warming, during, after time.Duration
 		reason                 string // "" means that the run still counts
+		ifSilent               string // the reason if nothing answers, when that's another one
 	}{
-		{name: "for good while warming up", warming: forGood, reason: "a write failed before the crash"},
+		// Refused, the next write fails at once. Unanswered, it takes a second to fail,
+		// and by then the missing beats say what's really wrong.
+		{name: "for good while warming up", warming: forGood, reason: "a write failed before the crash", ifSilent: "without a beat"},
 		{name: "for half a second during the outage", during: time.Second / 2},
 		{name: "for 2 seconds during the outage", during: 2 * time.Second, reason: "without a beat"},
 		// Without the silence this would be stuck, which counts against the
@@ -495,7 +494,9 @@ func TestCutNetwork(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					if tc.reason != "" {
+					if silent && tc.ifSilent != "" {
+						noAnswer(t, res, tc.ifSilent)
+					} else if tc.reason != "" {
 						noAnswer(t, res, tc.reason)
 					} else if res.Outcome != core.Valid || res.Judged.Lost != 0 {
 						t.Errorf("the run is %q (%s) with %+v", res.Outcome, res.Reason, res.Judged)

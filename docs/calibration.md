@@ -2,6 +2,8 @@
 
 How do you know that Faultline's answers are right? By giving it questions whose answers are already known. Everything on this page is a test in [calibration/](../calibration), so you can run it yourself.
 
+For a crash on AWS, nobody knows the right answer. So these tests cover everything that could make it wrong: the checker, the clock, and the tool itself.
+
 No test asks the checker what the right answer is. It's worked out from what was broken on purpose, or read from the database itself.
 
 ## Twenty bugs planted on purpose
@@ -54,3 +56,27 @@ The last row is a real limit. A writer waits up to 1 second for a silent server,
 The pretend server needs 5 milliseconds to log in and 1 to write. A real one that takes longer adds that to its downtime, because an application would wait for it too.
 
 If the server goes away twice in one run, downtime is the longer outage and the total is both added up. A server that comes back for only 3 milliseconds was never really back, and that is reported as one outage.
+
+## Breaking the tool itself
+
+Here the database is honest, and the tool gets broken in the middle of a crash. That may never look like lost data or like downtime.
+
+| What happened to the tool | What it said |
+|---|---|
+| Killed with no warning | invalid, the log has no end. The same command again keeps that run as invalid and makes a new one |
+| Asked to stop | invalid, it gave up. The log is finished and saved |
+| Frozen for 1.5 seconds | invalid, more than a second without a beat |
+| Frozen for 0.4 seconds | valid, 0 lost |
+| Its disk is full | invalid, the log is cut off, and the command says that there's no space left |
+| Its own network is gone for half a second | valid, 0 lost |
+| Its own network is gone for 2 seconds, or for good | invalid, and never a database that didn't come back |
+
+The first three happen at three moments each: while warming up, during the outage and while reading back. The first five rows use the real command as a process of its own. The network is cut inside one run, because the command only checks its network on AWS.
+
+## A second checker
+
+Every number comes from a log, so one mistake in the checker would be a mistake in every result. That's why there are two, in two languages. The one in Python was written from [DESIGN.md](../DESIGN.md) without looking at the one in Go.
+
+`go test ./crosscheck` gives both the same logs, and they have to agree on the outcome, every number and what became of every write. They do, on 99 logs that were worked out by hand and on 7,500 damaged ones, with lines dropped, repeated, swapped or changed, times moved, or the file cut somewhere.
+
+Getting there turned up one mistake in the Go checker and six places in DESIGN.md that could be read two ways. [All of them are listed](../crosscheck/README.md#what-it-has-found).
