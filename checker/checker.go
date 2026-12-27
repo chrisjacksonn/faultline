@@ -225,7 +225,7 @@ func (c *check) finish() (core.Result, []Verdict) {
 		c.invalid("a write was unknown before the crash command was sent")
 	}
 	if c.reason == "" && c.end.S == core.EndStuck {
-		c.reason = fmt.Sprintf("the database didn't settle within %s of the crash command", c.res.Run.Settings.GiveUp)
+		c.reason = cmp.Or(c.end.Err, "the database didn't settle in time")
 		return c.unjudged(core.Stuck)
 	}
 	if len(c.crashed) == 0 {

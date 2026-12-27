@@ -9,7 +9,7 @@ Faultline writes to a database, crashes it on purpose, and answers two questions
 3. After 10 seconds of clean writing, send the crash command, and keep writing.
 4. A write that fails or takes longer than 1 second is unknown. Its writer drops the connection, tries to open a new one every 0.1 seconds, and carries on with a new key. That way a late write can't land on top of a confirmed one.
 5. Stop writing once there's proof that the crash happened and every writer has gone 30 seconds without an unknown write. After 15 minutes, stop anyway. If some writer hasn't had a write confirmed for 30 seconds by then, the run is stuck.
-6. Read every key back. Wait 60 seconds and read every key again, in case the failover undoes itself.
+6. Read every key back. Wait until the standby is healthy again too, for at least 60 seconds and at most 15 minutes. Then read every key again, in case the failover undid itself. If a confirmed write is gone by then, read everything once more 60 seconds later, so that one stale answer can't look like a loss.
 7. Judge the log, save a small summary, and move the cleanup deadline of everything on AWS to 4 hours from now.
 
 Every write is sent once. Nothing retries it, not even the database driver. These numbers are what the tool does. A checker only goes by the log.
@@ -83,6 +83,6 @@ A run is **invalid** if something other than the database went wrong. It's never
 7. There are fewer than 2 reads, a key that was written is missing from one of them, or a read begins less than `settings.reread` after the last line of the one before.
 8. A writer has no `ok` before the `crash` line, or none after it, or its last write is unknown.
 
-A run is **stuck** if `end` says `stuck` and reasons 1 to 5 don't apply. The database didn't settle within 15 minutes of the crash command. That's a real result, so it counts as the longest downtime there is, but it can't say anything about lost writes. Every other run is **valid**.
+A run is **stuck** if `end` says `stuck` and reasons 1 to 5 don't apply. The database didn't take writes 15 minutes after the crash command, or it went away again later and couldn't be read for 15 minutes. That's a real result, so it counts as the longest downtime there is, but it can't say anything about lost writes. Every other run is **valid**.
 
 A run that isn't valid may still have been read back. If reasons 1 and 2 don't apply, the confirmed writes that are gone on its last read, on the keys it did read, are counted as `missing`. That isn't a result. It's a sign that a person has to look at the log.

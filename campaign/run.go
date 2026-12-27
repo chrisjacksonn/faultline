@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"time"
 
@@ -35,8 +36,10 @@ const (
 	netTimeout  = time.Second // for one check of the tool's own network
 	pollEvery   = 20 * time.Millisecond
 	readChunk   = 500
+	quickLook   = 10 * time.Second // how long to try to read back a run nobody can judge
 	fireTimeout = 30 * time.Second // for an answer to the crash command
 	readTimeout = 30 * time.Second // for one try at one chunk
+	healthEvery = 5 * time.Second  // between two looks at the standby
 	prepTimeout = 5 * time.Minute  // for everything before the writers start
 )
 
@@ -63,10 +66,11 @@ func RunOnce(ctx context.Context, j Job) (core.Result, error) {
 		runErr = r.measure(ctx)
 		stop()
 	}
+	if runErr != nil {
+		end.S, end.Err = core.EndFailed, runErr.Error()
+	}
 	if errors.Is(runErr, errStuck) {
 		end.S = core.EndStuck
-	} else if runErr != nil {
-		end.S, end.Err = core.EndFailed, runErr.Error()
 	}
 	end.T = r.clock.Now()
 	// If this fails, the log has no end line, so the checker calls the run invalid.
@@ -121,6 +125,20 @@ type run struct {
 	Job
 	clock core.Clock
 	log   core.Log
+
+	mu        sync.Mutex
+	confirmed map[core.Write]int // the last confirmed write on each key, which is a core.Write without N
+}
+
+// Append is the log that the writers get. It remembers what was confirmed, so that
+// the run notices by itself when something is missing.
+func (r *run) Append(rec core.Record) error {
+	if rec.E == core.EvOK {
+		r.mu.Lock()
+		r.confirmed[core.Write{W: rec.W, K: rec.K}] = rec.N
+		r.mu.Unlock()
+	}
+	return r.log.Append(rec)
 }
 
 // beat writes a beat line five times a second for as long as the tool's own
@@ -178,7 +196,8 @@ func (r *run) reachable(ctx context.Context) bool {
 // everything back twice.
 func (r *run) measure(ctx context.Context) error {
 	s := r.Run.Settings
-	g := writer.Start(ctx, r.Run, r.Target, r.clock, r.log)
+	r.confirmed = map[core.Write]int{}
+	g := writer.Start(ctx, r.Run, r.Target, r.clock, r)
 	defer g.Stop()
 
 	if err := r.warmUp(ctx, g); err != nil {
@@ -188,9 +207,7 @@ func (r *run) measure(ctx context.Context) error {
 	if err := r.log.Append(core.Record{T: crash, E: core.EvCrash}); err != nil {
 		return err
 	}
-	if err := r.crash(ctx, g, crash); err != nil {
-		return err
-	}
+	crashErr := r.crash(ctx, g, crash)
 	g.Stop()
 
 	var keys []core.Write
@@ -202,13 +219,66 @@ func (r *run) measure(ctx context.Context) error {
 			keys = append(keys, core.Write{W: st.Writer, K: k})
 		}
 	}
-	if err := r.readBack(ctx, 1, keys); err != nil {
+	if crashErr != nil {
+		// Nobody can judge this run any more. But if confirmed writes are missing,
+		// somebody has to hear about it, so have a look if the database answers.
+		if ctx.Err() == nil {
+			_, _ = r.readBack(ctx, 1, keys, quickLook)
+		}
+		return crashErr
+	}
+	if _, err := r.readBack(ctx, 1, keys, s.GiveUp); err != nil {
 		return err
 	}
+	if err := r.standby(ctx); err != nil {
+		return err
+	}
+	gone, err := r.readBack(ctx, 2, keys, s.GiveUp)
+	if err != nil || !gone {
+		return err
+	}
+	// Saying that a database lost data is the worst thing this tool can get wrong,
+	// so one stale answer isn't enough.
 	if err := sleep(ctx, s.Reread); err != nil {
 		return err
 	}
-	return r.readBack(ctx, 2, keys)
+	_, err = r.readBack(ctx, 3, keys, s.GiveUp)
+	return err
+}
+
+// standby waits until the standby is healthy too, because the moment the old
+// server comes back is when a failover can undo itself. That takes at least
+// Reread, and at most GiveUp. If it isn't healthy by then, the second read comes
+// anyway, because the writes have to be there with or without a standby.
+func (r *run) standby(ctx context.Context) error {
+	s, start := r.Run.Settings, time.Now()
+	if err := sleep(ctx, s.Reread); err != nil {
+		return err
+	}
+	for said := ""; ; {
+		try, cancel := context.WithTimeout(ctx, readTimeout)
+		err := r.Target.Healthy(try)
+		cancel()
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		now := "the database and its standby are healthy"
+		if err != nil {
+			now = "waiting for the standby: " + err.Error()
+		}
+		if now != said {
+			said = now
+			if err := r.log.Append(core.Record{T: r.clock.Now(), E: core.EvNote, Note: now}); err != nil {
+				return err
+			}
+		}
+		if err == nil || time.Since(start) >= s.GiveUp {
+			return nil
+		}
+		if err := sleep(ctx, healthEvery); err != nil {
+			return err
+		}
+	}
 }
 
 // clean returns since when every writer has been writing without an unknown
@@ -333,44 +403,59 @@ func (r *run) crash(ctx context.Context, g *writer.Group, sent int64) error {
 	}
 }
 
-// readBack reads every key and logs what it found. Reading isn't measured, so it
-// may try again until it works. Each chunk is logged only once all of it is read.
-func (r *run) readBack(ctx context.Context, pass int, ids []core.Write) error {
-	deadline := time.Now().Add(r.Run.Settings.GiveUp)
-	for start := 0; start < len(ids); start += readChunk {
-		chunk := ids[start:min(start+readChunk, len(ids))]
+// readBack reads every key, logs what it found, and says whether a confirmed write
+// is gone. Each chunk is logged only once all of it is read.
+func (r *run) readBack(ctx context.Context, pass int, ids []core.Write, patience time.Duration) (gone bool, err error) {
+	deadline := time.Now().Add(patience)
+	for chunk := range slices.Chunk(ids, readChunk) {
 		names := make([]string, len(chunk))
 		for i, id := range chunk {
 			names[i] = core.Key(r.Run.ID, id.W, id.K)
 		}
-		var found map[string]string
-		for {
-			try, cancel := context.WithTimeout(ctx, readTimeout)
-			var err error
-			found, err = r.Target.ReadBack(try, names)
-			cancel()
-			if err == nil {
-				break
-			}
-			if time.Now().After(deadline) {
-				return fmt.Errorf("reading back: %w", err)
-			}
-			if err := sleep(ctx, time.Second); err != nil {
-				return err
-			}
+		found, err := r.read(ctx, names, deadline)
+		if err != nil {
+			return gone, err
 		}
 		t := r.clock.Now()
 		for i, id := range chunk {
-			rec := core.Record{T: t, E: core.EvRead, P: pass, W: id.W, K: id.K}
+			rec, n := core.Record{T: t, E: core.EvRead, P: pass, W: id.W, K: id.K}, 0
 			if v, ok := found[names[i]]; ok {
 				rec.V = &v
+				n, _ = core.WriteOf(r.Run.ID, id.W, id.K, v)
 			}
 			if err := r.log.Append(rec); err != nil {
-				return err
+				return gone, err
 			}
+			gone = gone || n < r.confirmed[id]
 		}
 	}
-	return nil
+	return gone, nil
+}
+
+// read asks for these keys until it gets an answer. Reading isn't measured, so it
+// may try again until the deadline. Every try that fails is logged, because it
+// means that the database went away again.
+func (r *run) read(ctx context.Context, names []string, deadline time.Time) (map[string]string, error) {
+	for {
+		try, cancel := context.WithTimeout(ctx, readTimeout)
+		found, err := r.Target.ReadBack(try, names)
+		cancel()
+		if err == nil {
+			return found, nil
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if err := r.log.Append(core.Record{T: r.clock.Now(), E: core.EvNote, Err: "reading back: " + err.Error()}); err != nil {
+			return nil, err
+		}
+		if time.Now().After(deadline) {
+			return nil, fmt.Errorf("%w while it was being read back: %v", errStuck, err)
+		}
+		if err := sleep(ctx, time.Second); err != nil {
+			return nil, err
+		}
+	}
 }
 
 func sleep(ctx context.Context, d time.Duration) error {
