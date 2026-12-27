@@ -19,6 +19,7 @@ type pretend struct {
 	moveAfter     time.Duration // when the address leads to the standby, 0 for never
 	completeAfter time.Duration // when the completed event shows up, 0 for never
 	abandon       bool          // RDS says it won't do it
+	hang          bool          // the answer to the reboot never comes
 
 	inst      types.DBInstance
 	started   time.Time // when the server that the address leads to started
@@ -115,7 +116,7 @@ func (p *pretend) event(after time.Duration, msg string) {
 	p.events = append(p.events, types.Event{Date: &at, Message: &msg})
 }
 
-func (p *pretend) RebootDBInstance(_ context.Context, in *rds.RebootDBInstanceInput, opts ...func(*rds.Options)) (*rds.RebootDBInstanceOutput, error) {
+func (p *pretend) RebootDBInstance(ctx context.Context, in *rds.RebootDBInstanceInput, opts ...func(*rds.Options)) (*rds.RebootDBInstanceOutput, error) {
 	var o rds.Options
 	for _, f := range opts {
 		f(&o)
@@ -129,6 +130,10 @@ func (p *pretend) RebootDBInstance(_ context.Context, in *rds.RebootDBInstanceIn
 		return nil, p.rebootErr
 	}
 	p.rebooted = time.Now()
+	if p.hang {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
 	if p.abandon {
 		p.moveAfter = 0
 		p.event(3*time.Second, "Abandoning user requested failover since a failover recently occurred on the database instance.")

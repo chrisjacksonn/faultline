@@ -25,9 +25,9 @@ func TestHealthy(t *testing.T) {
 		{"a failover a while ago", func(p *pretend, _ *target) {
 			p.event(-6*time.Minute, "Multi-AZ instance failover completed")
 		}, ""},
-		{"an abandoned one is no failover", func(p *pretend, _ *target) {
+		{"one that was just refused", func(p *pretend, _ *target) {
 			p.event(-time.Minute, "Abandoning user requested failover since a failover recently occurred")
-		}, ""},
+		}, "Abandoning"},
 		{"a new server without events", func(p *pretend, _ *target) { p.started = time.Now().Add(-4 * time.Minute) }, "been up"},
 		{"zones that haven't caught up", func(_ *pretend, db *target) { db.leftZone, db.leftAt = "zone-a", time.Now() }, "zone-a"},
 		{"zones that have", func(_ *pretend, db *target) { db.leftZone, db.leftAt = "zone-b", time.Now() }, ""},

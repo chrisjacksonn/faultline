@@ -11,8 +11,8 @@ import (
 
 // zoneWait is how long to wait for AWS to say that the primary has changed
 // zones. It takes some minutes. After this long it's taken to have changed
-// twice, so that the tool can't wait for ever.
-const zoneWait = 30 * time.Minute
+// twice, so that it can't hold up a batch for ever. A batch gives up after 15.
+const zoneWait = 10 * time.Minute
 
 // Healthy returns nil when the server takes writes and, on AWS, the next
 // failover would find things as the last one did. AWS has no way to ask
@@ -35,13 +35,15 @@ func (t *target) Healthy(ctx context.Context) error {
 	if aws.ToString(inst.AvailabilityZone) == t.leftZone && time.Since(t.leftAt) < zoneWait {
 		return fmt.Errorf("AWS still says that the primary is in %s, where it was before the failover", t.leftZone)
 	}
+	// This also counts a request that AWS abandoned as too soon after the last
+	// one, so that the next one isn't sent straight away.
 	events, err := t.events(ctx)
 	if err != nil {
 		return err
 	}
 	for _, e := range events {
 		msg := aws.ToString(e.Message)
-		if age := time.Since(aws.ToTime(e.Date)); age < t.quiet && strings.Contains(msg, "failover") && !strings.Contains(msg, eventAbandoned) {
+		if age := time.Since(aws.ToTime(e.Date)); age < t.quiet && strings.Contains(msg, "failover") {
 			return fmt.Errorf("waiting until %s after the last failover: %q was %s ago", t.quiet, msg, age.Round(time.Second))
 		}
 	}

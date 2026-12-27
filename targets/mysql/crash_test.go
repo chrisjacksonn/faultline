@@ -66,6 +66,21 @@ func TestAbandonedFailover(t *testing.T) {
 	})
 }
 
+// The reboot goes ahead even though AWS's answer is lost.
+func TestAnswerThatNeverComes(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := newPretend()
+		p.hang, p.completeAfter = true, 0
+		start := time.Now()
+		if _, err := crash(t, &failover{t: p.target()}); err != nil {
+			t.Fatal(err)
+		}
+		if took := time.Since(start); took > 3*time.Minute {
+			t.Errorf("proof took %s", took)
+		}
+	})
+}
+
 // Neither the address nor a young server proves anything without the other,
 // and nor does an event.
 func TestNoProof(t *testing.T) {

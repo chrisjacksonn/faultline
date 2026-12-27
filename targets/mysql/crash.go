@@ -33,6 +33,7 @@ const (
 const (
 	pollEvery    = time.Second
 	lookTimeout  = 5 * time.Second // for one look at the server or at AWS
+	fireTimeout  = 30 * time.Second
 	eventsEvery  = 5 * time.Second // AWS limits how often events can be asked for
 	waitForEvent = time.Minute     // for the event that goes in the note, once the server has given proof
 )
@@ -72,6 +73,10 @@ func (f *failover) Prepare(ctx context.Context) error {
 }
 
 func (f *failover) Fire(ctx context.Context) error {
+	// Proof can't start until this returns, so an answer that never comes
+	// mustn't hold it up for the whole run.
+	ctx, cancel := context.WithTimeout(ctx, fireTimeout)
+	defer cancel()
 	f.fired = time.Now()
 	_, err := f.t.aws.RebootDBInstance(ctx, &rds.RebootDBInstanceInput{
 		DBInstanceIdentifier: &f.t.instanceID,
