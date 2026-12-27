@@ -15,6 +15,8 @@ import (
 type awsAPI interface {
 	DescribeDBClusters(context.Context, *docdb.DescribeDBClustersInput, ...func(*docdb.Options)) (*docdb.DescribeDBClustersOutput, error)
 	DescribeDBInstances(context.Context, *docdb.DescribeDBInstancesInput, ...func(*docdb.Options)) (*docdb.DescribeDBInstancesOutput, error)
+	DescribeEvents(context.Context, *docdb.DescribeEventsInput, ...func(*docdb.Options)) (*docdb.DescribeEventsOutput, error)
+	FailoverDBCluster(context.Context, *docdb.FailoverDBClusterInput, ...func(*docdb.Options)) (*docdb.FailoverDBClusterOutput, error)
 }
 
 // members is the cluster as AWS describes it, when nothing is wrong with it.

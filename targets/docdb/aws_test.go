@@ -25,6 +25,58 @@ type fakeAWS struct {
 	instanceStatus map[string]string
 	instanceClass  string
 	storageType    string
+
+	failover func() error // what FailoverDBCluster does
+	asked    []string     // the targets that were named
+	events   []string
+	onEvents func() // runs once, when the events are first asked for
+	flaky    int    // every flaky'th call fails
+	calls    int
+}
+
+var errFlaky = errors.New("Throttling: slow down")
+
+// fail must be called with f.mu held.
+func (f *fakeAWS) fail() error {
+	f.calls++
+	if f.flaky > 0 && f.calls%f.flaky == 0 {
+		return errFlaky
+	}
+	return nil
+}
+
+func (f *fakeAWS) event(message string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.events = append(f.events, message)
+}
+
+func (f *fakeAWS) FailoverDBCluster(ctx context.Context, in *docdb.FailoverDBClusterInput, _ ...func(*docdb.Options)) (*docdb.FailoverDBClusterOutput, error) {
+	f.mu.Lock()
+	f.asked = append(f.asked, aws.ToString(in.TargetDBInstanceIdentifier))
+	do := f.failover
+	f.mu.Unlock()
+	return &docdb.FailoverDBClusterOutput{}, do()
+}
+
+func (f *fakeAWS) DescribeEvents(ctx context.Context, in *docdb.DescribeEventsInput, _ ...func(*docdb.Options)) (*docdb.DescribeEventsOutput, error) {
+	f.mu.Lock()
+	do := f.onEvents
+	f.onEvents = nil
+	f.mu.Unlock()
+	if do != nil {
+		do()
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.fail(); err != nil {
+		return nil, err
+	}
+	out := &docdb.DescribeEventsOutput{}
+	for _, m := range f.events {
+		out.Events = append(out.Events, types.Event{Message: aws.String(m)})
+	}
+	return out, nil
 }
 
 func newFakeAWS(db *cluster) *fakeAWS {
@@ -38,6 +90,9 @@ func (f *fakeAWS) DescribeDBClusters(ctx context.Context, in *docdb.DescribeDBCl
 	writer := instanceName(f.db.primaryNow())
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if err := f.fail(); err != nil {
+		return nil, err
+	}
 	c := types.DBCluster{
 		Status: aws.String(f.clusterStatus), StorageType: aws.String(f.storageType), Engine: aws.String("docdb"), EngineVersion: aws.String("8.0.3"),
 		DBClusterParameterGroup: aws.String("default.docdb8.0"), BackupRetentionPeriod: aws.Int32(1),
@@ -53,6 +108,9 @@ func (f *fakeAWS) DescribeDBClusters(ctx context.Context, in *docdb.DescribeDBCl
 func (f *fakeAWS) DescribeDBInstances(ctx context.Context, in *docdb.DescribeDBInstancesInput, _ ...func(*docdb.Options)) (*docdb.DescribeDBInstancesOutput, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if err := f.fail(); err != nil {
+		return nil, err
+	}
 	name := aws.ToString(in.DBInstanceIdentifier)
 	status := f.instanceStatus[name]
 	if status == "" {

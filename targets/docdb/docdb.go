@@ -73,7 +73,12 @@ func New(ctx context.Context, cfg core.Config) (core.Target, map[core.CrashType]
 	if _, err := clientOptions(cfg); err != nil {
 		return nil, nil, err
 	}
-	return t, nil, nil
+	// Off AWS there's no failover to ask for.
+	crashes := map[core.CrashType]core.Injector{}
+	if t.aws != nil {
+		crashes[core.Failover] = &failover{target: t, eventWait: eventWait}
+	}
+	return t, crashes, nil
 }
 
 // Open makes a new client with one connection.
