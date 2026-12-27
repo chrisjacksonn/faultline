@@ -127,6 +127,27 @@ func TestLookupsThatFailNowAndThen(t *testing.T) {
 	}
 }
 
+// namedCluster keeps which cluster AWS was asked to fail over.
+type namedCluster struct {
+	*fakeAWS
+	name string
+}
+
+func (n *namedCluster) FailoverDBCluster(ctx context.Context, in *docdb.FailoverDBClusterInput, opts ...func(*docdb.Options)) (*docdb.FailoverDBClusterOutput, error) {
+	n.name = aws.ToString(in.DBClusterIdentifier)
+	return n.fakeAWS.FailoverDBCluster(ctx, in, opts...)
+}
+
+// AWS keeps Aurora's clusters in the same list, so it has to be the right name.
+func TestFireNamesTheCluster(t *testing.T) {
+	f, _, api := prepared(t)
+	asked := &namedCluster{fakeAWS: api}
+	f.target.aws = asked
+	if err := f.Fire(t.Context()); err != nil || asked.name != "faultline-docdb" {
+		t.Errorf("asked to fail over the cluster %q, %v", asked.name, err)
+	}
+}
+
 func answer(status int, err error) error {
 	return &awshttp.ResponseError{ResponseError: &smithyhttp.ResponseError{
 		Response: &smithyhttp.Response{Response: &http.Response{StatusCode: status}}, Err: err,

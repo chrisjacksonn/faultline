@@ -55,8 +55,9 @@ func (t *target) replicaKeepsUp(ctx context.Context, c client) error {
 	if err := confirmed(res, err); err != nil {
 		return err
 	}
+	behind := errors.New("the replica is behind")
 	replica := db.Collection("health", options.Collection().SetReadPreference(readpref.Secondary()))
-	for {
+	for answered := false; ; answered = true {
 		var doc struct {
 			V string `bson:"v"`
 		}
@@ -65,11 +66,16 @@ func (t *target) replicaKeepsUp(ctx context.Context, c client) error {
 			return nil
 		}
 		if err != nil && !errors.Is(err, mongo.ErrNoDocuments) {
+			// Time can run out while it's being asked again. It's still behind then,
+			// and that says more than the driver's error.
+			if answered && errors.Is(err, context.DeadlineExceeded) {
+				return behind
+			}
 			return fmt.Errorf("reading from the replica: %w", err)
 		}
 		select {
 		case <-ctx.Done():
-			return errors.New("the replica is behind")
+			return behind
 		case <-time.After(100 * time.Millisecond):
 		}
 	}

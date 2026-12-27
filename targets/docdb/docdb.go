@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 
 	"github.com/aws/aws-sdk-go-v2/config"
@@ -28,8 +29,12 @@ type target struct {
 
 // A new client that only knows the cluster endpoint depends on DNS to find the
 // primary after a failover, and DNS is late. An application that was already
-// connected knows every instance, so each new client is given them too. The
-// driver still asks them who the primary is.
+// connected knows every instance, so each new client is given those instead.
+// The driver still asks them who the primary is.
+//
+// The endpoint has to be left out then. The driver drops it once an instance has
+// named them all, and closing the client no longer waits for the goroutine that
+// is still dialling it, which is a data race inside the driver.
 func (t *target) remember(h hello) {
 	if t.cfg.Region == "" || len(h.Hosts) == 0 {
 		return
@@ -45,7 +50,9 @@ func (t *target) options() (*options.ClientOptions, error) {
 		return nil, err
 	}
 	t.mu.Lock()
-	o.SetHosts(append([]string{t.cfg.Endpoint}, t.hosts...))
+	if len(t.hosts) > 0 {
+		o.SetHosts(slices.Clone(t.hosts))
+	}
 	t.mu.Unlock()
 	return o, nil
 }

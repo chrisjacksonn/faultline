@@ -3,8 +3,11 @@ package docdb
 import (
 	"context"
 	"fmt"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"go.mongodb.org/mongo-driver/v2/mongo/readpref"
 
 	"github.com/chrisjacksonn/faultline/internal/core"
 )
@@ -100,7 +103,21 @@ func TestAWriteThatCouldBeRetriedIsSentOnce(t *testing.T) {
 func TestARefusedWriteArrivesOnce(t *testing.T) {
 	for _, old := range []demotion{answers147, answers10107} {
 		c := newCluster(t)
+		// Holding back the heartbeats keeps the driver from hearing of the
+		// failover before the write goes to the old primary.
+		var held atomic.Bool
+		release := make(chan struct{})
+		t.Cleanup(func() { close(release) })
+		c.onHello = func() {
+			if held.Load() {
+				<-release
+			}
+		}
 		s := open(t, onCluster(c))
+		// Open only waits for the primary. If the replica answers for the first
+		// time after the failover, the driver knows the new primary at once.
+		c.waitUntilKnown(t, instanceB)
+		held.Store(true)
 		c.failover(old)
 		if err := write(t, s, "k", "v"); err == nil {
 			t.Error("a replica confirmed a write")
@@ -129,12 +146,69 @@ func TestOpenNeedsAPrimary(t *testing.T) {
 	}
 }
 
+// The driver only knows who was the primary when it last asked. A write to one that
+// has just been demoted would waste a key.
+func TestOpenAsksTheServerItself(t *testing.T) {
+	c := newCluster(t)
+	// By the time Open asks, the driver has already seen a primary.
+	c.onHello = func() { c.setPrimary("nobody") }
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	if s, err := onCluster(c).Open(ctx); err == nil {
+		s.Close()
+		t.Error("Open returned a connection to a server that has just been demoted")
+	}
+	if c.primaryNow() != "nobody" {
+		t.Error("Open never asked")
+	}
+}
+
 func TestReadBackNoticesThatThePrimaryMoved(t *testing.T) {
 	c := newCluster(t)
 	target := onCluster(c)
 	c.onFind = func() { c.failover(answers10107) }
 	if got, err := target.ReadBack(t.Context(), []string{"k"}); err == nil || got != nil {
 		t.Errorf("got %v, %v from a read that the primary moved during", got, err)
+	}
+}
+
+// A replica can be a moment behind, so a confirmed write would look lost if the
+// read went to one.
+func TestReadBackAsksThePrimary(t *testing.T) {
+	c := newCluster(t)
+	c.lagging = true
+	target := onCluster(c)
+	o, err := target.options()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o.ReadPreference == nil || o.ReadPreference.Mode() != readpref.PrimaryMode {
+		t.Errorf("the driver may read from %v", o.ReadPreference)
+	}
+	if err := write(t, open(t, target), "k", "v"); err != nil {
+		t.Fatal(err)
+	}
+	for range 5 { // with some settings the driver picks one of the two each time
+		if got, err := target.ReadBack(t.Context(), []string{"k"}); err != nil || got["k"] != "v" {
+			t.Fatalf("read %v, %v after a confirmed write", got, err)
+		}
+	}
+}
+
+// The keys that are missing from half an answer would look like lost writes.
+func TestReadBackNeverGivesHalfAnAnswer(t *testing.T) {
+	c := newCluster(t)
+	target := onCluster(c)
+	s := open(t, target)
+	keys := []string{"k1", "k2"}
+	for _, k := range keys {
+		if err := write(t, s, k, "v"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c.halfway = true
+	if got, err := target.ReadBack(t.Context(), keys); err == nil || got != nil {
+		t.Errorf("got %v, %v from a read that broke off", got, err)
 	}
 }
 

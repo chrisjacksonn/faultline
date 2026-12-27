@@ -181,6 +181,30 @@ func TestHealthyNeedsTheNewestValueOnTheReplica(t *testing.T) {
 	}
 }
 
+// Time can run out while the replica is being asked once more. It's still behind,
+// and that's what somebody who waits for it wants to know.
+func TestHealthySaysTheReplicaIsBehindWhenTimeRunsOut(t *testing.T) {
+	t.Parallel()
+	target, db, _ := onAWS(t)
+	db.lagging = true
+	// With 0.1 seconds between them, the third answer would come after 1.1 seconds.
+	db.onFind = func() { time.Sleep(300 * time.Millisecond) }
+	if err := healthy(t, target); err == nil || !strings.Contains(err.Error(), "the replica is behind") {
+		t.Errorf("got %v from a replica that answers and is behind", err)
+	}
+}
+
+// AWS can call the old primary available before it answers again. A failover to it
+// then wouldn't start from the same point as the others.
+func TestHealthyNeedsAReplicaThatAnswers(t *testing.T) {
+	t.Parallel()
+	target, db, _ := onAWS(t)
+	db.silent[instanceB] = true
+	if err := healthy(t, target); err == nil {
+		t.Error("healthy with a replica that doesn't answer")
+	}
+}
+
 // AWS can be a step behind or ahead of the database.
 func TestHealthyNeedsAWSAndTheDatabaseToAgree(t *testing.T) {
 	target, db, api := onAWS(t)
@@ -230,6 +254,47 @@ func TestAServerThatGivesNoVersion(t *testing.T) {
 	}
 	if info.Engine != "DocumentDB 8.0.3" {
 		t.Errorf("got %q, want the version that AWS gives", info.Engine)
+	}
+}
+
+// otherMembers is AWS with a cluster of other instances.
+type otherMembers struct {
+	*fakeAWS
+	members []types.DBClusterMember
+}
+
+func (o otherMembers) DescribeDBClusters(ctx context.Context, in *docdb.DescribeDBClustersInput, opts ...func(*docdb.Options)) (*docdb.DescribeDBClustersOutput, error) {
+	out, err := o.fakeAWS.DescribeDBClusters(ctx, in, opts...)
+	if err == nil {
+		out.DBClusters[0].DBClusterMembers = o.members
+	}
+	return out, err
+}
+
+// The description and the price are about one primary and one replica, and the
+// failover needs a replica to name.
+func TestAnyOtherNumberOfInstancesIsRefused(t *testing.T) {
+	member := func(n int, writer bool) types.DBClusterMember {
+		return types.DBClusterMember{DBInstanceIdentifier: aws.String(fmt.Sprint("faultline-docdb-", n)), IsClusterWriter: aws.Bool(writer)}
+	}
+	for name, members := range map[string][]types.DBClusterMember{
+		"no replica":   {member(0, true)},
+		"no primary":   {member(0, false), member(1, false)},
+		"two replicas": {member(0, true), member(1, false), member(2, false)},
+	} {
+		target, _, api := onAWS(t)
+		target.aws = otherMembers{api, members}
+		_, describeErr := target.Describe(t.Context())
+		for what, err := range map[string]error{
+			"SetUp":    target.SetUp(t.Context()),
+			"Healthy":  healthy(t, target),
+			"Describe": describeErr,
+			"Prepare":  (&failover{target: target}).Prepare(t.Context()),
+		} {
+			if err == nil || !strings.Contains(err.Error(), "one primary and one replica") {
+				t.Errorf("%s: %s gave %v", name, what, err)
+			}
+		}
 	}
 }
 

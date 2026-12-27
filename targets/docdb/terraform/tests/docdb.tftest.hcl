@@ -71,4 +71,11 @@ run "the_runner_may_only_fail_over_and_look" {
     condition     = [for s in jsondecode(local.crash_policy).Statement : s.Action if s.Resource != "*"] == [["rds:FailoverDBCluster", "rds:DescribeDBClusters"]]
     error_message = "The failover is only allowed on this cluster and its instances."
   }
+
+  assert {
+    condition = toset(jsondecode(local.crash_policy).Statement[0].Resource) == toset(
+      concat([aws_docdb_cluster.this.arn], aws_docdb_cluster_instance.this[*].arn)
+    )
+    error_message = "The failover names an instance, so without those AWS turns it down."
+  }
 }

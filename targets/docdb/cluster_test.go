@@ -11,6 +11,7 @@ import (
 	"net"
 	"sync"
 	"testing"
+	"time"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
 )
@@ -40,10 +41,14 @@ type cluster struct {
 	lagging bool              // the replica doesn't see new writes
 	behind  map[string]string // what the replica has, when lagging
 	sent    map[string]int    // how often each value arrived in a write
+	hellos  map[string]int    // how often each instance was asked who it is
 	busy    int               // how many writes the primary fails in a way drivers retry
+	halfway bool              // a read's answer comes in two parts, and the second one fails
+	useless bool              // a write changes nothing, and the answer says so
 	conns   map[net.Conn]string
 	lns     map[string]net.Listener
 	onFind  func() // runs before a find is answered, without the lock
+	onHello func() // the same for a hello, but not for the first one of a connection
 
 	nameless    bool // the instances don't say which address is theirs
 	unversioned bool // getEngineVersion doesn't give a version
@@ -53,7 +58,7 @@ func newCluster(t *testing.T) *cluster {
 	t.Helper()
 	c := &cluster{
 		writer: instanceA, refusal: 10107,
-		silent: map[string]bool{}, docs: map[string]string{}, behind: map[string]string{}, sent: map[string]int{},
+		silent: map[string]bool{}, docs: map[string]string{}, behind: map[string]string{}, sent: map[string]int{}, hellos: map[string]int{},
 		conns: map[net.Conn]string{}, lns: map[string]net.Listener{},
 	}
 	for _, name := range []string{instanceA, instanceB} {
@@ -143,6 +148,21 @@ func (c *cluster) primaryNow() string {
 	return c.writer
 }
 
+// waitUntilKnown waits until a client has an instance's answer. The driver only
+// asks a second time once it has taken in the first one.
+func (c *cluster) waitUntilKnown(t *testing.T, name string) {
+	t.Helper()
+	for end := time.Now().Add(10 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+		c.mu.Lock()
+		asked := c.hellos[name]
+		c.mu.Unlock()
+		if asked > 1 {
+			return
+		}
+	}
+	t.Fatalf("%s was never asked twice", name)
+}
+
 // mostSent is how often the most repeated value arrived. More than once means
 // that something sent a write again.
 func (c *cluster) mostSent() (values, most int) {
@@ -187,6 +207,9 @@ func (c *cluster) serve(name string, conn net.Conn) {
 		}
 		op := binary.LittleEndian.Uint32(header[12:])
 		cmd, docs := parse(op, body)
+		if _, err := cmd.LookupErr("hello"); err == nil && op == opMsg && c.onHello != nil {
+			c.onHello()
+		}
 		reply := c.answer(name, cmd, docs)
 		if reply == nil {
 			continue // silent
@@ -259,6 +282,7 @@ func (c *cluster) answer(name string, cmd bson.Raw, docs []bson.Raw) bson.D {
 	primary := name == c.writer
 	switch first.Key() {
 	case "hello", "isMaster", "ismaster":
+		c.hellos[name]++
 		me := name
 		if c.nameless {
 			me = ""
@@ -288,6 +312,9 @@ func (c *cluster) answer(name string, cmd bson.Raw, docs []bson.Raw) bson.D {
 			c.busy--
 			return bson.D{{Key: "ok", Value: 0.0}, {Key: "code", Value: int32(262)}, {Key: "errmsg", Value: "exceeded time limit"}, retryable}
 		}
+		if c.useless {
+			return bson.D{{Key: "n", Value: int32(0)}, {Key: "nModified", Value: int32(0)}, ok}
+		}
 		_, existed := c.docs[key]
 		c.docs[key] = value
 		if !c.lagging {
@@ -315,7 +342,13 @@ func (c *cluster) answer(name string, cmd bson.Raw, docs []bson.Raw) bson.D {
 				batch = append(batch, bson.D{{Key: "_id", Value: k}, {Key: "v", Value: v}})
 			}
 		}
-		return bson.D{{Key: "cursor", Value: bson.D{{Key: "id", Value: int64(0)}, {Key: "ns", Value: "faultline.faultline"}, {Key: "firstBatch", Value: batch}}}, ok}
+		var more int64 // the cursor to ask for the rest, 0 when there's none
+		if c.halfway {
+			batch, more = batch[:len(batch)/2], 7
+		}
+		return bson.D{{Key: "cursor", Value: bson.D{{Key: "id", Value: more}, {Key: "ns", Value: "faultline.faultline"}, {Key: "firstBatch", Value: batch}}}, ok}
+	case "getMore":
+		return bson.D{{Key: "ok", Value: 0.0}, {Key: "code", Value: int32(43)}, {Key: "errmsg", Value: "cursor not found"}}
 	case "drop":
 		clear(c.docs)
 		clear(c.behind)

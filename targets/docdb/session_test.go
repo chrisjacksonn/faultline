@@ -28,3 +28,13 @@ func TestOnlyAClearYesIsConfirmed(t *testing.T) {
 		}
 	}
 }
+
+// The test above is about the rules, and this one makes sure that a write goes by
+// them. The driver gives no error for an answer like this one.
+func TestAWriteThatChangedNothingIsNotConfirmed(t *testing.T) {
+	db := newCluster(t)
+	db.useless = true
+	if err := write(t, open(t, onCluster(db)), "test/1/1", "x"); err == nil {
+		t.Error("confirmed, although the database said that it changed nothing")
+	}
+}

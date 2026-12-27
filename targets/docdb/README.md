@@ -17,7 +17,7 @@ Setups: `default`.
 - **One client per writer** with one connection. Connect as a replica set (`rs0`), never with a direct connection: after a failover that can stay on the old primary for good. Heartbeat 500 milliseconds, because the default of 10 seconds could add 10 seconds of downtime that isn't the database's.
   - The driver also keeps one connection to each instance, to ask who the primary is. That can't be turned off.
   - The driver replaces a dropped connection without a word, so the session shuts its own dialer the moment the driver tries.
-  - A new client is given the instance addresses as well as the cluster endpoint. With only the endpoint, it couldn't get past a silent old primary until DNS moved.
+  - Once the instances are known, a new client is given their addresses and not the cluster endpoint. With only the endpoint, it couldn't get past a silent old primary until DNS moved. With both, the driver drops the endpoint from its list, which can set off a data race in the driver when the client closes.
   - `Open` gives up as soon as every server has said that it isn't the primary, like the other databases' drivers, instead of waiting out its deadline.
 - **Error 147** means "not the primary" here, and the driver doesn't know it.
 - **Proof:** a different instance now says that it's the primary, asked on a new connection. The API's answer to the failover call already shows the new writer before anything has happened, so it proves nothing. An event saying "Promoting previous primary again" goes in the note.

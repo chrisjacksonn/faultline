@@ -18,6 +18,9 @@ func runOnce(t *testing.T, target core.Target, injector core.Injector) core.Resu
 	// Longer than a write may take, or a writer that's still waiting for an
 	// answer passes for one that's fine.
 	settings.Settle = settings.WriteTimeout + 500*time.Millisecond
+	// Killing and starting a container can alone take half a minute on a busy
+	// computer, and then the server still has to recover from its disk.
+	settings.GiveUp = 3 * time.Minute
 	batch := core.Batch{Target: "docdb", Setup: "default", Crash: core.Failover, Count: 1, Settings: settings}
 	res, err := campaign.RunOnce(t.Context(), campaign.Job{
 		Run:      batch.Run(1, "test"),
