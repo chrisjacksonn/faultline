@@ -1,0 +1,29 @@
+# targets/memorydb
+
+MemoryDB with Valkey 7.3, one shard, and a primary and a replica on two `db.t4g.small`.
+
+| Crash type | How | Limit |
+|---|---|---|
+| `failover` | `FailoverShard` | 5 in any 24 hours |
+
+Setups: `default`.
+
+`cfg`: `Endpoint` is the cluster endpoint and port, and `IDs["cluster"]` is the cluster name. Off AWS, `IDs["nodes"]` lists the address of every node, separated by commas.
+
+## What it must do
+
+- **Write, open and read back** the way `targets/elasticache` does: plain connections, one try, `ROLE` to find the primary, and a pipeline of `GET`s. The two folders don't share code, so that each can be read by itself.
+- **`SetUp`** empties it and refuses to run unless `maxmemory_policy` is `noeviction`.
+- **The limit:** count with `internal/limit` and refuse a sixth crash before asking AWS. Also look in CloudTrail for `FailoverShard` in the last 24 hours, because the file disappears with the server. The error says when the next one is allowed.
+- **Proof:** the other node now says that it's the primary. AWS's events go in the note. Its documentation has two different wordings for them, so accept both.
+- **Healthy:** the cluster and both nodes are `available`, both answer, one is the primary and the other a replica whose link is up, and they're in different zones.
+- **Terraform:** no snapshots, TLS on, and our own parameter group. Destroying it takes at least 5 minutes.
+- **Price:** $0.067 an hour for both nodes. Writes are free up to 10 TB a month.
+
+## How we'll know it works
+
+- Against Valkey in containers, as a cluster of one shard with a replica: writes, overwrites, read back, a killed primary, a silent primary, and a promoted replica with a new primary to find.
+- The sixth crash in 24 hours is refused, also after a restart and also when the file is gone but CloudTrail remembers.
+- The number of commands that the server counts matches what was sent, so nothing retries in secret.
+- With a pretend AWS: a failover that works, one that never happens, and calls that fail now and then.
+- One whole run with `campaign.RunOnce` against the containers is valid.

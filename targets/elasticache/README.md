@@ -1,0 +1,43 @@
+# targets/elasticache
+
+ElastiCache with one primary and one replica, in cluster mode with one shard.
+
+| Setup | Engine | Node | "OK" means |
+|---|---|---|---|
+| `redis` | Redis OSS 7.1 | `cache.t4g.micro` | the primary has it in memory |
+| `valkey` | Valkey 9.0 | `cache.t4g.micro` | the primary has it in memory |
+| `valkey-async` | Valkey 9.0, `durability = "async"` | `cache.m6g.large` | the same, and it's written to a log in several zones soon after |
+| `valkey-sync` | Valkey 9.0, `durability = "sync"` | `cache.m6g.large` | it's in the log in several zones |
+| `valkey-large` | Valkey 9.0 | `cache.m6g.large` | the primary has it in memory |
+
+`valkey-large` is there so that the two durable setups can be compared with something on the same size of server. Durability doesn't exist on the small ones.
+
+| Crash type | How | Limit |
+|---|---|---|
+| `failover` | `TestFailover` | 15 in any 24 hours, for the whole account |
+| `power-cut` | FIS `aws:elasticache:replicationgroup-interrupt-az-power` in the primary's zone | 20 clusters a day for the account and region |
+
+So the most is 35 crashes a day, however many clusters there are.
+
+`cfg`: `Endpoint` is the configuration endpoint and port, `IDs["group"]` is the replication group, and `IDs["template-<zone>"]` is the FIS template for each zone. Off AWS, `IDs["nodes"]` lists the address of every node, separated by commas.
+
+## What it must do
+
+- **Write:** `SET key value`, with no expiry, on a plain go-redis connection from `Conn()`, never a `ClusterClient`. `MaxRetries` at -1, `DialerRetries` at 1 (0 means 5), and `ContextTimeoutEnabled` on, or deadlines are ignored.
+- **Finding the primary:** ask each node for its `ROLE`. The AWS API doesn't say who the primary is in cluster mode, and the configuration endpoint can lead to a dead node. Twenty writers share one lookup, so they don't flood a small server that's still starting. A replaced node keeps its name and gets a new IP address.
+- **`SetUp`** empties it, and refuses to run unless `maxmemory_policy` is `noeviction` and the durability that's really in effect is what the setup says.
+- **Reading back:** a pipeline of `GET`s, because `MGET` refuses keys in different slots.
+- **Counting:** `internal/limit` counts both crash types. On AWS, `Prepare` also looks at what the account really did in the last 24 hours, with CloudTrail for `TestFailover` and `ListExperiments` for FIS, because the file disappears with the server.
+- **Power cut:** 3 minutes, not 1. AWS measured that the power goes 42 to 74 seconds after the experiment starts, so a 1 minute cut can be over before it does anything. There's one template per zone, and `Prepare` picks the zone that the primary is in right now.
+- **Proof:** the other node now says that it's the primary. Compare with the node from just before, because the two take turns. An experiment that says `completed` proves nothing.
+- **Healthy:** the group and both nodes are `available`, both answer, one is the primary and the other a replica whose link is up, and they're in different zones. A node can take 10 minutes to answer again after AWS already says `available`.
+- **Terraform:** any number of clusters in one stack, given as a map from a name to a setup, so that several can run side by side. TLS on. Our own parameter groups, because the default one evicts keys. The FIS templates pick a cluster by a tag that only that cluster has.
+- **Price:** for each setup's two nodes, plus $0.30 for every power cut.
+
+## How we'll know it works
+
+- Against Redis 7 and Valkey 8 in containers, as a cluster of one shard with a replica: writes, overwrites, read back, a killed primary, a silent primary, and a promoted replica with a new primary to find.
+- A primary that is cut off and keeps saying "OK" loses exactly the writes it took after the replica was promoted, and the checker finds every one of them.
+- The number of commands that the server counts matches what was sent, so nothing retries in secret.
+- With a pretend AWS: a failover that works, one that never happens, a power cut in the wrong zone, an experiment that fails after it started, and both limits.
+- One whole run with `campaign.RunOnce` against the containers is valid.
