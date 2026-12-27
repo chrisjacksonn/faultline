@@ -4,14 +4,11 @@ package cleanup
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 
 	"github.com/chrisjacksonn/faultline/internal/core"
 )
-
-var errNotBuilt = errors.New("the cleanup part isn't built yet")
 
 // NewLease returns what moves the delete-after tag of every resource in one stack.
 func NewLease(ctx context.Context, region, stack string) (core.Lease, error) {
@@ -25,8 +22,28 @@ func NewLease(ctx context.Context, region, stack string) (core.Lease, error) {
 	return &lease{clients: clients, stack: stack}, nil
 }
 
-// Sweep is the faultline sweep command. It lists what is still tagged and changes
-// nothing.
+// Sweep is the faultline sweep command. It lists what is still tagged, in the
+// region of the AWS login, and changes nothing unless it gets --delete-expired.
 func Sweep(ctx context.Context, args []string, stdout io.Writer) error {
-	return errNotBuilt
+	remove, err := parseSweep(args, stdout)
+	if err != nil {
+		return err
+	}
+	clients, err := newClients(ctx, "")
+	if err != nil {
+		return err
+	}
+	return sweep(ctx, clients, remove, stdout)
+}
+
+// DeleteExpired goes once through every stack that is past its deadline and
+// asks AWS to delete what is in it. It's what the Lambda does, so it never
+// waits for anything to finish: the next call picks up what's left.
+func DeleteExpired(ctx context.Context, region string, log io.Writer) error {
+	clients, err := newClients(ctx, region)
+	if err != nil {
+		return err
+	}
+	_, err = deleteExpired(ctx, clients, log)
+	return err
 }

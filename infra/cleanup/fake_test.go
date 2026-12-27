@@ -27,6 +27,8 @@ type fake struct {
 	refuse map[string]string
 	// calls is every delete that was asked for, in order.
 	calls []string
+	// onList runs before a new list, if a test wants time to pass there.
+	onList func()
 }
 
 type fakeThing struct {
@@ -97,6 +99,9 @@ type fakeTagging struct{ *fake }
 func (f fakeTagging) GetResources(_ context.Context, in *tagging.GetResourcesInput, _ ...func(*tagging.Options)) (*tagging.GetResourcesOutput, error) {
 	if err := f.refused("GetResources"); err != nil {
 		return nil, err
+	}
+	if f.onList != nil && aws.ToString(in.PaginationToken) == "" {
+		f.onList()
 	}
 	all := f.matching(func(arn string) bool { return !strings.HasPrefix(arn, "arn:aws:iam:") })
 	all = slices.DeleteFunc(all, func(t *fakeThing) bool {
