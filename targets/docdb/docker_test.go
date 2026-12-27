@@ -11,13 +11,13 @@ import (
 	"github.com/chrisjacksonn/faultline/internal/targettest"
 )
 
-func config(addr string) core.Config {
+func standalone(addr string) core.Config {
 	return core.Config{Target: "docdb", Setup: "default", Endpoint: addr, Database: "faultline"}
 }
 
 func connectTo(t testing.TB, addr string) core.Target {
 	t.Helper()
-	target, _, err := New(t.Context(), config(addr))
+	target, _, err := New(t.Context(), standalone(addr))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,0 +1,144 @@
+package docdb
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/docdb"
+	"github.com/aws/aws-sdk-go-v2/service/docdb/types"
+
+	"github.com/chrisjacksonn/faultline/internal/core"
+)
+
+// fakeAWS describes the pretend cluster the way the DocumentDB API would.
+type fakeAWS struct {
+	db *cluster
+
+	mu             sync.Mutex
+	clusterStatus  string
+	instanceStatus map[string]string
+	instanceClass  string
+	storageType    string
+}
+
+func newFakeAWS(db *cluster) *fakeAWS {
+	return &fakeAWS{db: db, clusterStatus: "available", instanceStatus: map[string]string{}, instanceClass: "db.t4g.medium"}
+}
+
+func (f *fakeAWS) DescribeDBClusters(ctx context.Context, in *docdb.DescribeDBClustersInput, _ ...func(*docdb.Options)) (*docdb.DescribeDBClustersOutput, error) {
+	if aws.ToString(in.DBClusterIdentifier) != "faultline-docdb" {
+		return nil, errors.New("no such cluster")
+	}
+	writer := instanceName(f.db.primaryNow())
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	c := types.DBCluster{
+		Status: aws.String(f.clusterStatus), StorageType: aws.String(f.storageType), Engine: aws.String("docdb"), EngineVersion: aws.String("8.0.3"),
+		DBClusterParameterGroup: aws.String("default.docdb8.0"), BackupRetentionPeriod: aws.Int32(1),
+	}
+	for _, name := range []string{instanceName(instanceA), instanceName(instanceB)} {
+		c.DBClusterMembers = append(c.DBClusterMembers, types.DBClusterMember{
+			DBInstanceIdentifier: aws.String(name), IsClusterWriter: aws.Bool(name == writer), PromotionTier: aws.Int32(1),
+		})
+	}
+	return &docdb.DescribeDBClustersOutput{DBClusters: []types.DBCluster{c}}, nil
+}
+
+func (f *fakeAWS) DescribeDBInstances(ctx context.Context, in *docdb.DescribeDBInstancesInput, _ ...func(*docdb.Options)) (*docdb.DescribeDBInstancesOutput, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	name := aws.ToString(in.DBInstanceIdentifier)
+	status := f.instanceStatus[name]
+	if status == "" {
+		status = "available"
+	}
+	return &docdb.DescribeDBInstancesOutput{DBInstances: []types.DBInstance{{
+		DBInstanceIdentifier: aws.String(name), DBInstanceStatus: aws.String(status),
+		DBInstanceClass: aws.String(f.instanceClass), AvailabilityZone: aws.String("us-west-2a"),
+	}}}, nil
+}
+
+// onAWS is the target with the pretend cluster behind both the API and the driver.
+func onAWS(t *testing.T) (*target, *cluster, *fakeAWS) {
+	t.Helper()
+	db := newCluster(t)
+	api := newFakeAWS(db)
+	target := onCluster(db)
+	target.aws = api
+	return target, db, api
+}
+
+func healthy(t *testing.T, target core.Target) error {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	return target.Healthy(ctx)
+}
+
+func TestHealthyNeedsTheWholeCluster(t *testing.T) {
+	for want, breakIt := range map[string]func(*cluster, *fakeAWS){
+		"":                                   func(*cluster, *fakeAWS) {},
+		"the cluster, which is failing-over": func(_ *cluster, a *fakeAWS) { a.clusterStatus = "failing-over" },
+		"faultline-docdb-1, which is rebooting": func(_ *cluster, a *fakeAWS) {
+			a.instanceStatus["faultline-docdb-1"] = "rebooting"
+		},
+		"the replica is behind": func(c *cluster, _ *fakeAWS) { c.lagging = true },
+	} {
+		target, db, api := onAWS(t)
+		breakIt(db, api)
+		err := healthy(t, target)
+		if want == "" && err != nil {
+			t.Errorf("a good cluster: %v", err)
+		}
+		if want != "" && (err == nil || !strings.Contains(err.Error(), want)) {
+			t.Errorf("got %v, want an error about %q", err, want)
+		}
+	}
+}
+
+// AWS can be a step behind or ahead of the database.
+func TestHealthyNeedsAWSAndTheDatabaseToAgree(t *testing.T) {
+	target, db, api := onAWS(t)
+	api.db = newCluster(t) // still says that instance 0 is the primary
+	db.failover(answers10107)
+	if err := healthy(t, target); err == nil || !strings.Contains(err.Error(), "AWS says faultline-docdb-0") {
+		t.Errorf("got %v", err)
+	}
+}
+
+func TestDescribe(t *testing.T) {
+	target, _, _ := onAWS(t)
+	info, err := target.Describe(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Engine != "DocumentDB 8.0.3+4.0.00000" || info.Size != "2 x db.t4g.medium" || info.Region != "us-west-2" || info.Price != price {
+		t.Errorf("got %+v", info)
+	}
+	// Info is published, so it must not hold an address.
+	if s := fmt.Sprint(info); strings.Contains(s, ".fake") || strings.Contains(s, "27017") {
+		t.Errorf("an address in %s", s)
+	}
+}
+
+func TestADifferentClusterIsRefused(t *testing.T) {
+	for want, change := range map[string]func(*fakeAWS){
+		"Standard storage": func(a *fakeAWS) { a.storageType = "iopt1" },
+		"db.r6g.large":     func(a *fakeAWS) { a.instanceClass = "db.r6g.large" },
+	} {
+		target, _, api := onAWS(t)
+		change(api)
+		_, describeErr := target.Describe(t.Context())
+		for _, err := range []error{target.SetUp(t.Context()), describeErr} {
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("got %v, want an error about %q", err, want)
+			}
+		}
+	}
+}

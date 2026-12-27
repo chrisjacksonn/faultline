@@ -6,8 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"sync"
-	"time"
 
+	"github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/service/docdb"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
@@ -19,6 +20,7 @@ import (
 // makes its own client, so each one looks up where the primary is now.
 type target struct {
 	cfg    core.Config
+	aws    awsAPI                // nil when the database isn't on AWS
 	dialer options.ContextDialer // nil but in tests, which dial a pretend cluster
 
 	mu    sync.Mutex
@@ -57,10 +59,17 @@ func New(ctx context.Context, cfg core.Config) (core.Target, map[core.CrashType]
 	if cfg.Setup != "default" {
 		return nil, nil, fmt.Errorf("docdb has no setup called %q", cfg.Setup)
 	}
-	if cfg.Region != "" {
-		return nil, nil, errors.New("the docdb target can't run on AWS yet")
-	}
 	t := &target{cfg: cfg}
+	if cfg.Region != "" {
+		if cfg.IDs["cluster"] == "" {
+			return nil, nil, errors.New("docdb needs the cluster identifier in ids.cluster")
+		}
+		awsConfig, err := config.LoadDefaultConfig(ctx, config.WithRegion(cfg.Region))
+		if err != nil {
+			return nil, nil, err
+		}
+		t.aws = docdb.NewFromConfig(awsConfig)
+	}
 	if _, err := clientOptions(cfg); err != nil {
 		return nil, nil, err
 	}
@@ -97,8 +106,18 @@ func (t *target) with(ctx context.Context, job func(*mongo.Client) error) error 
 	return job(c)
 }
 
-// SetUp empties the collection that the keys go in.
+// SetUp empties the collection that the keys go in. On AWS it first checks that
+// this is the cluster that the setup says it is.
 func (t *target) SetUp(ctx context.Context) error {
+	if t.aws != nil {
+		m, err := t.members(ctx)
+		if err != nil {
+			return err
+		}
+		if err := asInTheSetup(m); err != nil {
+			return err
+		}
+	}
 	return t.with(ctx, func(c *mongo.Client) error {
 		keys := collection(t.cfg, c)
 		if err := keys.Drop(ctx); err != nil {
@@ -146,45 +165,6 @@ func (t *target) ReadBack(ctx context.Context, keys []string) (map[string]string
 		found[d.Key] = d.Value
 	}
 	return found, nil
-}
-
-// checkTimeout stops Healthy from waiting for a primary as long as the caller
-// would, so that it can say what it's waiting for.
-const checkTimeout = 10 * time.Second
-
-// Healthy returns nil when there's a primary that answers.
-func (t *target) Healthy(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(ctx, checkTimeout)
-	defer cancel()
-	return t.with(ctx, func(c *mongo.Client) error {
-		h, err := primary(ctx, c)
-		t.remember(h)
-		return err
-	})
-}
-
-// Describe reads the version from the running server.
-func (t *target) Describe(ctx context.Context) (core.Info, error) {
-	info := core.Info{Size: "one server", Settings: map[string]string{
-		"write_concern":   "majority",
-		"read_preference": "primary",
-		"retry_writes":    "false",
-		"retry_reads":     "false",
-		"heartbeat":       heartbeat.String(),
-		"connect_timeout": connectTimeout.String(),
-	}}
-	err := t.with(ctx, func(c *mongo.Client) error {
-		var build struct {
-			Version string `bson:"version"`
-		}
-		err := c.Database("admin").RunCommand(ctx, bson.D{{Key: "buildInfo", Value: 1}}).Decode(&build)
-		info.Engine = "MongoDB " + build.Version
-		return err
-	})
-	if err != nil {
-		return core.Info{}, err
-	}
-	return info, nil
 }
 
 // Close has nothing to let go of.
