@@ -50,7 +50,7 @@ func Start(ctx context.Context, run core.RunInfo, target core.Target, clock core
 		run: run, target: target, clock: clock, log: log,
 		began:   time.Now(),
 		stop:    make(chan struct{}),
-		lookout: newLookout(),
+		lookout: newLookout(run.Settings.RetryPause),
 		status:  make([]Status, run.Settings.Writers),
 	}
 	g.wg.Go(func() { g.giveTurns(ctx) })
@@ -134,6 +134,8 @@ func (g *Group) pause(ctx context.Context, d time.Duration) bool {
 	}
 }
 
+// write is one writer: it writes when it's its turn, and gets a new connection
+// after every write that failed.
 func (g *Group) write(ctx context.Context, w int) {
 	s := g.run.Settings
 	// Each writer gets a whole number of writes a second, and the gap between
@@ -142,10 +144,10 @@ func (g *Group) write(ctx context.Context, w int) {
 	every := (time.Second + time.Duration(perSecond) - 1) / time.Duration(perSecond)
 	var (
 		conn  core.Session
-		isNew bool // no write has been confirmed on conn yet
+		asked time.Time // when it was asked for
+		isNew bool      // no write has been confirmed on it yet
 		dial  = dialer{w: w}
-		id    = core.Write{W: w, K: 1}
-		onKey int // writes sent to the current key
+		id    = nextWrite{Write: core.Write{W: w}}
 		turn  = turns{
 			first:  g.began.Add(every * time.Duration(w-1) / time.Duration(s.Writers)),
 			every:  every,
@@ -159,10 +161,11 @@ func (g *Group) write(ctx context.Context, w int) {
 	}()
 	for !g.stopping(ctx) {
 		if conn == nil {
-			if conn = g.connect(ctx, &dial); conn == nil {
+			got := g.connect(ctx, &dial)
+			if got == nil {
 				return
 			}
-			isNew = true
+			conn, asked, isNew = got.conn, got.asked, true
 		}
 		wait := time.Until(turn.due(time.Now()))
 		if !g.pause(ctx, wait) {
@@ -170,41 +173,70 @@ func (g *Group) write(ctx context.Context, w int) {
 		}
 		turn.sent(time.Now(), wait >= 0)
 
-		if onKey == s.WritesPerKey {
-			id.K++
-			onKey = 0
-		}
-		id.N++
-		onKey++
-		if !g.record(w, core.Record{T: g.clock.Now(), E: core.EvSend, K: id.K, N: id.N}) {
+		id.next(s.WritesPerKey)
+		var logged bool
+		if conn, logged = g.writeOnce(ctx, conn, id.Write); !logged {
 			return
 		}
-		g.update(w, func(st *Status) { st.Keys = id.K })
-		werr := g.send(ctx, conn, core.Key(g.run.ID, w, id.K), core.Value(g.run.ID, id))
-		rec := core.Record{T: g.clock.Now(), E: core.EvOK, K: id.K, N: id.N}
-		if werr != nil {
-			rec.E, rec.Err = core.EvUnknown, werr.Error()
-			conn = nil // send has seen to closing it
-		}
-		if !g.record(w, rec) {
-			return
-		}
-		if werr == nil {
-			g.update(w, func(st *Status) {
-				st.LastOK = rec.T
-				if st.CleanSince == 0 {
-					st.CleanSince = rec.T
-				}
-			})
-			if isNew {
-				isNew = false
-				g.lookout.tellOthers()
-			}
+		if conn == nil {
+			g.lookout.lost(asked)
+			id.leaveKey()
 			continue
 		}
-		g.update(w, func(st *Status) { st.LastUnknown, st.CleanSince = rec.T, 0 })
-		onKey = s.WritesPerKey // the write may still land, so never touch this key again
+		if isNew {
+			isNew = false
+			g.lookout.proven(asked)
+		}
 	}
+}
+
+// nextWrite counts one writer's writes and picks their keys.
+type nextWrite struct {
+	core.Write     // the write it's at
+	room       int // how many more writes go to its key
+}
+
+func (n *nextWrite) next(perKey int) {
+	if n.room == 0 {
+		n.K++
+		n.room = perKey
+	}
+	n.N++
+	n.room--
+}
+
+// leaveKey makes sure that nothing is written to this key again. After an unknown
+// write that one may still land, and it mustn't replace a confirmed one.
+func (n *nextWrite) leaveKey() { n.room = 0 }
+
+// writeOnce logs one write, sends it, and logs what came of it. It returns the
+// connection to go on with, or nil if the write failed. If logged is false, the log
+// has missed a line and nothing more may be sent.
+func (g *Group) writeOnce(ctx context.Context, conn core.Session, id core.Write) (_ core.Session, logged bool) {
+	if !g.record(id.W, core.Record{T: g.clock.Now(), E: core.EvSend, K: id.K, N: id.N}) {
+		return conn, false
+	}
+	g.update(id.W, func(st *Status) { st.Keys = id.K })
+	err := g.send(ctx, conn, core.Key(g.run.ID, id.W, id.K), core.Value(g.run.ID, id))
+	rec := core.Record{T: g.clock.Now(), E: core.EvOK, K: id.K, N: id.N}
+	if err != nil {
+		rec.E, rec.Err = core.EvUnknown, err.Error()
+		conn = nil // send has seen to closing it
+	}
+	if !g.record(id.W, rec) {
+		return conn, false
+	}
+	g.update(id.W, func(st *Status) {
+		if err != nil {
+			st.LastUnknown, st.CleanSince = rec.T, 0
+			return
+		}
+		st.LastOK = rec.T
+		if st.CleanSince == 0 {
+			st.CleanSince = rec.T
+		}
+	})
+	return conn, true
 }
 
 // send writes once, and waits for the answer or for the end of WriteTimeout,

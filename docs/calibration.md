@@ -47,23 +47,23 @@ A pretend server goes away for an exact time, between 0.3 and 60 seconds, in fou
 
 | The server | Really away | Reported | Usual error | Largest error |
 |---|---|---|---|---|
-| refuses connections | 1.3 to 1.4 s | a little more | 0.069 s | 0.122 s |
-| goes silent | 1.3 to 1.4 s | a little more | 0.068 s | 0.115 s |
-| hangs up on every write | 1.3 to 1.4 s | a little more | 0.072 s | 0.122 s |
-| freezes | 1.3 to 1.4 s | a little more | 0.017 s | 0.026 s |
-| goes silent for a moment | 0.3 to 0.4 s | about 1.1 s | 0.748 s | 0.818 s |
+| refuses connections | 1.3 to 1.4 s | a little more | 0.067 s | 0.122 s |
+| goes silent | 1.3 to 1.4 s | a little more | 0.076 s | 0.131 s |
+| hangs up on every write | 1.3 to 1.4 s | a little more | 0.067 s | 0.122 s |
+| freezes | 1.3 to 1.4 s | a little more | 0.023 s | 0.032 s |
+| goes silent for a moment | 0.3 to 0.4 s | about 1.05 s | 0.685 s | 0.730 s |
 
 The last row is a real limit. A writer waits up to 1 second for a silent server, so a shorter silence looks like a whole second.
 
-A fifth way is the hardest on a client: the server lets everybody log in and never answers a write. Every try then costs a writer a whole second, so a few of the 20 are up to a second late. The median isn't: 10.55 seconds away was reported as 10.63.
+A fifth way is the hardest on a client: the server lets everybody log in and never answers a write. Every try then costs a writer a whole second, so close to half of the 20 are up to a second late. The median isn't: 10.55 seconds away was reported as 10.63.
 
-The pretend server needs 5 milliseconds to log in and 1 to write. A real one that takes longer adds up to twice that to its downtime, because one writer goes first and the others follow. An application would wait for it too.
+The pretend server needs 5 milliseconds to log in and 1 to write. A real one that takes longer adds that to its downtime, first for the writer that goes first and then for the others. They all log in at once, so on a small server each of them takes longer: with 2 processors and 15 milliseconds of work for a login, the largest error was 0.19 seconds. An application would wait for it too.
 
 If the server goes away twice in one run, downtime is the longer outage and the total is both added up. Only a freeze that's too short for a write to time out isn't in the total. A server that comes back for only 3 milliseconds was never really back, and that is reported as one outage.
 
 ## Breaking the tool itself
 
-Here the database is honest, and the tool gets broken in the middle of a crash. That may never look like lost data, and never like a second or more of downtime.
+Here the database is honest, and the tool gets broken in the middle of a crash. That may never look like lost data, and never add much more than a second of downtime.
 
 | What happened to the tool | What it said |
 |---|---|
@@ -77,7 +77,7 @@ Here the database is honest, and the tool gets broken in the middle of a crash. 
 
 The first three happen at three moments each: while warming up, during the outage and while reading back. The first five rows use the real command as a process of its own. The network is cut inside one run, because the command only checks its network on AWS.
 
-A stall of less than a second goes unnoticed, and downtime can be wrong by as much. When the tool's own network stopped for half a second just as the server came back, an outage of 3.35 seconds was reported as 3.86.
+A stall of less than a second goes unnoticed, and downtime can be wrong by as much. When the tool's own network stopped for half a second just as the server came back, an outage of 3.35 seconds was reported as 3.86. It can be twice as much if packets get lost, because the network only sends them again after a while: 0.27 seconds too long after a stall of 0.02, and 0.87 after one of 0.41. It ends at about a second, because a write gives up then.
 
 ## A second checker
 

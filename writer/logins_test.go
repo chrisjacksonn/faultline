@@ -2,6 +2,7 @@ package writer
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -51,9 +52,14 @@ func (s *smallServer) work(ctx context.Context) {
 }
 
 func (s *smallServer) Open(ctx context.Context) (core.Session, error) {
+	return s.login(ctx, loginCost)
+}
+
+// login takes as long as the server needs to find cost of CPU time for it.
+func (s *smallServer) login(ctx context.Context, cost time.Duration) (core.Session, error) {
 	in := make(chan struct{})
 	s.mu.Lock()
-	s.logins[in] = loginCost
+	s.logins[in] = cost
 	s.mu.Unlock()
 	select {
 	case <-in:
@@ -112,4 +118,58 @@ func TestGetsBackIntoASmallServer(t *testing.T) {
 			}
 		}
 	})
+}
+
+// unevenServer is a small server that refuses connections while it's away. After
+// that some logins cost it more than others, as they do on a real one: half of the
+// mean, the mean, and half as much again.
+type unevenServer struct {
+	*smallServer
+
+	mean  time.Duration
+	after int // logins that began since it's back
+}
+
+func (s *unevenServer) Open(ctx context.Context) (core.Session, error) {
+	if s.still() {
+		return nil, errors.New("connection refused")
+	}
+	s.mu.Lock()
+	cost := s.mean * time.Duration(1+s.after%3) / 2
+	if !time.Now().Before(s.to) {
+		s.after++
+	}
+	s.mu.Unlock()
+	return s.login(ctx, cost)
+}
+
+// TestOneLoginEachIsEnough counts the logins that 20 writers start once a small
+// server is back. One each would do. Every writer that gets in is news to the
+// others, and if each piece of news started another login, the server would get
+// several times the work just when it's back.
+func TestOneLoginEachIsEnough(t *testing.T) {
+	for _, mean := range []time.Duration{loginCost, 2 * loginCost} {
+		t.Run(mean.String()+" for each login", func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				now := time.Now()
+				db := &unevenServer{
+					smallServer: &smallServer{from: now.Add(2 * time.Second), to: now.Add(5 * time.Second), logins: map[chan struct{}]time.Duration{}},
+					mean:        mean,
+				}
+				ctx, stop := context.WithCancel(t.Context())
+				var working sync.WaitGroup
+				defer working.Wait()
+				defer stop()
+				working.Go(func() { db.work(ctx) })
+				g := start(t, 20, db, &memLog{})
+				time.Sleep(15 * time.Second)
+				g.Stop()
+
+				// 10 more than one each, for the turns until the first writer is back.
+				if db.after > 30 {
+					t.Errorf("%d logins for 20 writers once the server was back", db.after)
+				}
+			})
+		})
+	}
 }

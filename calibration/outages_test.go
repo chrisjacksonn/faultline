@@ -11,8 +11,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
+	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -47,24 +50,25 @@ const (
 // longestGap is the most a writer may report for an outage that lasted down. The
 // least is down itself, because nothing is confirmed while the server is gone.
 //
-//	refuses, closes, ignores: down + every + RetryPause + 2*(login + write)
-//	silent:                   the same with at least WriteTimeout for down
-//	freezes:                  down + every + 2*(login + write)
+//	refuses, silent, closes, ignores: down + every + RetryPause + 2*(login + write)
+//	freezes:                          down + every + 2*(login + write)
+//	silent, under WriteTimeout:       the same, with WriteTimeout for down
 //
 // every is the time between two writes of one writer, so the last confirmed write
 // can be that long before the outage. After it, the next attempt to connect can be
 // RetryPause away. The writer whose turn that is logs in and writes, and then the
-// others do the same. A silent server is only noticed when a write times out, and a
-// frozen one lets whoever is waiting in as soon as it wakes up.
+// others do the same. A frozen server lets whoever is waiting in as soon as it wakes
+// up. A silent one is only noticed when a write times out. If it's back by then,
+// nobody has to wait for a turn.
 func longestGap(how away, down, login time.Duration, s core.Settings) time.Duration {
-	if how == goesSilent {
-		down = max(down, s.WriteTimeout)
-	}
 	most := down + time.Second/time.Duration(s.Rate/s.Writers) + 2*(login+writeTime)
-	if how != freezes {
-		most += s.RetryPause
+	switch {
+	case how == goesSilent && down < s.WriteTimeout:
+		return most - down + s.WriteTimeout
+	case how == freezes:
+		return most
 	}
-	return most
+	return most + s.RetryPause
 }
 
 // settings are the real ones, so that the timeouts and each writer's pace of 50
@@ -450,22 +454,29 @@ func TestLetsInButNeverAnswers(t *testing.T) {
 
 // TestLargestAndUsualError moves the start of an outage across the time between
 // two writes, and its end across the time between two attempts to connect, so
-// that some writer is about as unlucky as it can be. It prints the numbers that
-// the published method gives for each way of being away.
+// that some writer is about as unlucky as it can be. The numbers it gets for each
+// way of being away have to be the ones in docs/calibration.md. After a freeze it's
+// chance which writer is answered first, so they may be 2 milliseconds off.
 func TestLargestAndUsualError(t *testing.T) {
 	t.Parallel()
+	page, err := os.ReadFile("../docs/calibration.md")
+	if err != nil {
+		t.Fatal(err)
+	}
 	const steps = 10
 	s := settings()
+	s.Writers, s.Rate = core.Defaults().Writers, core.Defaults().Rate
 	every := time.Second / time.Duration(s.Rate/s.Writers)
 	for _, c := range []struct {
 		how  away
 		down time.Duration
+		row  string // how the page's table begins
 	}{
-		{refuses, 1300 * time.Millisecond},
-		{closes, 1300 * time.Millisecond},
-		{freezes, 1300 * time.Millisecond},
-		{goesSilent, 1300 * time.Millisecond},
-		{goesSilent, 300 * time.Millisecond}, // under the write timeout
+		{refuses, 1300 * time.Millisecond, "refuses connections | 1.3 to 1.4 s | a little more"},
+		{closes, 1300 * time.Millisecond, "hangs up on every write | 1.3 to 1.4 s | a little more"},
+		{freezes, 1300 * time.Millisecond, "freezes | 1.3 to 1.4 s | a little more"},
+		{goesSilent, 1300 * time.Millisecond, "goes silent | 1.3 to 1.4 s | a little more"},
+		{goesSilent, 300 * time.Millisecond, "goes silent for a moment | 0.3 to 0.4 s | about 1.05 s"}, // under the write timeout
 	} {
 		t.Run(fmt.Sprintf("%s/%s", c.how, c.down), func(t *testing.T) {
 			t.Parallel()
@@ -474,7 +485,7 @@ func TestLargestAndUsualError(t *testing.T) {
 			for i := range time.Duration(steps) {
 				from := crashTakes + i*every/steps
 				down := c.down + i*s.RetryPause/steps
-				res := measure(t, &scripted{outages: []absence{{from, from + down, c.how}}, login: loginTime})
+				res := measureWith(t, &scripted{outages: []absence{{from, from + down, c.how}}, login: loginTime}, s)
 				most := longestGap(c.how, down, loginTime, s)
 				within(t, res, down, most)
 				for _, got := range res.Judged.Writers {
@@ -483,8 +494,15 @@ func TestLargestAndUsualError(t *testing.T) {
 				}
 			}
 			slices.Sort(errs)
-			t.Logf("%s for %s to %s: usual error %s, largest %s, smallest %s",
-				c.how, c.down, c.down+s.RetryPause, errs[len(errs)/2], errs[len(errs)-1], errs[0])
+			usual, largest := errs[len(errs)/2].Seconds(), errs[len(errs)-1].Seconds()
+			_, row, _ := strings.Cut(string(page), "| "+c.row+" | ")
+			var saysUsual, saysLargest float64
+			if _, err := fmt.Sscanf(row, "%f s | %f s |", &saysUsual, &saysLargest); err != nil {
+				t.Fatalf("docs/calibration.md has no such row: %v", err)
+			}
+			if math.Abs(usual-saysUsual) > 0.002 || math.Abs(largest-saysLargest) > 0.002 {
+				t.Errorf("docs/calibration.md says %.3f s and %.3f s, but the runs give %.3f s and %.3f s", saysUsual, saysLargest, usual, largest)
+			}
 			// If nobody came close, the formula is looser than it says, or these
 			// outages don't try hard enough.
 			if closest > 20*time.Millisecond {

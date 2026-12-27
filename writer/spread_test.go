@@ -147,3 +147,38 @@ func TestLateTimers(t *testing.T) {
 		}
 	}
 }
+
+// TestOneLateTimer has timers that are on time except for a few, as on a real
+// machine. The write after a late one is on time again, so the two are closer
+// together than usual, and the second that begins with the late one would have room
+// for 51 writes. TestLateTimers can't see that, because its timers are all equally
+// late.
+func TestOneLateTimer(t *testing.T) {
+	const every, perSecond = 20 * time.Millisecond, 50
+	for _, late := range []time.Duration{time.Millisecond, 4 * time.Millisecond} {
+		began := time.Now()
+		u := turns{first: began, every: every, recent: make([]time.Time, perSecond)}
+		var sends []time.Time
+		for now := began; now.Sub(began) < 10*time.Second; {
+			due := u.due(now)
+			waited := !due.Before(now)
+			if waited {
+				now = due
+			}
+			if len(sends)%120 == 10 {
+				now = now.Add(late)
+			}
+			u.sent(now, waited)
+			sends = append(sends, now)
+		}
+		for i := perSecond; i < len(sends); i++ {
+			if took := sends[i].Sub(sends[i-perSecond]); took < time.Second {
+				t.Errorf("a timer %s late: %d writes in %s, up to write %d", late, perSecond+1, took, i+1)
+				break
+			}
+		}
+		if len(sends) < 490 {
+			t.Errorf("a timer %s late: only %d writes in 10 seconds", late, len(sends))
+		}
+	}
+}

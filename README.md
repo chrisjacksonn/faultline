@@ -42,7 +42,7 @@ go run ./cmd/faultline report runs
 Nobody knows the right answer for a crash on AWS. So the tool is tested on crashes where the answer is known ([docs/calibration.md](docs/calibration.md)):
 
 - **22 bugs planted on purpose,** such as one flipped bit, or a standby that's two writes behind. The answer was exactly right every time, down to the single write.
-- **Outages of a known length,** up to 60 seconds, on a pretend server that lets a client in within 5 milliseconds. For anything over a second, the reported downtime was never more than 0.13 seconds too long. A slower login adds up to twice its own time.
+- **Outages of a known length,** up to 60 seconds, on a pretend server that lets a client in within 5 milliseconds. For anything over a second, the reported downtime was never more than 0.13 seconds too long. A slower login adds its own time twice, and more on a small server, where all the writers log in at once.
 - **Real databases, killed in containers.** PostgreSQL that saves a write before it confirms it lost nothing in 20 kills. When it confirms first, the tool names exactly the writes that are missing from the table. It also names exactly the 500 writes that a Redis replica never got before it took over.
 - **The tool itself** killed, frozen, out of disk and cut off from its network. None of that ever looked like lost data.
 - **A second checker** in Python, written from the design page alone. They agree on thousands of damaged logs: whether a log can be judged at all, and if so, on every number and every write.

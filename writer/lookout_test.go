@@ -13,7 +13,7 @@ import (
 	"github.com/chrisjacksonn/faultline/internal/core"
 )
 
-// TestWritersTakeTurns has 20 writers and a server that is away for 10 seconds.
+// TestWritersTakeTurns has 20 writers and a server that is away for 15 seconds.
 // Together they try once every 0.1 seconds, not each of them, and nobody is left
 // out. The writers that are told that somebody is back come at once.
 func TestWritersTakeTurns(t *testing.T) {
@@ -21,16 +21,16 @@ func TestWritersTakeTurns(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				o := outages[name]
-				db, log, began := o.server(), &memLog{}, time.Now()
+				db, log, began := o.until(16*time.Second), &memLog{}, time.Now()
 				g := start(t, 20, db, log)
-				time.Sleep(15 * time.Second)
+				time.Sleep(20 * time.Second)
 				g.Stop()
 
 				var away []time.Duration
 				after := 0
 				for _, at := range db.opens {
 					switch ago := at.Sub(began); {
-					case ago >= 11*time.Second:
+					case ago >= 16*time.Second:
 						after++
 					case ago >= time.Second:
 						away = append(away, ago)
@@ -41,14 +41,15 @@ func TestWritersTakeTurns(t *testing.T) {
 						t.Fatalf("attempts at %s and %s, want one every 0.1s between all of them", away[i-1], away[i])
 					}
 				}
-				if len(away) < 85 {
-					t.Errorf("%d attempts in 10 seconds", len(away))
+				if len(away) < 135 {
+					t.Errorf("%d attempts in 15 seconds", len(away))
 				}
 				if after > 20 {
 					t.Errorf("%d attempts for 20 writers once the server was back", after)
 				}
 				// Each attempt that fails is in the log, because a writer only gets a
-				// turn every 2 seconds.
+				// turn every 2 seconds. A silent server fails them after 5 seconds, so
+				// that's 9 seconds of turns.
 				turns := map[int]int{}
 				for _, r := range log.lines() {
 					if r.E == core.EvNote {
@@ -56,7 +57,7 @@ func TestWritersTakeTurns(t *testing.T) {
 					}
 				}
 				for w := 1; w <= 20; w++ {
-					if turns[w] < 2 {
+					if turns[w] < 3 {
 						t.Errorf("writer %d only had %d turns that failed", w, turns[w])
 					}
 				}
@@ -75,7 +76,7 @@ func TestNobodyIsRushed(t *testing.T) {
 		waiting.Go(func() { g.connect(t.Context(), &dialer{w: 1}) })
 		for range 200 {
 			time.Sleep(10 * time.Millisecond)
-			g.lookout.tellOthers()
+			g.lookout.proven(time.Now())
 		}
 		g.halt()
 		waiting.Wait()
