@@ -5,9 +5,13 @@ Faultline writes to a real AWS database, crashes it in the middle of those write
 - **Lost writes.** The database said a write was saved. After the crash, is it still there?
 - **Downtime.** How long did writers go without a single confirmed write?
 
+![One crash, told with the six writes before it. Faultline sends them to a pretend database with a planted bug, and the database says that each one is saved. Then Faultline crashes it on purpose, and it's down for 2.1 seconds. When it's back, Faultline looks up all six: four are still there and two are gone. Last comes the goal: the same two numbers, lost writes and downtime, for five AWS databases. They are still question marks.](docs/story.gif)
+
+The same kind of crash in another run, with 20 writers at once. Every tick is a confirmed write:
+
 ![A Faultline demo run with a planted bug. Twenty writers fill their lanes with confirmed writes until Faultline crashes the database on purpose. It's down for 2.0 seconds and comes back, and everything is read back three times. 199 of the 1,754 confirmed writes are gone, all of them from the last 0.2 seconds before the crash.](docs/demo.gif)
 
-This demo runs on a pretend database, not on AWS. The planted bug: it confirms each write 0.2 seconds before saving it. Try it yourself with `go run ./cmd/faultline run --target fake --setup early`, which prints one line about the crash. [site/README.md](site/README.md) has the commands that turn a run into a page with a replay.
+Both are real runs of the tool, but on a pretend database, not on AWS. The planted bug: it confirms each write 0.2 seconds before saving it. The first run has a single writer, and only its six writes before the crash are shown, in slow motion. The 2.1 seconds are real time. Try the second run yourself with `go run ./cmd/faultline run --target fake --setup early`, which prints one line about the crash. [site/README.md](site/README.md) has the commands that turn a run into a page with a replay.
 
 Faultline is built to do this to five databases: Aurora PostgreSQL, ElastiCache (Redis and Valkey), RDS for MySQL with a standby, MemoryDB and DocumentDB. The goal is 500 crashes, with every raw log published so that anyone can check the numbers.
 

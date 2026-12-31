@@ -722,3 +722,20 @@ holding on to those was meant to be an improvement. Now the time when a connecti
 counts as well. At first it was allowed to be a tenth of a second earlier. Of 11,520 made-up
 failovers one was still a second late, because the old server had woken up in just that
 moment, so now it's half of that, like everywhere else.
+
+## 2026-12-31: The picture on the front page
+
+### A film that had the bug backwards
+
+The README got a second film. It tells one crash slowly, with six writes, for people who have
+never heard of the project. Its numbers came from a real run of the tool, and they were all
+right: six writes confirmed, the last two gone, 2.1 seconds down. The picture was still wrong.
+Every write landed in the database first, and then the word "saved" appeared. So it looked as
+if the crash had wiped out two writes that were stored. The planted bug does the opposite. It
+says "saved" 0.2 seconds before it stores anything, and those two never made it in.
+
+That came out in a review that compared the film with the raw log, step by step. The next version
+had the bug right, but every write left before the one before it was answered, which a single
+writer never does. Now the writes are sent and answered in the order of the log. Each one is an
+outline until it's really stored, and the last two are still outlines when the crash comes.
+Right numbers don't make a right picture.
