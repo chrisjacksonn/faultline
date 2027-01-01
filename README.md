@@ -1,17 +1,37 @@
 # Faultline
 
-Faultline writes to a real AWS database, crashes it in the middle of those writes, and measures two things:
+Faultline is a tool that writes to a real AWS database, crashes it in the middle of those writes, and measures two things:
 
 - **Lost writes.** The database said a write was saved. After the crash, is it still there?
 - **Downtime.** How long did writers go without a single confirmed write?
 
-![One crash from a demo run with a planted bug, told with the six writes before it. Faultline sends them to a database, and the database says that each one is saved. Then Faultline crashes it on purpose, and it's down for 2.1 seconds. When it's back, Faultline looks up all six: four are still there and two are gone. Last comes the goal: the same two numbers, lost writes and downtime, for five AWS databases. They are still question marks.](docs/story.gif)
+Here's one crash, drawn in five ways.
 
-The same kind of crash in another run, with 20 writers at once. Every tick is a confirmed write:
+### 1. One writer, then twenty
+
+![A demo run with a planted bug. It starts close to a single writer, and the database calls one write after the other saved. Then the view widens to all twenty writers, until Faultline crashes the database on purpose. It's down for 2.0 seconds. When it's back, Faultline reads every write back, and 201 of 1,756 are gone: the last ones before the crash. Only their outlines are left.](https://raw.githubusercontent.com/chrisjacksonn/faultline/gifs/1.gif)
+
+### 2. The fault line
+
+![The same crash. This time the picture itself cracks, and the two sides slip apart while the database is down. When Faultline reads every write back, the 201 that are gone turn orange, come loose, fall out of the picture and end up in a heap.](https://raw.githubusercontent.com/chrisjacksonn/faultline/gifs/2.gif)
+
+### 3. What it says, what it kept
+
+![The same crash. Above is what the database says it saved, 1,756 writes. Below is what it kept: every write that Faultline finds again drops down there, 1,555 in the end. Right before the crash there's a hole, and in it stands "201 missing".](https://raw.githubusercontent.com/chrisjacksonn/faultline/gifs/3.gif)
+
+### 4. Round and round
+
+![The same crash on a disc, with one ring for each of the 20 writers. A hand goes round once while they write, and a second time to read every write back. Then a slice of 201 writes, the last ones before the crash, slides out of the disc.](https://raw.githubusercontent.com/chrisjacksonn/faultline/gifs/4.gif)
+
+### 5. One of 500
+
+![The same crash. Then the view widens until the whole run is one small tile below 500 empty ones. Those are the crashes that come next, on five AWS databases.](https://raw.githubusercontent.com/chrisjacksonn/faultline/gifs/5.gif)
+
+### The original
 
 ![A Faultline demo run with a planted bug. Twenty writers fill their lanes with confirmed writes until Faultline crashes the database on purpose. It's down for 2.0 seconds and comes back, and everything is read back three times. 199 of the 1,754 confirmed writes are gone, all of them from the last 0.2 seconds before the crash.](docs/demo.gif)
 
-The first run has a single writer, and only its six writes before the crash are shown, in slow motion. The 2.1 seconds are real time. Try the second run yourself with `go run ./cmd/faultline run --setup early`, which prints one line about the crash. [site/README.md](site/README.md) has the commands that turn a run into a page with a replay.
+Try it yourself with `go run ./cmd/faultline run --setup early`, which prints one line about the crash. [site/README.md](site/README.md) has the commands that turn a run into a page with a replay.
 
 Faultline is built to do this to five databases: Aurora PostgreSQL, ElastiCache (Redis and Valkey), RDS for MySQL with a standby, MemoryDB and DocumentDB. The goal is 500 crashes, with every raw log published so that anyone can check the numbers.
 
