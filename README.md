@@ -5,27 +5,27 @@ Faultline is a tool that writes to a real AWS database, crashes it in the middle
 - **Lost writes.** The database said a write was saved. After the crash, is it still there?
 - **Downtime.** How long did writers go without a single confirmed write?
 
-Here's one crash, drawn in five ways.
+Here's one crash of the demo database that's built in, drawn in five ways.
 
 ### 1. One writer, then twenty
 
-![A demo run with a planted bug. It starts close to a single writer, and the database calls one write after the other saved. Then the view widens to all twenty writers, until Faultline crashes the database on purpose. It's down for 2.0 seconds. When it's back, Faultline reads every write back, and 201 of 1,756 are gone: the last ones before the crash. Only their outlines are left.](https://raw.githubusercontent.com/chrisjacksonn/faultline/gifs/1.gif)
+![It starts with the writes of a single writer. Then the view widens to all twenty, until Faultline crashes the database. It's down for 2.0 seconds. When it's back, Faultline checks every write and detects 201 lost ones, the last ones before the crash. Only their outlines are left.](https://raw.githubusercontent.com/chrisjacksonn/faultline/gifs/twenty.gif)
 
 ### 2. The fault line
 
-![The same crash. This time the picture itself cracks, and the two sides slip apart while the database is down. When Faultline reads every write back, the 201 that are gone turn orange, come loose, fall out of the picture and end up in a heap.](https://raw.githubusercontent.com/chrisjacksonn/faultline/gifs/2.gif)
+![The same crash. This time the picture itself cracks, and the two sides slip apart while the database is down. The 201 lost writes turn orange, come loose, fall out of the picture and end up in a heap.](https://raw.githubusercontent.com/chrisjacksonn/faultline/gifs/crack.gif)
 
 ### 3. What it says, what it kept
 
-![The same crash. Above is what the database says it saved, 1,756 writes. Below is what it kept: every write that Faultline finds again drops down there, 1,555 in the end. Right before the crash there's a hole, and in it stands "201 missing".](https://raw.githubusercontent.com/chrisjacksonn/faultline/gifs/3.gif)
+![The same crash. Above are the 1,756 writes that the database called saved. Below are the 1,555 that are still there: every write that Faultline finds drops down. Right before the crash nothing arrives, and a hole is left.](https://raw.githubusercontent.com/chrisjacksonn/faultline/gifs/kept.gif)
 
 ### 4. Round and round
 
-![The same crash on a disc, with one ring for each of the 20 writers. A hand goes round once while they write, and a second time to read every write back. Then a slice of 201 writes, the last ones before the crash, slides out of the disc.](https://raw.githubusercontent.com/chrisjacksonn/faultline/gifs/4.gif)
+![The same crash on a disc, with one ring for each of the 20 writers. A hand goes round once while they write, and a second time to check every write. Then a slice of 201 lost writes, the last ones before the crash, slides out of the disc.](https://raw.githubusercontent.com/chrisjacksonn/faultline/gifs/rings.gif)
 
-### 5. One of 500
+### 5. The original, made simple
 
-![The same crash. Then the view widens until the whole run is one small tile below 500 empty ones. Those are the crashes that come next, on five AWS databases.](https://raw.githubusercontent.com/chrisjacksonn/faultline/gifs/5.gif)
+![The same crash, with the camera of the original. It moves back while the database is down, and comes close again when Faultline checks the last writes before the crash and detects 201 lost ones.](https://raw.githubusercontent.com/chrisjacksonn/faultline/gifs/simple.gif)
 
 ### The original
 
