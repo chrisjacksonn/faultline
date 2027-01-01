@@ -31,6 +31,8 @@ Here's one crash of the demo database that's built in, drawn in five ways.
 
 ![A Faultline demo run with a planted bug. Twenty writers fill their lanes with confirmed writes until Faultline crashes the database on purpose. It's down for 2.0 seconds and comes back, and everything is read back three times. 199 of the 1,754 confirmed writes are gone, all of them from the last 0.2 seconds before the crash.](docs/demo.gif)
 
+After a crash, Faultline reads from whichever server takes writes now, because that's the one an app would use.
+
 Try it yourself with `go run ./cmd/faultline run --setup early`, which prints one line about the crash. [site/README.md](site/README.md) has the commands that turn a run into a page with a replay.
 
 Faultline is built to do this to five databases: Aurora PostgreSQL, ElastiCache (Redis and Valkey), RDS for MySQL with a standby, MemoryDB and DocumentDB. The goal is 500 crashes, with every raw log published so that anyone can check the numbers.
